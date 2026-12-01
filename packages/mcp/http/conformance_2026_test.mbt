@@ -201,7 +201,8 @@ async test "MCP 2026-07-28 HTTP validation ladder, SEP-2243 standard & Mcp-Param
       },
     )
 
-  let app = @mcp_http.mount_http(server, 
+  let app = @mcp_http.mount_http(
+    server,
     @core.App::App(),
     options=@ciallo_mcp.McpHttpOptions::McpHttpOptions(
       max_request_body_size=512L,
@@ -448,7 +449,8 @@ async test "MCP 2026-07-28 HTTP validation ladder, SEP-2243 standard & Mcp-Param
   assert_true(ok_call_txt.contains("tenant=租户-α|bag=userId=alice"))
 
   // 12. Strict mode (`LegacyHttpMode::Reject`) rejects legacy initialize with 400 -32022, accepts legacy notif with 202
-  let strict_app = @mcp_http.mount_http(server, 
+  let strict_app = @mcp_http.mount_http(
+    server,
     @core.App::App(),
     options=@ciallo_mcp.McpHttpOptions::McpHttpOptions(
       legacy_mode=@ciallo_mcp.LegacyHttpMode::Reject,
@@ -828,7 +830,8 @@ async test "MCP 2026-07-28 SEP-1865 HTTP subscriptions/listen ack-first, filtere
       @ciallo_mcp.CallToolResult::text("ok")
     })
 
-  let app = @mcp_http.mount_http(server, 
+  let app = @mcp_http.mount_http(
+    server,
     @core.App::App(),
     options=@ciallo_mcp.McpHttpOptions::McpHttpOptions(keep_alive_ms=0),
   )
@@ -1098,13 +1101,15 @@ async test "MCP audit security & protocol regressions: cursor overflow, origin s
 
   // 6. Real async scheduler: `HttpResponseMode::Sse` still returns HTTP 404 JSON on `ping` (not premature 200 SSE),
   //    and `HttpResponseMode::Auto` without `Accept: text/event-stream` upgrades on mid-call notification!
-  let app_sse = @mcp_http.mount_http(srv, 
+  let app_sse = @mcp_http.mount_http(
+    srv,
     @core.App::App(),
     options=@ciallo_mcp.McpHttpOptions::McpHttpOptions(
       response_mode=@ciallo_mcp.HttpResponseMode::Sse,
     ),
   )
-  let app_auto = @mcp_http.mount_http(srv, 
+  let app_auto = @mcp_http.mount_http(
+    srv,
     @core.App::App(),
     options=@ciallo_mcp.McpHttpOptions::McpHttpOptions(
       response_mode=@ciallo_mcp.HttpResponseMode::Auto,
@@ -1167,7 +1172,10 @@ async test "MCP audit security & protocol regressions: cursor overflow, origin s
 
     // 7. PUT / PATCH / HEAD return 405 with Allow: POST; +json Content-Type rejected with 415
     let put_resp = app_auto.fetch(
-      @whttp.Request::Request(meth=@whttp.Method::Put, url="http://localhost/mcp"),
+      @whttp.Request::Request(
+        meth=@whttp.Method::Put,
+        url="http://localhost/mcp",
+      ),
       exec_ctx~,
     )
     assert_eq(put_resp.status, 405)

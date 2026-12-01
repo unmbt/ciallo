@@ -1753,7 +1753,9 @@ fn parse_content_block(raw : Json) -> ContentBlock raise McpProtocolError {
 }
 
 ///|
-pub fn parse_roots_result(result : Json) -> Array[McpRoot] raise McpProtocolError {
+pub fn parse_roots_result(
+  result : Json,
+) -> Array[McpRoot] raise McpProtocolError {
   match result {
     Object(m) =>
       match m.get("roots") {
@@ -1818,7 +1820,9 @@ pub fn parse_create_message_result(
 }
 
 ///|
-pub fn parse_elicit_result(result : Json) -> ElicitResult raise McpProtocolError {
+pub fn parse_elicit_result(
+  result : Json,
+) -> ElicitResult raise McpProtocolError {
   match result {
     Object(m) => {
       let action = match m.get("action") {

@@ -376,7 +376,8 @@ async test "Priority 2 & 3: HTTP 405/415/413/403/400 envelopes, SEP-2243 validat
     },
   )
 
-  let http_app = @mcp_http.mount_http(server, 
+  let http_app = @mcp_http.mount_http(
+    server,
     @core.App::App(),
     options=@ciallo_mcp.McpHttpOptions::McpHttpOptions(
       max_request_body_size=512L,
@@ -575,7 +576,8 @@ async test "Priority 2 & 3: HTTP 405/415/413/403/400 envelopes, SEP-2243 validat
   )
 
   // 10. `LegacyHttpMode::Reject` rejects legacy requests with 400 -32022, accepts legacy notifications with 202
-  let reject_app = @mcp_http.mount_http(server, 
+  let reject_app = @mcp_http.mount_http(
+    server,
     @core.App::App(),
     options=@ciallo_mcp.McpHttpOptions::McpHttpOptions(
       legacy_mode=@ciallo_mcp.LegacyHttpMode::Reject,

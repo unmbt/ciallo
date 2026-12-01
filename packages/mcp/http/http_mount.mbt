@@ -46,12 +46,7 @@ using @mcp_protocol {
 using @ciallo_mcp {type McpDispatchResult, type McpServer}
 
 ///|
-fn jsonrpc_err(
-  id : Json,
-  code : Int32,
-  message : String,
-  data? : Json,
-) -> Json {
+fn jsonrpc_err(id : Json, code : Int32, message : String, data? : Json) -> Json {
   let err_obj : Map[String, Json] = Map([
     ("code", Json::number(code.to_double())),
     ("message", Json::string(message)),
@@ -80,7 +75,8 @@ fn jsonrpc_from_protocol_error(id : Json, err : McpProtocolError) -> Json {
       }
       jsonrpc_err(id, wire_code, message, data?)
     }
-    McpProtocolError::.. => jsonrpc_err(id, err_internal_error, "Protocol error")
+    McpProtocolError::.. =>
+      jsonrpc_err(id, err_internal_error, "Protocol error")
   }
 }
 
@@ -175,7 +171,10 @@ fn protocol_error_http_response(
   err : McpProtocolError,
   id~ : Json = Json::null(),
 ) -> @whttp.Response {
-  @whttp.Response::json(jsonrpc_from_protocol_error(id, err), status=http_status)
+  @whttp.Response::json(
+    jsonrpc_from_protocol_error(id, err),
+    status=http_status,
+  )
 }
 
 ///|
@@ -1235,7 +1234,8 @@ pub fn mount_http(
 
         // Gate C: entry-handled `subscriptions/listen` SSE stream (SEP-1865)
         if meth == "subscriptions/listen" {
-          return serve_http_subscription(server, 
+          return serve_http_subscription(
+            server,
             req_id,
             params_opt,
             claimed_version,
@@ -1282,15 +1282,17 @@ pub fn mount_http(
         // always upgrades on the first mid-call notification regardless of `Accept`.
         let allow_sse = match options.response_mode {
           HttpResponseMode::Json => false
-          HttpResponseMode::Sse | HttpResponseMode::Auto | HttpResponseMode::.. =>
-            true
+          HttpResponseMode::Sse
+          | HttpResponseMode::Auto
+          | HttpResponseMode::.. => true
         }
         let allow_json = match options.response_mode {
           HttpResponseMode::Sse => false
           HttpResponseMode::Json => true
           HttpResponseMode::Auto | HttpResponseMode::.. => accepts_json
         }
-        dispatch_with_live_sse_or_json(server, 
+        dispatch_with_live_sse_or_json(
+          server,
           message,
           meth,
           (McpEra::Modern, claimed_version),
@@ -1429,7 +1431,8 @@ pub fn mount_http(
               HttpResponseMode::Json => true
               HttpResponseMode::Auto | HttpResponseMode::.. => accepts_json
             }
-            dispatch_with_live_sse_or_json(server, 
+            dispatch_with_live_sse_or_json(
+              server,
               payload,
               leg_meth,
               (McpEra::Legacy, header_leg_ver),
