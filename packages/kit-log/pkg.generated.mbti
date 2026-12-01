@@ -77,6 +77,7 @@ pub fn Logger::debug(Self, String, fields? : Array[(String, @json.Json)]) -> Uni
 pub fn Logger::error(Self, String, fields? : Array[(String, @json.Json)]) -> Unit
 pub fn Logger::info(Self, String, fields? : Array[(String, @json.Json)]) -> Unit
 pub fn Logger::log(Self, LogLevel, String, fields? : Array[(String, @json.Json)]) -> Unit
+pub fn Logger::stderr(min_level? : LogLevel, format? : LogFormat, clock? : &@runtime.Clock, extra_sensitive_keys? : Array[String]) -> Self
 pub fn Logger::trace(Self, String, fields? : Array[(String, @json.Json)]) -> Unit
 pub fn Logger::warn(Self, String, fields? : Array[(String, @json.Json)]) -> Unit
 pub fn Logger::with_fields(Self, Array[(String, @json.Json)]) -> Self
@@ -88,6 +89,11 @@ pub struct MemorySink {
 pub fn MemorySink::MemorySink() -> Self
 pub fn MemorySink::lines(Self) -> Array[String]
 pub impl LogSink for MemorySink
+
+pub struct StderrSink {
+}
+pub fn StderrSink::StderrSink() -> Self
+pub impl LogSink for StderrSink
 
 // Type aliases
 

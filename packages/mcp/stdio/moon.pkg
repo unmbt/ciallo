@@ -1,0 +1,54 @@
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/aqueue",
+  "moonbitlang/core/async/io",
+  "moonbitlang/core/async/semaphore",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "unmbt/webstd/http",
+  "unmbt/ciallo/runtime",
+  "unmbt/ciallo-log" @ciallo_log,
+  "unmbt/ciallo-mcp" @ciallo_mcp,
+}
+
+#cfg(any(target = "native", target = "wasm"))
+import {
+  "moonbitlang/core/async/stdio" @async_stdio,
+}
+
+#cfg(target = "native")
+import {
+  "moonbitlang/core/async/signal",
+}
+
+#cfg(target = "js")
+import {
+  "moonbitlang/core/async/js_async",
+}
+
+import {
+  "unmbt/ciallo/core",
+  "unmbt/ciallo/openapi",
+  "unmbt/ciallo-mcp/stdio" @mcp_stdio,
+} for "test"
+
+supported_targets = "-all+native+js+wasm"
+
+options(
+  "allow-experimental-packages": [
+    "moonbitlang/core/async",
+    "moonbitlang/core/async/aqueue",
+    "moonbitlang/core/async/io",
+    "moonbitlang/core/async/semaphore",
+    "moonbitlang/core/async/stdio",
+    "moonbitlang/core/async/signal",
+    "moonbitlang/core/async/js_async",
+  ],
+  targets: {
+    "stdio_native.mbt": [ "native", "wasm" ],
+    "stdio_js.mbt": [ "js" ],
+    "signals_native.mbt": [ "native" ],
+    "signals_stub.mbt": [ "wasm" ],
+  },
+)

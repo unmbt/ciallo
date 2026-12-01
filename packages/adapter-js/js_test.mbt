@@ -118,3 +118,95 @@ async test "JS Fetch adapter: JSON POST, multi-value Set-Cookie, SSE ReadableStr
   assert_true(sse_txt.contains("data: js-0"))
   assert_true(sse_txt.contains("data: js-1"))
 }
+
+///|
+struct JsLifecycleProbe {
+  events : Array[String]
+}
+
+///|
+impl @runtime.Lifecycle for JsLifecycleProbe with fn lifecycle_name(_self) -> String {
+  "js-probe"
+}
+
+///|
+impl @runtime.Lifecycle for JsLifecycleProbe with fn on_start(self) -> Unit {
+  self.events.push("start")
+}
+
+///|
+impl @runtime.Lifecycle for JsLifecycleProbe with fn on_stop(self) -> Unit {
+  self.events.push("stop")
+}
+
+///|
+extern "js" fn js_fetch_call(
+  url : String,
+  meth : String,
+  body : String,
+) -> @js_async.Promise[@ciallo_js.JsResponse] =
+  #| (url, meth, body) => {
+  #|   if (meth === "GET" || meth === "HEAD") {
+  #|     return fetch(url, { method: meth });
+  #|   }
+  #|   return fetch(url, {
+  #|     method: meth,
+  #|     headers: { "content-type": "application/json" },
+  #|     body,
+  #|   });
+  #| }
+
+///|
+async test "JS serve() runs real loopback HTTP & SSE server on Node.js / Bun with lifecycle" {
+  let events : Array[String] = []
+  let app = @core.App::App(
+      options=@core.AppOptions::AppOptions(default_sse_heartbeat_ms=None),
+    )
+    .register_lifecycle(JsLifecycleProbe::{ events, })
+    .post("/rpc", ctx => {
+      let body = ctx.json()
+      ctx.set_cookie(@http.Cookie::Cookie("c1", "v1"))
+      ctx.set_cookie(@http.Cookie::Cookie("c2", "v2"))
+      @http.Response::json({ "ok": true, "payload": body })
+    })
+    .get("/stream", ctx => {
+      let idx = Ref(0)
+      ctx.sse_events(() => {
+        let n = idx.val
+        idx.val = n + 1
+        if n < 2 {
+          Some(@http.SseEvent::SseEvent(event="message", data="chunk-\{n}"))
+        } else {
+          None
+        }
+      })
+    })
+
+  let listened_port = Ref(0)
+  let srv = @ciallo_js.serve(app, host="127.0.0.1", port=0, on_listen=p => {
+    listened_port.val = p
+  })
+  assert_true(srv.port() > 0)
+  assert_eq(srv.port(), listened_port.val)
+  assert_eq(events, ["start"])
+
+  let base = "http://127.0.0.1:\{srv.port()}"
+
+  // 1. JSON POST + multi-value Set-Cookie over real TCP socket
+  let resp = js_fetch_call("\{base}/rpc", "POST", "{\"hello\":\"node\"}").wait()
+  assert_eq(js_resp_status(resp), 200)
+  let txt = js_resp_text(resp).wait()
+  assert_true(txt.contains("\"hello\":\"node\""))
+  let cookies = js_resp_set_cookies(resp)
+  assert_eq(cookies.length(), 2)
+
+  // 2. Real chunked SSE response
+  let sse_resp = js_fetch_call("\{base}/stream", "GET", "").wait()
+  assert_eq(js_resp_status(sse_resp), 200)
+  let sse_txt = js_resp_text(sse_resp).wait()
+  assert_true(sse_txt.contains("data: chunk-0"))
+  assert_true(sse_txt.contains("data: chunk-1"))
+
+  srv.close()
+  assert_eq(events, ["start", "stop"])
+}

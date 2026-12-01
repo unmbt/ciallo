@@ -1,4 +1,6 @@
 import {
+  "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/json",
   "unmbt/webstd/http",
   "unmbt/webstd/url",

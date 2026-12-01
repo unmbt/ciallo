@@ -42,3 +42,19 @@ async test "LogBundle propagates trace_id and redacts Secret/sensitive fields" {
   assert_true(lines[0].contains("[REDACTED]"))
   assert_true(lines[1].contains("http_request"))
 }
+
+///|
+test "StderrSink and Logger::stderr construct and write safely across targets" {
+  let sink = @ciallo_log.StderrSink::StderrSink()
+  let logger = @ciallo_log.Logger::stderr(
+    min_level=@ciallo_log.LogLevel::Debug,
+    format=@ciallo_log.LogFormat::Jsonl,
+    clock=@runtime.FixedClock::FixedClock(start_micros=2000000L),
+  )
+  // Exercise direct sink & Logger::stderr without throwing on native / js / wasm
+  (sink : &@ciallo_log.LogSink).write("{\"msg\":\"stderr_sink_direct\"}")
+  logger.debug("stderr_logger_check", fields=[("mode", Json::string("mcp"))])
+  logger.trace("filtered_below_min_level")
+  assert_eq(logger.min_level, @ciallo_log.LogLevel::Debug)
+  assert_eq(logger.format, @ciallo_log.LogFormat::Jsonl)
+}

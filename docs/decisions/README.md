@@ -18,3 +18,4 @@ ADR 文件记录影响多个模块或开发阶段的关键架构决策。修改�
 | [ADR-012](012-int32-nullable-cancel-safety-and-v01-slimming.md) | `Int32`/`UInt32` 规范名对齐、`Nullable[T]`/`Base64Bytes` 线格式收口、子协程取消安全防线、`AppBuildError`/只读 `Env` 与 `v0.1` 聚焦瘦身 | Accepted |
 | [ADR-013](013-canonical-spelling-only-and-http-error-helpers.md) | 严格统一规范类型拼写（废除 `Int`/`UInt`/`Option[T]` 旧拼写双拼写兼容）与补齐 `HttpError` 11 个 `#callsite` 构造辅助函数 | Accepted |
 | [ADR-014](014-mcp-stdio-server-and-stderr-logging.md) | 生产级 MCP Stdio Server 子包分层（`unmbt/ciallo-mcp/stdio`）、三段式并发取消传播与 `ciallo-log` `StderrSink` `stdout` 零污染防线 | Accepted |
+| [ADR-015](015-full-mcp-2025-protocol-primitives.md) | 完整 MCP `2025-11-25` + `server/discover` 协议原语、纯独立 `McpServer` 与 Node.js / Bun `--target js` 全端 Stdio & HTTP 交付 | Accepted |

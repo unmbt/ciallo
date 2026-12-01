@@ -9,6 +9,8 @@ import {
 }
 
 // Values
+pub async fn serve(@core.App, host? : String, port? : Int32, env_mapper? : (JsEnv) -> @runtime.Env, on_listen? : (Int32) -> Unit) -> JsHttpServer
+
 pub fn to_fetch_handler(@core.App, env_mapper? : (JsEnv) -> @runtime.Env) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse]
 
 pub fn to_fetch_handler_with_ws(@core.App, ws_routes~ : Map[String, JsWsHandler], env_mapper? : (JsEnv) -> @runtime.Env) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse]
@@ -21,6 +23,12 @@ pub type JsEnv
 
 #external
 pub type JsExecutionContext
+
+pub struct JsHttpServer {
+  // private fields
+}
+pub async fn JsHttpServer::close(Self) -> Unit
+pub fn JsHttpServer::port(Self) -> Int32
 
 #external
 pub type JsRequest

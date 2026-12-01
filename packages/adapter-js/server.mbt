@@ -1,0 +1,194 @@
+///|
+#external
+priv type JsServerHandle
+
+///|
+extern "js" fn js_server_port(handle : JsServerHandle) -> Int32 =
+  #| (h) => h.port | 0
+
+///|
+extern "js" fn js_server_close(
+  handle : JsServerHandle,
+) -> @js_async.Promise[Unit] =
+  #| (h) => Promise.resolve(h.close())
+
+///|
+extern "js" fn js_start_http_server(
+  host : String,
+  port : Int32,
+  handler : (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[
+    JsResponse,
+  ],
+) -> @js_async.Promise[JsServerHandle] =
+  #| async (host, port, handler) => {
+  #|   const getEnv = () => (globalThis.process && globalThis.process.env) || {};
+  #|   const makeExecCtx = () => ({
+  #|     waitUntil(p) {
+  #|       Promise.resolve(p).catch(() => {});
+  #|     },
+  #|   });
+  #|
+  #|   // 1. Bun runtime fast path (native Bun.serve)
+  #|   if (typeof globalThis.Bun !== "undefined" && typeof globalThis.Bun.serve === "function") {
+  #|     const srv = globalThis.Bun.serve({
+  #|       hostname: host,
+  #|       port,
+  #|       fetch(req) {
+  #|         return handler(req, getEnv(), makeExecCtx());
+  #|       },
+  #|     });
+  #|     return {
+  #|       port: srv.port,
+  #|       close: async () => {
+  #|         await srv.stop(true);
+  #|       },
+  #|     };
+  #|   }
+  #|
+  #|   // 2. Node.js 18+ runtime path (dynamic import keeps Cloudflare Workers bundle clean)
+  #|   const httpMod = await import("node:http");
+  #|   const http = httpMod.default || httpMod;
+  #|   let actualPort = port;
+  #|
+  #|   const server = http.createServer(async (nodeReq, nodeRes) => {
+  #|     try {
+  #|       const method = (nodeReq.method || "GET").toUpperCase();
+  #|       const reqHost = nodeReq.headers.host || `${host}:${actualPort}`;
+  #|       const url = `http://${reqHost}${nodeReq.url || "/"}`;
+  #|       const headers = new Headers();
+  #|       for (const [k, v] of Object.entries(nodeReq.headers)) {
+  #|         if (v === undefined) continue;
+  #|         if (Array.isArray(v)) {
+  #|           for (const item of v) headers.append(k, String(item));
+  #|         } else {
+  #|           headers.append(k, String(v));
+  #|         }
+  #|       }
+  #|       let webReq;
+  #|       if (method === "GET" || method === "HEAD") {
+  #|         webReq = new Request(url, { method, headers });
+  #|       } else {
+  #|         const reqStream = new ReadableStream({
+  #|           start(controller) {
+  #|             nodeReq.on("data", (chunk) => {
+  #|               const bytes = chunk instanceof Uint8Array
+  #|                 ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+  #|                 : new TextEncoder().encode(String(chunk));
+  #|               try { controller.enqueue(bytes); } catch (_) {}
+  #|             });
+  #|             nodeReq.on("end", () => {
+  #|               try { controller.close(); } catch (_) {}
+  #|             });
+  #|             nodeReq.on("error", (err) => {
+  #|               try { controller.error(err); } catch (_) {}
+  #|             });
+  #|           },
+  #|         });
+  #|         webReq = new Request(url, { method, headers, body: reqStream, duplex: "half" });
+  #|       }
+  #|       const webResp = await handler(webReq, getEnv(), makeExecCtx());
+  #|       const outHeaders = {};
+  #|       webResp.headers.forEach((v, k) => {
+  #|         if (k.toLowerCase() !== "set-cookie") {
+  #|           outHeaders[k] = v;
+  #|         }
+  #|       });
+  #|       if (typeof webResp.headers.getSetCookie === "function") {
+  #|         const cookies = webResp.headers.getSetCookie();
+  #|         if (cookies.length > 0) outHeaders["set-cookie"] = cookies;
+  #|       }
+  #|       nodeRes.writeHead(webResp.status, outHeaders);
+  #|       if (webResp.body) {
+  #|         const reader = webResp.body.getReader();
+  #|         try {
+  #|           while (true) {
+  #|             const { done, value } = await reader.read();
+  #|             if (done) break;
+  #|             if (value && value.byteLength > 0) {
+  #|               if (!nodeRes.write(value)) {
+  #|                 await new Promise((r) => nodeRes.once("drain", r));
+  #|               }
+  #|             }
+  #|           }
+  #|         } finally {
+  #|           try { reader.releaseLock(); } catch (_) {}
+  #|         }
+  #|       }
+  #|       nodeRes.end();
+  #|     } catch (err) {
+  #|       if (!nodeRes.headersSent) {
+  #|         nodeRes.writeHead(500, { "content-type": "text/plain" });
+  #|       }
+  #|       nodeRes.end(String(err));
+  #|     }
+  #|   });
+  #|
+  #|   await new Promise((resolve, reject) => {
+  #|     server.once("error", reject);
+  #|     server.listen(port, host, () => {
+  #|       const addr = server.address();
+  #|       if (addr && typeof addr === "object") actualPort = addr.port;
+  #|       resolve();
+  #|     });
+  #|   });
+  #|
+  #|   return {
+  #|     port: actualPort,
+  #|     close: () => new Promise((resolve) => {
+  #|       if (typeof server.closeAllConnections === "function") {
+  #|         server.closeAllConnections();
+  #|       }
+  #|       server.close(() => resolve());
+  #|     }),
+  #|   };
+  #| }
+
+///|
+/// Running Node.js or Bun HTTP server handle returned by `@ciallo_js.serve(...)`.
+pub struct JsHttpServer {
+  priv handle : JsServerHandle
+  priv app : @core.App
+  priv bound_port : Int32
+  priv mut closed : Bool
+}
+
+///|
+/// Returns the actual bound TCP port (useful when passing `port=0`).
+pub fn JsHttpServer::port(self : JsHttpServer) -> Int32 {
+  self.bound_port
+}
+
+///|
+/// Stops accepting connections, closes the underlying Node/Bun server,
+/// and invokes `app.stop_lifecycles()` in reverse order.
+pub async fn JsHttpServer::close(self : JsHttpServer) -> Unit {
+  if self.closed {
+    return
+  }
+  self.closed = true
+  js_server_close(self.handle).wait()
+  self.app.stop_lifecycles()
+}
+
+///|
+/// Starts an HTTP/SSE server for Node.js 18+ or Bun 1.x with zero glue JS.
+/// Automatically uses `Bun.serve` on Bun and dynamically imports `node:http` on Node.js,
+/// keeping Cloudflare Workers bundles completely free of static `node:*` imports.
+pub async fn serve(
+  app : @core.App,
+  host~ : String = "127.0.0.1",
+  port~ : Int32 = 8080,
+  env_mapper? : (JsEnv) -> @runtime.Env,
+  on_listen? : (Int32) -> Unit,
+) -> JsHttpServer {
+  ignore(app.freeze())
+  app.start_lifecycles()
+  let handler = to_fetch_handler(app, env_mapper?)
+  let handle = js_start_http_server(host, port, handler).wait()
+  let actual_port = js_server_port(handle)
+  match on_listen {
+    Some(cb) => cb(actual_port)
+    None => ()
+  }
+  { handle, app, bound_port: actual_port, closed: false, }
+}

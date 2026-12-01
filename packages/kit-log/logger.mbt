@@ -88,6 +88,21 @@ pub impl LogSink for ConsoleSink with fn write(_self, line) -> Unit {
 }
 
 ///|
+/// Synchronous stderr log sink that never writes to stdout (fd 1).
+/// Mandatory for MCP stdio servers and CLI tools where stdout carries protocol frames.
+pub struct StderrSink {}
+
+///|
+pub fn StderrSink::StderrSink() -> StderrSink {
+  StderrSink::{ }
+}
+
+///|
+pub impl LogSink for StderrSink with fn write(_self, line) -> Unit {
+  write_stderr_line(line)
+}
+
+///|
 fn is_sensitive_log_key(key : String, extra : Array[String]) -> Bool {
   let lower = key.to_lower()
   if lower == "password" ||
@@ -213,6 +228,23 @@ pub fn Logger::Logger(
     base_fields: Map([]),
     extra_sensitive_keys,
   }
+}
+
+///|
+/// Construct a Logger writing synchronously to stderr (fd 2), keeping stdout clean.
+pub fn Logger::stderr(
+  min_level~ : LogLevel = LogLevel::Info,
+  format~ : LogFormat = LogFormat::Jsonl,
+  clock~ : &@runtime.Clock = @runtime.FixedClock::FixedClock(),
+  extra_sensitive_keys~ : Array[String] = [],
+) -> Logger {
+  Logger::Logger(
+    min_level~,
+    format~,
+    sink=StderrSink::StderrSink(),
+    clock~,
+    extra_sensitive_keys~,
+  )
 }
 
 ///|

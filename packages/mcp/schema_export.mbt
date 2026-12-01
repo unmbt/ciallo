@@ -4,6 +4,7 @@ pub(all) struct McpFilter {
   prefix : String?
   tags : Array[String]
   exclude_paths : Array[String]
+  include_streaming : Bool
 }
 
 ///|
@@ -11,16 +12,22 @@ pub fn McpFilter::McpFilter(
   prefix? : String,
   tags~ : Array[String] = [],
   exclude_paths~ : Array[String] = ["/mcp", "/healthz", "/readyz", "/metrics"],
+  include_streaming~ : Bool = false,
 ) -> McpFilter {
-  { prefix, tags, exclude_paths, }
+  { prefix, tags, exclude_paths, include_streaming, }
 }
 
 ///|
 #derive(Debug, Eq)
 pub(all) struct McpTool {
   name : String
+  title : String?
   description : String
   input_schema : Json
+  output_schema : Json?
+  annotations : ToolAnnotations?
+  icons : Array[McpIcon]
+  meta : Map[String, Json]?
   meth : @http.Method
   path : String
   param_names : Array[String]
@@ -28,17 +35,72 @@ pub(all) struct McpTool {
   body_is_wrapped : Bool
   body_fields : Array[String]
   bearer_auth : Bool
+  is_streaming : Bool
+}
+
+///|
+/// Validates an MCP tool name against SEP-986 (`^[A-Za-z0-9._-]{1,128}$`).
+/// Returns a list of human-readable issues (empty means strictly compliant).
+pub fn validate_tool_name(name : String) -> Array[String] {
+  let issues : Array[String] = []
+  if name.is_empty() {
+    issues.push("Tool name must not be empty")
+    return issues
+  }
+  if name.length() > 128 {
+    issues.push("Tool name exceeds maximum length of 128 characters")
+  }
+  let mut has_invalid_char = false
+  for ch in name {
+    let ok = (ch >= 'a' && ch <= 'z') ||
+      (ch >= 'A' && ch <= 'Z') ||
+      (ch >= '0' && ch <= '9') ||
+      ch == '_' ||
+      ch == '-' ||
+      ch == '.'
+    if !ok {
+      has_invalid_char = true
+      break
+    }
+  }
+  if has_invalid_char {
+    issues.push(
+      "Tool name should only contain ASCII letters, digits, '_', '-', and '.'",
+    )
+  }
+  if name.has_prefix(".") || name.has_suffix(".") {
+    issues.push("Tool name should not start or end with '.'")
+  }
+  issues
 }
 
 ///|
 pub fn McpTool::to_mcp_json(self : McpTool) -> Json {
-  Json::object(
-    Map([
-      ("name", Json::string(self.name)),
-      ("description", Json::string(self.description)),
-      ("inputSchema", self.input_schema),
-    ]),
-  )
+  let m : Map[String, Json] = Map([
+    ("name", Json::string(self.name)),
+    ("description", Json::string(self.description)),
+    ("inputSchema", self.input_schema),
+  ])
+  match self.title {
+    Some(t) => m["title"] = Json::string(t)
+    None => ()
+  }
+  match self.output_schema {
+    Some(os) => m["outputSchema"] = os
+    None => ()
+  }
+  match self.annotations {
+    Some(a) => m["annotations"] = a.to_json()
+    None => ()
+  }
+  if !self.icons.is_empty() {
+    m["icons"] = Json::array(self.icons.map(i => i.to_json()))
+  }
+  match self.meta {
+    Some(mt) => m["_meta"] = Json::object(mt)
+    None => ()
+  }
+  Json::object(m)
 }
 
 ///|
@@ -125,11 +187,29 @@ fn resolve_schema_node(node : @schema.SchemaNode) -> @schema.SchemaNode {
 }
 
 ///|
+fn is_streaming_operation(op : @openapi.OperationSpec) -> Bool {
+  for r in op.responses {
+    match r.kind {
+      @openapi.ResponseKind::Sse(..) | @openapi.ResponseKind::Ndjson(..) =>
+        return true
+      _ => ()
+    }
+  }
+  false
+}
+
+///|
 fn matches_filter(op : @openapi.OperationSpec, filter : McpFilter) -> Bool {
   for ex in filter.exclude_paths {
     if op.path == ex {
       return false
     }
+  }
+  // Skip unbounded GET SSE/NDJSON event streams by default to avoid hanging LLM calls
+  if !filter.include_streaming &&
+    op.meth == @http.Method::Get &&
+    is_streaming_operation(op) {
+    return false
   }
   match filter.prefix {
     Some(pfx) => if !op.path.has_prefix(pfx) { return false }
@@ -153,6 +233,62 @@ fn matches_filter(op : @openapi.OperationSpec, filter : McpFilter) -> Bool {
     }
   }
   true
+}
+
+///|
+fn extract_output_schema(op : @openapi.OperationSpec) -> Json? {
+  for r in op.responses {
+    if r.status >= 200 && r.status < 300 {
+      match r.kind {
+        @openapi.ResponseKind::Json(node) => {
+          let js = @openapi.schema_to_json(node)
+          match js {
+            Object(m) =>
+              if m.get("type") == Some(Json::string("object")) {
+                return Some(js)
+              }
+            _ => ()
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  None
+}
+
+///|
+fn infer_tool_annotations(op : @openapi.OperationSpec) -> ToolAnnotations {
+  match op.meth {
+    @http.Method::Get | @http.Method::Head | @http.Method::Options =>
+      ToolAnnotations::ToolAnnotations(
+        title?=op.summary,
+        read_only_hint=true,
+        destructive_hint=false,
+        idempotent_hint=true,
+      )
+    @http.Method::Put =>
+      ToolAnnotations::ToolAnnotations(
+        title?=op.summary,
+        read_only_hint=false,
+        destructive_hint=false,
+        idempotent_hint=true,
+      )
+    @http.Method::Delete =>
+      ToolAnnotations::ToolAnnotations(
+        title?=op.summary,
+        read_only_hint=false,
+        destructive_hint=true,
+        idempotent_hint=true,
+      )
+    _ =>
+      ToolAnnotations::ToolAnnotations(
+        title?=op.summary,
+        read_only_hint=false,
+        destructive_hint=false,
+        idempotent_hint=false,
+      )
+  }
 }
 
 ///|
@@ -257,8 +393,13 @@ fn operation_to_tool(op : @openapi.OperationSpec) -> McpTool {
   }
   {
     name: default_tool_name(op),
+    title: op.summary,
     description: desc,
     input_schema: Json::object(schema_obj),
+    output_schema: extract_output_schema(op),
+    annotations: Some(infer_tool_annotations(op)),
+    icons: [],
+    meta: None,
     meth: op.meth,
     path: op.path,
     param_names,
@@ -266,6 +407,7 @@ fn operation_to_tool(op : @openapi.OperationSpec) -> McpTool {
     body_is_wrapped,
     body_fields,
     bearer_auth: op.bearer_auth,
+    is_streaming: is_streaming_operation(op),
   }
 }
 
