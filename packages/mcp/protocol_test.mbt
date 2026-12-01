@@ -282,27 +282,56 @@ async test "Standalone McpServer supports full MCP 2025-11-25 primitives and ser
   assert_eq(notif_resp, None)
   assert_true(initialized_flag.val)
 
-  // 2. server/discover (2026-07-28 stateless discovery)
-  let disc_resp = server.handle_jsonrpc(rpc_req(2, "server/discover"))
+  // 2. server/discover (2026-07-28 stateless discovery per spec PR #3002 — does NOT mutate session era)
+  let modern_meta = Json::object(
+    Map([
+      (@ciallo_mcp.meta_key_protocol_version, Json::string("2026-07-28")),
+      (@ciallo_mcp.meta_key_client_capabilities, Json::object(Map([]))),
+    ]),
+  )
+  let disc_resp = server.handle_jsonrpc(
+    rpc_req(
+      2,
+      "server/discover",
+      params=Json::object(Map([("_meta", modern_meta)])),
+    ),
+  )
   match disc_resp {
-    Some(j) => {
-      let s = j.stringify()
-      assert_true(s.contains("2026-07-28"))
-      assert_true(s.contains("\"supportedVersions\":[\"2026-07-28\"]"))
-      assert_true(s.contains("\"resultType\":\"complete\""))
-      assert_true(s.contains("\"ttlMs\":0"))
-      assert_true(s.contains("\"cacheScope\":\"private\""))
-      assert_true(s.contains("io.modelcontextprotocol/serverInfo"))
-      assert_true(s.contains("echo_multimodal"))
-      assert_true(s.contains("config://app.json"))
-      assert_true(s.contains("file:///docs/{+path}"))
-      assert_true(s.contains("review_code"))
-    }
-    None => fail("expected discover response")
+    Some(Object(m)) =>
+      match m.get("result") {
+        Some(Object(r)) => {
+          assert_eq(r.get("resultType"), Some(Json::string("complete")))
+          assert_eq(r.get("ttlMs"), Some(Json::number(0.0)))
+          assert_eq(r.get("cacheScope"), Some(Json::string("private")))
+          assert_eq(
+            r.get("supportedVersions"),
+            Some(Json::array([Json::string("2026-07-28")])),
+          )
+          assert_true(r.contains("capabilities"))
+          assert_eq(
+            r.get("instructions"),
+            Some(Json::string("Use tools and resources carefully.")),
+          )
+          // Spec PR #3002: serverInfo lives ONLY in `_meta`, and tools/resources are NOT inlined
+          assert_false(r.contains("serverInfo"))
+          assert_false(r.contains("protocolVersion"))
+          assert_false(r.contains("tools"))
+          assert_false(r.contains("resources"))
+          assert_true(
+            Json::object(r)
+            .stringify()
+            .contains("io.modelcontextprotocol/serverInfo"),
+          )
+        }
+        _ => fail("expected discover result object")
+      }
+    _ => fail("expected discover response")
   }
 
-  // 3. Pagination on tools/list (page_size=2, 3 tools; modern 2026-07-28 cache fields stamped)
-  let p1 = server.handle_jsonrpc(rpc_req(3, "tools/list"))
+  // 3. Pagination on tools/list (page_size=2, 3 tools; modern 2026-07-28 cache fields stamped when modern _meta sent)
+  let p1 = server.handle_jsonrpc(
+    rpc_req(3, "tools/list", params=Json::object(Map([("_meta", modern_meta)]))),
+  )
   let next_cursor = match p1 {
     Some(Object(m)) =>
       match m.get("result") {

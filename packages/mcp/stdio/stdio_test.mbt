@@ -382,3 +382,354 @@ async test "Phase 10.5 Gate 7: bidirectional server->client RPC (roots/list & sa
     assert_true(s.contains("root=file:///my-repo"))
   })
 }
+
+///|
+async test "Phase 10.5 Gate 8: 2026-07-28 Stdio era pinning, subscriptions/listen routing, cancel, and legacy input_required shim" {
+  let server = @ciallo_mcp.McpServer::McpServer(
+      info=@ciallo_mcp.McpImplementation::McpImplementation(
+        name="modern-stdio",
+        version="2.0.0",
+      ),
+    )
+    .enable_resource_subscriptions()
+    .register_resource(
+      info=@ciallo_mcp.McpResourceInfo::McpResourceInfo(
+        uri="cfg://main",
+        name="cfg",
+      ),
+      handler=(uri, _ctx) => {
+        @ciallo_mcp.ReadResourceResult::ReadResourceResult([
+          @ciallo_mcp.ResourceContents::text(uri~, text="ok"),
+        ])
+      },
+    )
+    .register_tool(
+      name="multi_round_tool",
+      description="Uses ctx.require_input across both 2026 and 2025 Stdio",
+      handler=(_args, ctx) => {
+        match ctx.input_response_roots("ws") {
+          None =>
+            ctx.require_input(
+              input_requests=Map([
+                ("ws", @ciallo_mcp.InputRequest::list_roots()),
+              ]),
+              request_state="step-1",
+            )
+          Some(roots) => @ciallo_mcp.CallToolResult::text("ws=\{roots[0].uri}")
+        }
+      },
+    )
+
+  let options = @mcp_stdio.StdioServerOptions::StdioServerOptions(
+    install_signal_handlers=false,
+  )
+
+  // Part A: Modern 2026-07-28 Stdio session (`server/discover` -> `tools/list` pins modern -> `ping` rejected -32601 -> `subscriptions/listen` ack + event + graceful EOF close)
+  let (in_r1, in_w1) = @io.memory_pipe()
+  let (out_r1, out_w1) = @io.memory_pipe()
+  let mod_meta = Json::object(
+    Map([
+      (@ciallo_mcp.meta_key_protocol_version, Json::string("2026-07-28")),
+      (
+        @ciallo_mcp.meta_key_client_capabilities,
+        Json::object(Map([("roots", Json::object(Map([])))])),
+      ),
+    ]),
+  )
+
+  @async.with_task_group(g => {
+    g.spawn_bg(() => {
+      @mcp_stdio.serve_io(server, in_r1, out_w1, options~)
+      out_w1.close()
+    })
+
+    // 1. Probe `server/discover`
+    in_w1.write(
+      @mcp_stdio.encode_jsonrpc_frame(
+        Json::object(
+          Map([
+            ("jsonrpc", Json::string("2.0")),
+            ("id", Json::string("probe-1")),
+            ("method", Json::string("server/discover")),
+            ("params", Json::object(Map([("_meta", mod_meta)]))),
+          ]),
+        ),
+      ),
+    )
+    let disc = read_json_line(out_r1).unwrap().stringify()
+    assert_true(disc.contains("\"supportedVersions\":[\"2026-07-28\"]"))
+    assert_false(disc.contains("multi_round_tool"))
+
+    // 2. `tools/list` with modern envelope pins connection to Modern
+    in_w1.write(
+      @mcp_stdio.encode_jsonrpc_frame(
+        Json::object(
+          Map([
+            ("jsonrpc", Json::string("2.0")),
+            ("id", Json::number(1.0)),
+            ("method", Json::string("tools/list")),
+            ("params", Json::object(Map([("_meta", mod_meta)]))),
+          ]),
+        ),
+      ),
+    )
+    let tlist = read_json_line(out_r1).unwrap().stringify()
+    assert_true(tlist.contains("\"resultType\":\"complete\""))
+
+    // 3. `ping` on pinned Modern Stdio must NOT take legacy fast-path; returns -32601
+    in_w1.write(
+      @mcp_stdio.encode_jsonrpc_frame(
+        Json::object(
+          Map([
+            ("jsonrpc", Json::string("2.0")),
+            ("id", Json::number(2.0)),
+            ("method", Json::string("ping")),
+            ("params", Json::object(Map([("_meta", mod_meta)]))),
+          ]),
+        ),
+      ),
+    )
+    let ping_err = read_json_line(out_r1).unwrap().stringify()
+    assert_true(ping_err.contains("-32601"))
+
+    // 4. Open `subscriptions/listen` (id="sub-stdio-1")
+    in_w1.write(
+      @mcp_stdio.encode_jsonrpc_frame(
+        Json::object(
+          Map([
+            ("jsonrpc", Json::string("2.0")),
+            ("id", Json::string("sub-stdio-1")),
+            ("method", Json::string("subscriptions/listen")),
+            (
+              "params",
+              Json::object(
+                Map([
+                  (
+                    "notifications",
+                    Json::object(
+                      Map([
+                        (
+                          "resourceSubscriptions",
+                          Json::array([Json::string("cfg://main")]),
+                        ),
+                      ]),
+                    ),
+                  ),
+                  ("_meta", mod_meta),
+                ]),
+              ),
+            ),
+          ]),
+        ),
+      ),
+    )
+    let ack = read_json_line(out_r1).unwrap().stringify()
+    assert_true(ack.contains("notifications/subscriptions/acknowledged"))
+    assert_true(
+      ack.contains("\"io.modelcontextprotocol/subscriptionId\":\"sub-stdio-1\""),
+    )
+
+    // Publish resource update -> delivered stamped with subscriptionId (and NOT duplicated as un-stamped legacy frame)
+    server.notify_resource_updated("cfg://main")
+    let upd = read_json_line(out_r1).unwrap().stringify()
+    assert_true(upd.contains("notifications/resources/updated"))
+    assert_true(
+      upd.contains("\"io.modelcontextprotocol/subscriptionId\":\"sub-stdio-1\""),
+    )
+
+    // Close stdin -> graceful `SubscriptionsListenResult` frame emitted before EOF
+    in_w1.close()
+    let close_frame = read_json_line(out_r1).unwrap().stringify()
+    assert_true(close_frame.contains("\"id\":\"sub-stdio-1\""))
+    assert_true(close_frame.contains("\"resultType\":\"complete\""))
+    assert_eq(read_json_line(out_r1), None)
+  })
+
+  // Part B: Legacy 2025-11-25 Stdio session calling the EXACT SAME `multi_round_tool` -> auto-shimmed via bidirectional `roots/list`!
+  let (in_r2, in_w2) = @io.memory_pipe()
+  let (out_r2, out_w2) = @io.memory_pipe()
+  @async.with_task_group(g => {
+    g.spawn_bg(() => {
+      @mcp_stdio.serve_io(server, in_r2, out_w2, options~)
+      out_w2.close()
+    })
+
+    in_w2.write(
+      @mcp_stdio.encode_jsonrpc_frame(
+        Json::object(
+          Map([
+            ("jsonrpc", Json::string("2.0")),
+            ("id", Json::number(50.0)),
+            ("method", Json::string("tools/call")),
+            (
+              "params",
+              Json::object(Map([("name", Json::string("multi_round_tool"))])),
+            ),
+          ]),
+        ),
+      ),
+    )
+
+    // Server automatically emits `roots/list` RPC to the legacy client
+    let srv_rpc = read_json_line(out_r2).unwrap()
+    let srv_id = match srv_rpc {
+      Object(m) => {
+        assert_eq(m.get("method"), Some(Json::string("roots/list")))
+        m.get("id").unwrap()
+      }
+      _ => fail("expected roots/list RPC")
+    }
+    in_w2.write(
+      @mcp_stdio.encode_jsonrpc_frame(
+        Json::object(
+          Map([
+            ("jsonrpc", Json::string("2.0")),
+            ("id", srv_id),
+            (
+              "result",
+              Json::object(
+                Map([
+                  (
+                    "roots",
+                    Json::array([
+                      Json::object(
+                        Map([("uri", Json::string("file:///shimmed-root"))]),
+                      ),
+                    ]),
+                  ),
+                ]),
+              ),
+            ),
+          ]),
+        ),
+      ),
+    )
+    in_w2.close()
+
+    let final_legacy = read_json_line(out_r2).unwrap().stringify()
+    assert_true(final_legacy.contains("\"id\":50"))
+    assert_true(final_legacy.contains("ws=file:///shimmed-root"))
+    assert_false(final_legacy.contains("resultType"))
+  })
+}
+
+///|
+async test "MCP 2026-07-28 Stdio: discover probe + fallback initialize, modern pinning, strict reject, and subscriptions/listen" {
+  // 1. Discover probe followed by fallback `initialize` pins Legacy (2025-11-25)
+  let srv1 = @ciallo_mcp.McpServer::McpServer(
+    info=@ciallo_mcp.McpImplementation::McpImplementation(
+      name="stdio-probe-fallback",
+      version="2.0.0",
+    ),
+  )
+  let (in1_r, in1_w) = @io.memory_pipe()
+  let (out1_r, out1_w) = @io.memory_pipe()
+  let opts_serve = @mcp_stdio.StdioServerOptions::StdioServerOptions(
+    install_signal_handlers=false,
+  )
+  @async.with_task_group(g => {
+    g.spawn_bg(() => {
+      @mcp_stdio.serve_io(srv1, in1_r, out1_w, options=opts_serve)
+      out1_w.close()
+    })
+    in1_w.write(
+      b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}\n",
+    )
+    let f_disc = read_json_line(out1_r).unwrap().stringify()
+    assert_true(f_disc.contains("\"supportedVersions\":[\"2026-07-28\"]"))
+    // Fallback to legacy initialize on same pipe succeeds!
+    in1_w.write(
+      b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\"}}\n",
+    )
+    let f_init = read_json_line(out1_r).unwrap().stringify()
+    assert_true(f_init.contains("\"protocolVersion\":\"2025-11-25\""))
+    // Legacy ping works
+    in1_w.write(b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n")
+    let f_ping = read_json_line(out1_r).unwrap().stringify()
+    assert_true(f_ping.contains("\"id\":3"))
+    in1_w.close()
+  })
+
+  // 2. Modern pinning + SEP-1865 subscriptions/listen + post-cancel hardening + graceful close
+  let srv2 = @ciallo_mcp.McpServer::McpServer(
+      info=@ciallo_mcp.McpImplementation::McpImplementation(
+        name="stdio-modern",
+        version="2.0.0",
+      ),
+    )
+    .enable_resource_subscriptions()
+    .register_tool(name="hello", description="Hello", handler=(_a, _c) => {
+      @ciallo_mcp.CallToolResult::text("hi")
+    })
+  let (in2_r, in2_w) = @io.memory_pipe()
+  let (out2_r, out2_w) = @io.memory_pipe()
+  let opts_reject = @mcp_stdio.StdioServerOptions::StdioServerOptions(
+    install_signal_handlers=false,
+    legacy_mode=@mcp_stdio.LegacyStdioMode::Reject,
+  )
+  @async.with_task_group(g => {
+    g.spawn_bg(() => {
+      @mcp_stdio.serve_io(srv2, in2_r, out2_w, options=opts_reject)
+      out2_w.close()
+    })
+    // Strict reject refuses opening legacy initialize (-32022) and keeps pipe open
+    in2_w.write(
+      b"{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\"}}\n",
+    )
+    let f_rej = read_json_line(out2_r).unwrap().stringify()
+    assert_true(f_rej.contains("-32022"))
+    assert_true(f_rej.contains("2025-11-25"))
+
+    // Modern tools/list pins Modern
+    in2_w.write(
+      b"{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/list\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}\n",
+    )
+    let f_list = read_json_line(out2_r).unwrap().stringify()
+    assert_true(f_list.contains("\"resultType\":\"complete\""))
+
+    // Modern connection rejects `ping` with -32601 (never hits legacy fast-path!)
+    in2_w.write(
+      b"{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"ping\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}\n",
+    )
+    let f_mping = read_json_line(out2_r).unwrap().stringify()
+    assert_true(f_mping.contains("-32601"))
+
+    // Open two subscriptions: sub-1 (toolsListChanged) & sub-2 (resourceSubscriptions=["res://x"])
+    in2_w.write(
+      b"{\"jsonrpc\":\"2.0\",\"id\":\"sub-1\",\"method\":\"subscriptions/listen\",\"params\":{\"notifications\":{\"toolsListChanged\":true},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}\n",
+    )
+    let f_ack1 = read_json_line(out2_r).unwrap().stringify()
+    assert_true(f_ack1.contains("notifications/subscriptions/acknowledged"))
+    assert_true(
+      f_ack1.contains("\"io.modelcontextprotocol/subscriptionId\":\"sub-1\""),
+    )
+
+    in2_w.write(
+      b"{\"jsonrpc\":\"2.0\",\"id\":\"sub-2\",\"method\":\"subscriptions/listen\",\"params\":{\"notifications\":{\"resourceSubscriptions\":[\"res://x\"]},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}\n",
+    )
+    let f_ack2 = read_json_line(out2_r).unwrap().stringify()
+    assert_true(
+      f_ack2.contains("\"io.modelcontextprotocol/subscriptionId\":\"sub-2\""),
+    )
+
+    // Cancel sub-1 -> post-cancel hardening: tool mutation MUST NOT deliver anything for sub-1
+    in2_w.write(
+      b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":\"sub-1\"}}\n",
+    )
+    @async.sleep(15)
+    ignore(srv2.set_tool_enabled("hello", false))
+    srv2.notify_resource_updated("res://x")
+    in2_w.close()
+
+    let tail_frames = read_all_json_lines(out2_r)
+    let tail_str = tail_frames.map(f => f.stringify()).join("\n")
+    // sub-1 was cancelled so NO tools/list_changed and NO close frame for sub-1
+    assert_false(tail_str.contains("notifications/tools/list_changed"))
+    assert_false(tail_str.contains("\"sub-1\""))
+    // sub-2 received resource updated AND graceful close frame on EOF
+    assert_true(tail_str.contains("notifications/resources/updated"))
+    assert_true(tail_str.contains("res://x"))
+    assert_true(tail_str.contains("\"id\":\"sub-2\""))
+    assert_true(tail_str.contains("\"resultType\":\"complete\""))
+  })
+}

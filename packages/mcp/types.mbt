@@ -5,7 +5,7 @@ pub let latest_protocol_version : String = "2025-11-25"
 ///|
 /// Protocol versions accepted during `initialize` negotiation (newest first).
 pub let supported_protocol_versions : Array[String] = [
-  "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05",
+  "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05", "2024-10-07",
 ]
 
 ///|
@@ -30,6 +30,24 @@ pub let err_internal_error : Int32 = -32603
 
 ///|
 pub let err_server_overloaded : Int32 = -32000
+
+///|
+/// Receive-tolerated legacy resource-not-found code (`-32002`).
+/// Per 2026-07-28 spec, servers MUST emit `-32602` for `resources/read` misses
+/// (see `McpProtocolError::resource_not_found`); kept as a constant for client interop.
+pub let err_resource_not_found : Int32 = -32002
+
+///|
+/// SEP-2243 HTTP header/body mismatch error code (protocol revision 2026-07-28).
+pub let err_header_mismatch : Int32 = -32020
+
+///|
+/// Missing required client capability error code (protocol revision 2026-07-28).
+pub let err_missing_required_client_capability : Int32 = -32021
+
+///|
+/// Unsupported protocol version error code (protocol revision 2026-07-28).
+pub let err_unsupported_protocol_version : Int32 = -32022
 
 ///|
 pub let err_url_elicitation_required : Int32 = -32042
@@ -80,19 +98,74 @@ pub fn McpProtocolError::internal_error(
 pub fn McpProtocolError::unsupported_protocol_version(
   version : String,
 ) -> McpProtocolError {
+  McpProtocolError::unsupported_protocol_version_list(
+    requested=version,
+    supported=modern_protocol_versions,
+  )
+}
+
+///|
+/// Emits `-32022` (`UnsupportedProtocolVersion`) with `data: { supported, requested? }`.
+pub fn McpProtocolError::unsupported_protocol_version_list(
+  requested? : String,
+  supported~ : Array[String] = modern_protocol_versions,
+) -> McpProtocolError {
+  let d : Map[String, Json] = Map([
+    ("supported", Json::array(supported.map(v => Json::string(v)))),
+  ])
+  let msg = match requested {
+    Some(ver) => {
+      d["requested"] = Json::string(ver)
+      "Unsupported protocol version: \{ver}"
+    }
+    None =>
+      "Unsupported protocol version: the request did not name a protocol version"
+  }
   ProtocolError(
-    code=err_invalid_params,
-    message="Unsupported protocol version: \{version}",
+    code=err_unsupported_protocol_version,
+    message=msg,
+    data=Some(Json::object(d)),
+  )
+}
+
+///|
+/// Emits `-32020` (`HeaderMismatch`) with `data: { mismatch: { header, body } }`.
+pub fn McpProtocolError::header_mismatch(
+  detail : String,
+  header~ : String,
+  body~ : String,
+) -> McpProtocolError {
+  ProtocolError(
+    code=err_header_mismatch,
+    message="Bad Request: the request headers and body disagree: \{detail}",
     data=Some(
       Json::object(
         Map([
           (
-            "supported",
-            Json::array(supported_protocol_versions.map(v => Json::string(v))),
+            "mismatch",
+            Json::object(
+              Map([
+                ("header", Json::string(header)),
+                ("body", Json::string(body)),
+              ]),
+            ),
           ),
-          ("requested", Json::string(version)),
         ]),
       ),
+    ),
+  )
+}
+
+///|
+/// Emits `-32021` (`MissingRequiredClientCapability`) with `data: { requiredCapabilities }`.
+pub fn McpProtocolError::missing_required_client_capability(
+  required_capabilities : Json,
+) -> McpProtocolError {
+  ProtocolError(
+    code=err_missing_required_client_capability,
+    message="Missing required client capability",
+    data=Some(
+      Json::object(Map([("requiredCapabilities", required_capabilities)])),
     ),
   )
 }
@@ -111,6 +184,104 @@ pub fn McpProtocolError::url_elicitation_required(
       ),
     ),
   )
+}
+
+///|
+/// Protocol era: `Legacy` (`2025-11-25` and earlier via `initialize`) or
+/// `Modern` (`2026-07-28` and later via `server/discover` & per-request `_meta` envelope).
+#derive(Debug, Eq)
+pub(all) enum McpEra {
+  Legacy
+  Modern
+}
+
+///|
+/// How `mount_http` handles legacy (pre-2026-07-28, envelope-less) HTTP requests.
+#derive(Debug, Eq)
+pub(all) enum LegacyHttpMode {
+  Stateless
+  Reject
+}
+
+///|
+/// How `mount_http` shapes HTTP responses for modern (2026-07-28) request exchanges
+/// (matches `@modelcontextprotocol/server` `PerRequestResponseMode`).
+#derive(Debug, Eq)
+pub(all) enum HttpResponseMode {
+  Auto
+  Sse
+  Json
+}
+
+///|
+/// Configuration for `McpServer::mount_http` (Streamable HTTP + dual-era 2026-07-28/2025-11-25).
+#derive(Debug, Eq)
+pub(all) struct McpHttpOptions {
+  legacy_mode : LegacyHttpMode
+  response_mode : HttpResponseMode
+  max_request_body_size : Int64
+  keep_alive_ms : Int32
+  allowed_origins : Array[String]?
+  allowed_hosts : Array[String]?
+}
+
+///|
+pub fn McpHttpOptions::McpHttpOptions(
+  legacy_mode~ : LegacyHttpMode = LegacyHttpMode::Stateless,
+  response_mode~ : HttpResponseMode = HttpResponseMode::Auto,
+  max_request_body_size~ : Int64 = 4L * 1024L * 1024L,
+  keep_alive_ms~ : Int32 = 15000,
+  allowed_origins? : Array[String],
+  allowed_hosts? : Array[String],
+) -> McpHttpOptions {
+  {
+    legacy_mode,
+    response_mode,
+    max_request_body_size: if max_request_body_size > 0L {
+      max_request_body_size
+    } else {
+      4L * 1024L * 1024L
+    },
+    keep_alive_ms: if keep_alive_ms >= 0 {
+      keep_alive_ms
+    } else {
+      15000
+    },
+    allowed_origins,
+    allowed_hosts,
+  }
+}
+
+///|
+/// SEP-2549 cache scope for 2026-07-28 cacheable results.
+#derive(Debug, Eq)
+pub(all) enum CacheScope {
+  Public
+  Private
+}
+
+///|
+pub fn CacheScope::as_str(self : CacheScope) -> String {
+  match self {
+    Public => "public"
+    Private => "private"
+  }
+}
+
+///|
+/// SEP-2549 cache hint (`ttlMs` and `cacheScope`) for 2026-07-28 cacheable results.
+#derive(Debug, Eq)
+pub(all) struct CacheHint {
+  ttl_ms : Int32
+  cache_scope : CacheScope
+}
+
+///|
+pub fn CacheHint::CacheHint(
+  ttl_ms~ : Int32 = 0,
+  cache_scope~ : CacheScope = CacheScope::Private,
+) -> CacheHint {
+  { ttl_ms: if ttl_ms < 0 { 0 } else { ttl_ms }, cache_scope, }
 }
 
 ///|
@@ -860,12 +1031,61 @@ pub fn CallToolResult::json(
 
 ///|
 pub fn CallToolResult::to_json(self : CallToolResult) -> Json {
+  self.to_json_for_era(is_modern=true)
+}
+
+///|
+/// Serializes `CallToolResult` respecting era wire rules (SEP-2106):
+/// - §4.3 TextContent auto-append (both eras): when `structuredContent` is a non-object
+///   value (array/primitive/null) and `content` carries no `Text` block, appends
+///   `{ "type": "text", "text": structuredContent.stringify() }`.
+/// - On `2025-11-25` (`is_modern=false`), `structuredContent` MUST be a JSON object
+///   (non-object values are wrapped as `{ "result": value }`).
+/// - On `2026-07-28` (`is_modern=true`), any JSON value is emitted verbatim.
+pub fn CallToolResult::to_json_for_era(
+  self : CallToolResult,
+  is_modern~ : Bool,
+) -> Json {
+  let content_blocks = self.content.copy()
+  match self.structured_content {
+    Some(sc) => {
+      let is_non_object = match sc {
+        Object(_) => false
+        _ => true
+      }
+      if is_non_object {
+        let mut has_text = false
+        for blk in content_blocks {
+          match blk {
+            ContentBlock::Text(..) => {
+              has_text = true
+              break
+            }
+            _ => ()
+          }
+        }
+        if !has_text {
+          content_blocks.push(ContentBlock::text(sc.stringify()))
+        }
+      }
+    }
+    None => ()
+  }
   let m : Map[String, Json] = Map([
-    ("content", Json::array(self.content.map(b => b.to_json()))),
+    ("content", Json::array(content_blocks.map(b => b.to_json()))),
     ("isError", Json::boolean(self.is_error)),
   ])
   match self.structured_content {
-    Some(sc) => m["structuredContent"] = sc
+    Some(sc) =>
+      if is_modern {
+        m["structuredContent"] = sc
+      } else {
+        match sc {
+          Object(_) => m["structuredContent"] = sc
+          other =>
+            m["structuredContent"] = Json::object(Map([("result", other)]))
+        }
+      }
     None => ()
   }
   match self.meta {
@@ -1208,6 +1428,8 @@ pub(all) struct CreateMessageParams {
   stop_sequences : Array[String]
   include_context : String?
   metadata : Json?
+  tools : Array[Json]
+  tool_choice : Json?
 }
 
 ///|
@@ -1220,6 +1442,8 @@ pub fn CreateMessageParams::CreateMessageParams(
   stop_sequences~ : Array[String] = [],
   include_context? : String,
   metadata? : Json,
+  tools~ : Array[Json] = [],
+  tool_choice? : Json,
 ) -> CreateMessageParams {
   {
     messages,
@@ -1230,6 +1454,8 @@ pub fn CreateMessageParams::CreateMessageParams(
     stop_sequences,
     include_context,
     metadata,
+    tools,
+    tool_choice,
   }
 }
 
@@ -1262,6 +1488,13 @@ pub fn CreateMessageParams::to_json(self : CreateMessageParams) -> Json {
   }
   match self.metadata {
     Some(md) => m["metadata"] = md
+    None => ()
+  }
+  if !self.tools.is_empty() {
+    m["tools"] = Json::array(self.tools)
+  }
+  match self.tool_choice {
+    Some(tc) => m["toolChoice"] = tc
     None => ()
   }
   Json::object(m)
@@ -1366,8 +1599,103 @@ pub(all) struct ElicitResult {
 }
 
 ///|
+/// Embedded client input request for MCP 2026-07-28 multi-round-trip requests (SEP-2322).
+/// Works seamlessly across both eras: emitted as `resultType: "input_required"` on 2026-07-28,
+/// and automatically shimmed over bidirectional Server→Client JSON-RPC requests on 2025-11-25.
+#derive(Debug, Eq)
+pub(all) enum InputRequest {
+  ElicitForm(ElicitFormParams)
+  ElicitUrl(message~ : String, url~ : String, elicitation_id~ : String?)
+  CreateMessage(CreateMessageParams)
+  ListRoots
+}
+
+///|
+pub fn InputRequest::elicit_form(params : ElicitFormParams) -> InputRequest {
+  ElicitForm(params)
+}
+
+///|
+pub fn InputRequest::elicit_url(
+  message~ : String,
+  url~ : String,
+  elicitation_id? : String,
+) -> InputRequest {
+  ElicitUrl(message~, url~, elicitation_id~)
+}
+
+///|
+pub fn InputRequest::create_message(
+  params : CreateMessageParams,
+) -> InputRequest {
+  CreateMessage(params)
+}
+
+///|
+pub fn InputRequest::list_roots() -> InputRequest {
+  ListRoots
+}
+
+///|
+/// Serializes an `InputRequest` into the 2026-07-28 de-JSON-RPC'd wire format.
+pub fn InputRequest::to_json(self : InputRequest) -> Json {
+  match self {
+    ElicitForm(p) =>
+      Json::object(
+        Map([
+          ("method", Json::string("elicitation/create")),
+          ("params", p.to_json()),
+        ]),
+      )
+    ElicitUrl(message~, url~, ..) =>
+      // 2026-07-28 URL-mode elicitation does not include `elicitationId`
+      Json::object(
+        Map([
+          ("method", Json::string("elicitation/create")),
+          (
+            "params",
+            Json::object(
+              Map([
+                ("mode", Json::string("url")),
+                ("message", Json::string(message)),
+                ("url", Json::string(url)),
+              ]),
+            ),
+          ),
+        ]),
+      )
+    CreateMessage(p) =>
+      Json::object(
+        Map([
+          ("method", Json::string("sampling/createMessage")),
+          ("params", p.to_json()),
+        ]),
+      )
+    ListRoots => Json::object(Map([("method", Json::string("roots/list"))]))
+  }
+}
+
+///|
+/// Raised by a `tools/call`, `prompts/get`, or `resources/read` handler to pause
+/// execution and request client input (SEP-2322 multi-round-trip).
+#derive(Debug, Eq)
+pub(all) suberror InputRequired {
+  InputRequired(
+    input_requests~ : Map[String, InputRequest]?,
+    request_state~ : String?,
+    meta~ : Map[String, Json]?,
+  )
+}
+
+///|
 fn parse_content_block(raw : Json) -> ContentBlock raise McpProtocolError {
   match raw {
+    Array(items) =>
+      if items.is_empty() {
+        ContentBlock::text("")
+      } else {
+        parse_content_block(items[0])
+      }
     Object(m) =>
       match m.get("type") {
         Some(String("text")) => {
@@ -1409,8 +1737,74 @@ fn parse_content_block(raw : Json) -> ContentBlock raise McpProtocolError {
 }
 
 ///|
+fn parse_roots_result(result : Json) -> Array[McpRoot] raise McpProtocolError {
+  match result {
+    Object(m) =>
+      match m.get("roots") {
+        Some(Array(items)) => {
+          let out : Array[McpRoot] = []
+          for item in items {
+            match item {
+              Object(ro) =>
+                match ro.get("uri") {
+                  Some(String(uri)) => {
+                    let name = match ro.get("name") {
+                      Some(String(n)) => Some(n)
+                      _ => None
+                    }
+                    out.push({ uri, name, })
+                  }
+                  _ => ()
+                }
+              _ => ()
+            }
+          }
+          out
+        }
+        _ => []
+      }
+    _ =>
+      raise McpProtocolError::internal_error(
+        "Invalid roots/list response from client",
+      )
+  }
+}
+
+///|
+fn parse_create_message_result(
+  result : Json,
+) -> CreateMessageResult raise McpProtocolError {
+  match result {
+    Object(m) => {
+      let role = match m.get("role") {
+        Some(String(r)) => PromptRole::parse(r).unwrap_or(PromptRole::Assistant)
+        _ => PromptRole::Assistant
+      }
+      let content = match m.get("content") {
+        Some(c) => parse_content_block(c)
+        None => ContentBlock::text("")
+      }
+      let model = match m.get("model") {
+        Some(String(s)) => s
+        _ => ""
+      }
+      let stop_reason = match m.get("stopReason") {
+        Some(String(s)) => Some(s)
+        _ => None
+      }
+      { role, content, model, stop_reason, }
+    }
+    _ =>
+      raise McpProtocolError::internal_error(
+        "Invalid sampling/createMessage response from client",
+      )
+  }
+}
+
+///|
 /// Per-request execution context passed to custom Tool, Resource, and Prompt handlers.
-/// Supports progress notifications, log notifications, and bidirectional server->client RPC.
+/// Supports progress notifications, log notifications, bidirectional server->client RPC,
+/// and 2026-07-28 multi-round-trip (`input_required` / `inputResponses` / `requestState`).
 pub struct McpRequestContext {
   env : @runtime.Env
   exec_ctx : @runtime.ExecutionContext
@@ -1418,6 +1812,13 @@ pub struct McpRequestContext {
   transport : McpTransport
   progress_token : Json?
   meta : Map[String, Json]?
+  protocol_version : String
+  era : McpEra
+  client_info : Json?
+  client_capabilities : Json?
+  input_responses : Map[String, Json]?
+  request_state : String?
+  priv request_log_level : McpLogLevel?
   priv on_notification : ((Json) -> Unit)?
   priv request_client : (async (String, Json?) -> Json raise McpProtocolError)?
   priv get_min_log_level : () -> McpLogLevel
@@ -1474,15 +1875,25 @@ pub fn McpRequestContext::send_progress(
 }
 
 ///|
-/// Emit `notifications/message` respecting the server's active `logging/setLevel` threshold.
+/// Emit `notifications/message` respecting the active log level threshold:
+/// - On `2026-07-28` (`Modern`), obeys per-request `_meta["io.modelcontextprotocol/logLevel"]`
+///   (and suppresses log notifications when the client did not opt in per spec).
+/// - On `2025-11-25` (`Legacy`), obeys the server's `logging/setLevel` threshold.
 pub fn McpRequestContext::send_log(
   self : McpRequestContext,
   level : McpLogLevel,
   data : Json,
   logger? : String,
 ) -> Unit {
-  let min_level = (self.get_min_log_level)()
-  if level.rank() < min_level.rank() {
+  let effective_min = match self.era {
+    Modern =>
+      match self.request_log_level {
+        Some(rl) => rl
+        None => return
+      }
+    Legacy => (self.get_min_log_level)()
+  }
+  if level.rank() < effective_min.rank() {
     return
   }
   let p : Map[String, Json] = Map([
@@ -1497,12 +1908,78 @@ pub fn McpRequestContext::send_log(
 }
 
 ///|
-/// Send a raw server->client JSON-RPC request over a bidirectional transport (e.g. stdio).
+/// Pause this `tools/call`, `prompts/get`, or `resources/read` handler to request
+/// client input (`input_required` on 2026-07-28; automatically shimmed on 2025-11-25).
+pub fn[T] McpRequestContext::require_input(
+  _self : McpRequestContext,
+  input_requests? : Map[String, InputRequest],
+  request_state? : String,
+  meta? : Map[String, Json],
+) -> T raise InputRequired {
+  raise InputRequired::InputRequired(input_requests~, request_state~, meta~)
+}
+
+///|
+/// Reads a form/url elicitation response for `key` from `ctx.input_responses`.
+pub fn McpRequestContext::input_response_elicit(
+  self : McpRequestContext,
+  key : String,
+) -> ElicitResult? {
+  match self.input_responses {
+    Some(map) =>
+      match map.get(key) {
+        Some(raw) => Some(parse_elicit_result(raw)) catch { _ => None }
+        None => None
+      }
+    None => None
+  }
+}
+
+///|
+/// Reads a `roots/list` response for `key` from `ctx.input_responses`.
+pub fn McpRequestContext::input_response_roots(
+  self : McpRequestContext,
+  key : String,
+) -> Array[McpRoot]? {
+  match self.input_responses {
+    Some(map) =>
+      match map.get(key) {
+        Some(raw) => Some(parse_roots_result(raw)) catch { _ => None }
+        None => None
+      }
+    None => None
+  }
+}
+
+///|
+/// Reads a `sampling/createMessage` response for `key` from `ctx.input_responses`.
+pub fn McpRequestContext::input_response_sampling(
+  self : McpRequestContext,
+  key : String,
+) -> CreateMessageResult? {
+  match self.input_responses {
+    Some(map) =>
+      match map.get(key) {
+        Some(raw) => Some(parse_create_message_result(raw)) catch { _ => None }
+        None => None
+      }
+    None => None
+  }
+}
+
+///|
+/// Send a raw server->client JSON-RPC request over a bidirectional transport (2025-11-25).
+/// On `2026-07-28`, direct server->client requests are removed; use `ctx.require_input(...)` instead.
 pub async fn McpRequestContext::send_client_request(
   self : McpRequestContext,
   meth : String,
   params? : Json,
 ) -> Json raise McpProtocolError {
+  if self.era == McpEra::Modern {
+    raise McpProtocolError::internal_error(
+      "Direct server->client RPC '\{meth}' is not permitted on protocol revision 2026-07-28; use ctx.require_input(...) for multi-round-trip input_required",
+    )
+  }
   match self.request_client {
     Some(req_fn) => req_fn(meth, params)
     None =>
@@ -1518,36 +1995,7 @@ pub async fn McpRequestContext::list_roots(
   self : McpRequestContext,
 ) -> Array[McpRoot] raise McpProtocolError {
   let result = self.send_client_request("roots/list")
-  match result {
-    Object(m) =>
-      match m.get("roots") {
-        Some(Array(items)) => {
-          let out : Array[McpRoot] = []
-          for item in items {
-            match item {
-              Object(ro) =>
-                match ro.get("uri") {
-                  Some(String(uri)) => {
-                    let name = match ro.get("name") {
-                      Some(String(n)) => Some(n)
-                      _ => None
-                    }
-                    out.push({ uri, name, })
-                  }
-                  _ => ()
-                }
-              _ => ()
-            }
-          }
-          out
-        }
-        _ => []
-      }
-    _ =>
-      raise McpProtocolError::internal_error(
-        "Invalid roots/list response from client",
-      )
-  }
+  parse_roots_result(result)
 }
 
 ///|
@@ -1560,31 +2008,7 @@ pub async fn McpRequestContext::create_message(
     "sampling/createMessage",
     params=params.to_json(),
   )
-  match result {
-    Object(m) => {
-      let role = match m.get("role") {
-        Some(String(r)) => PromptRole::parse(r).unwrap_or(PromptRole::Assistant)
-        _ => PromptRole::Assistant
-      }
-      let content = match m.get("content") {
-        Some(c) => parse_content_block(c)
-        None => ContentBlock::text("")
-      }
-      let model = match m.get("model") {
-        Some(String(s)) => s
-        _ => ""
-      }
-      let stop_reason = match m.get("stopReason") {
-        Some(String(s)) => Some(s)
-        _ => None
-      }
-      { role, content, model, stop_reason, }
-    }
-    _ =>
-      raise McpProtocolError::internal_error(
-        "Invalid sampling/createMessage response from client",
-      )
-  }
+  parse_create_message_result(result)
 }
 
 ///|

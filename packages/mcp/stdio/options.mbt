@@ -1,4 +1,13 @@
 ///|
+/// How `serve_io` / `serve_stdio` handles a 2025-era (envelope-less) opening exchange
+/// (matches `@modelcontextprotocol/server/stdio` `ServeStdioOptions.legacy`).
+#derive(Debug, Eq)
+pub(all) enum LegacyStdioMode {
+  Serve
+  Reject
+}
+
+///|
 /// Configuration for the production MCP Stdio transport (`serve_io` / `serve_stdio`).
 pub(all) struct StdioServerOptions {
   max_concurrency : Int32
@@ -9,6 +18,8 @@ pub(all) struct StdioServerOptions {
   install_signal_handlers : Bool
   bearer_token_env : String?
   base_headers : @http.Headers
+  legacy_mode : LegacyStdioMode
+  max_subscriptions : Int32?
 }
 
 ///|
@@ -21,6 +32,8 @@ pub fn StdioServerOptions::StdioServerOptions(
   install_signal_handlers~ : Bool = true,
   bearer_token_env? : String,
   base_headers~ : @http.Headers = @http.Headers::Headers(),
+  legacy_mode~ : LegacyStdioMode = LegacyStdioMode::Serve,
+  max_subscriptions? : Int32,
 ) -> StdioServerOptions {
   {
     max_concurrency,
@@ -31,6 +44,8 @@ pub fn StdioServerOptions::StdioServerOptions(
     install_signal_handlers,
     bearer_token_env,
     base_headers,
+    legacy_mode,
+    max_subscriptions,
   }
 }
 

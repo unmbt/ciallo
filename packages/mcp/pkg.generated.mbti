@@ -11,6 +11,16 @@ import {
 }
 
 // Values
+pub fn carries_valid_modern_envelope_claim(Map[String, @json.Json]?) -> Bool
+
+pub fn decode_mcp_param_value(String) -> String?
+
+pub fn encode_mcp_param_value(String) -> String
+
+pub fn envelope_claim_version(Map[String, @json.Json]?) -> String?
+
+pub let err_header_mismatch : Int32
+
 pub let err_internal_error : Int32
 
 pub let err_invalid_params : Int32
@@ -19,9 +29,15 @@ pub let err_invalid_request : Int32
 
 pub let err_method_not_found : Int32
 
+pub let err_missing_required_client_capability : Int32
+
 pub let err_parse_error : Int32
 
+pub let err_resource_not_found : Int32
+
 pub let err_server_overloaded : Int32
+
+pub let err_unsupported_protocol_version : Int32
 
 pub let err_url_elicitation_required : Int32
 
@@ -31,29 +47,120 @@ pub fn export_mcp_tools(@openapi.OpenApiDocument, filter? : McpFilter) -> Array[
 
 pub fn export_openai_tools(@openapi.OpenApiDocument, filter? : McpFilter) -> @json.Json
 
+pub fn extract_params_meta(Map[String, @json.Json]?) -> Map[String, @json.Json]?
+
+pub let first_modern_protocol_version : String
+
+pub fn has_envelope_claim(Map[String, @json.Json]?) -> Bool
+
+pub fn honored_subscription_filter(SubscriptionFilter, @json.Json) -> SubscriptionFilter
+
+pub fn is_modern_protocol_version(String) -> Bool
+
+pub fn is_rev2026_notification_method(String) -> Bool
+
+pub fn is_rev2026_request_method(String) -> Bool
+
+pub fn is_supported_legacy_version(String) -> Bool
+
+pub fn is_supported_modern_version(String) -> Bool
+
 pub let latest_protocol_version : String
+
+pub fn localhost_allowed_hostnames() -> Array[String]
+
+pub fn localhost_allowed_origins() -> Array[String]
+
+pub fn make_subscription_ack(@json.Json, SubscriptionFilter) -> @json.Json
+
+pub fn make_subscription_close_result(@json.Json, McpImplementation) -> @json.Json
+
+pub fn make_subscription_event_notification(@json.Json, ServerEvent) -> @json.Json
 
 pub let mcp_transport_key : @runtime.ContextKey[McpTransport]
 
+pub let meta_key_baggage : String
+
+pub let meta_key_client_capabilities : String
+
+pub let meta_key_client_info : String
+
+pub let meta_key_log_level : String
+
+pub let meta_key_protocol_version : String
+
+pub let meta_key_server_info : String
+
+pub let meta_key_subscription_id : String
+
+pub let meta_key_traceparent : String
+
+pub let meta_key_tracestate : String
+
 pub let modern_protocol_versions : Array[String]
+
+pub fn parse_subscription_filter(Map[String, @json.Json]?) -> SubscriptionFilter raise McpProtocolError
+
+pub fn subscription_filter_accepts(SubscriptionFilter, ServerEvent) -> Bool
 
 pub let supported_protocol_versions : Array[String]
 
+pub fn validate_envelope_meta(Map[String, @json.Json]) -> (String, String)?
+
+pub fn validate_host_header(String?, Array[String]) -> String?
+
+pub fn validate_origin_header(String?, Array[String]) -> String?
+
 pub fn validate_tool_name(String) -> Array[String]
 
+pub fn validate_x_mcp_headers(@json.Json) -> String?
+
+pub fn wrap_output_schema_for_legacy(@json.Json) -> @json.Json
+
 // Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror InputRequired {
+  InputRequired(input_requests~ : Map[String, InputRequest]?, request_state~ : String?, meta~ : Map[String, @json.Json]?)
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) suberror McpProtocolError {
   ProtocolError(code~ : Int32, message~ : String, data~ : @json.Json?)
 }
+pub fn McpProtocolError::header_mismatch(String, header~ : String, body~ : String) -> Self
 pub fn McpProtocolError::internal_error(String, data? : @json.Json) -> Self
 pub fn McpProtocolError::invalid_params(String, data? : @json.Json) -> Self
 pub fn McpProtocolError::method_not_found(String) -> Self
+pub fn McpProtocolError::missing_required_client_capability(@json.Json) -> Self
 pub fn McpProtocolError::resource_not_found(String) -> Self
 pub fn McpProtocolError::unsupported_protocol_version(String) -> Self
+pub fn McpProtocolError::unsupported_protocol_version_list(requested? : String, supported? : Array[String]) -> Self
 pub fn McpProtocolError::url_elicitation_required(String, Array[ElicitUrlParams]) -> Self
 
+#derive(Eq, @debug.Debug)
+pub(all) suberror RequestStateError {
+  InvalidKeyLength(Int32)
+  Malformed
+  InvalidMac
+  Expired
+  BindMismatch
+}
+
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct CacheHint {
+  ttl_ms : Int32
+  cache_scope : CacheScope
+}
+pub fn CacheHint::CacheHint(ttl_ms? : Int32, cache_scope? : CacheScope) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum CacheScope {
+  Public
+  Private
+}
+pub fn CacheScope::as_str(Self) -> String
+
 #derive(Eq, @debug.Debug)
 pub(all) struct CallToolResult {
   content : Array[ContentBlock]
@@ -65,6 +172,7 @@ pub fn CallToolResult::CallToolResult(Array[ContentBlock], structured_content? :
 pub fn CallToolResult::json(@json.Json, is_error? : Bool) -> Self
 pub fn CallToolResult::text(String, is_error? : Bool, structured_content? : @json.Json) -> Self
 pub fn CallToolResult::to_json(Self) -> @json.Json
+pub fn CallToolResult::to_json_for_era(Self, is_modern~ : Bool) -> @json.Json
 
 #derive(Eq, @debug.Debug)
 pub(all) struct CompleteContext {
@@ -106,8 +214,10 @@ pub(all) struct CreateMessageParams {
   stop_sequences : Array[String]
   include_context : String?
   metadata : @json.Json?
+  tools : Array[@json.Json]
+  tool_choice : @json.Json?
 }
-pub fn CreateMessageParams::CreateMessageParams(messages~ : Array[SamplingMessage], max_tokens~ : Int32, system_prompt? : String, model_preferences? : ModelPreferences, temperature? : Double, stop_sequences? : Array[String], include_context? : String, metadata? : @json.Json) -> Self
+pub fn CreateMessageParams::CreateMessageParams(messages~ : Array[SamplingMessage], max_tokens~ : Int32, system_prompt? : String, model_preferences? : ModelPreferences, temperature? : Double, stop_sequences? : Array[String], include_context? : String, metadata? : @json.Json, tools? : Array[@json.Json], tool_choice? : @json.Json) -> Self
 pub fn CreateMessageParams::to_json(Self) -> @json.Json
 
 #derive(Eq, @debug.Debug)
@@ -160,11 +270,37 @@ pub fn GetPromptResult::GetPromptResult(Array[PromptMessage], description? : Str
 pub fn GetPromptResult::to_json(Self) -> @json.Json
 
 #derive(Eq, @debug.Debug)
+pub(all) enum HttpResponseMode {
+  Auto
+  Sse
+  Json
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) enum IconTheme {
   Light
   Dark
 }
 pub fn IconTheme::as_str(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum InputRequest {
+  ElicitForm(ElicitFormParams)
+  ElicitUrl(message~ : String, url~ : String, elicitation_id~ : String?)
+  CreateMessage(CreateMessageParams)
+  ListRoots
+}
+pub fn InputRequest::create_message(CreateMessageParams) -> Self
+pub fn InputRequest::elicit_form(ElicitFormParams) -> Self
+pub fn InputRequest::elicit_url(message~ : String, url~ : String, elicitation_id? : String) -> Self
+pub fn InputRequest::list_roots() -> Self
+pub fn InputRequest::to_json(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) enum LegacyHttpMode {
+  Stateless
+  Reject
+}
 
 #derive(Eq, @debug.Debug)
 pub(all) struct McpAnnotations {
@@ -175,6 +311,19 @@ pub(all) struct McpAnnotations {
 pub fn McpAnnotations::McpAnnotations(audience? : Array[PromptRole], priority? : Double, last_modified? : String) -> Self
 pub fn McpAnnotations::to_json(Self) -> @json.Json
 
+pub struct McpDispatchResult {
+  response : @json.Json?
+  http_status : Int32
+  protocol_version : String
+  era : McpEra
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum McpEra {
+  Legacy
+  Modern
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) struct McpFilter {
   prefix : String?
@@ -183,6 +332,17 @@ pub(all) struct McpFilter {
   include_streaming : Bool
 }
 pub fn McpFilter::McpFilter(prefix? : String, tags? : Array[String], exclude_paths? : Array[String], include_streaming? : Bool) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct McpHttpOptions {
+  legacy_mode : LegacyHttpMode
+  response_mode : HttpResponseMode
+  max_request_body_size : Int64
+  keep_alive_ms : Int32
+  allowed_origins : Array[String]?
+  allowed_hosts : Array[String]?
+}
+pub fn McpHttpOptions::McpHttpOptions(legacy_mode? : LegacyHttpMode, response_mode? : HttpResponseMode, max_request_body_size? : Int64, keep_alive_ms? : Int32, allowed_origins? : Array[String], allowed_hosts? : Array[String]) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct McpIcon {
@@ -229,13 +389,23 @@ pub struct McpRequestContext {
   transport : McpTransport
   progress_token : @json.Json?
   meta : Map[String, @json.Json]?
+  protocol_version : String
+  era : McpEra
+  client_info : @json.Json?
+  client_capabilities : @json.Json?
+  input_responses : Map[String, @json.Json]?
+  request_state : String?
   // private fields
 }
 pub async fn McpRequestContext::create_message(Self, CreateMessageParams) -> CreateMessageResult raise McpProtocolError
 pub async fn McpRequestContext::elicit_form(Self, ElicitFormParams) -> ElicitResult raise McpProtocolError
 pub async fn McpRequestContext::elicit_url(Self, ElicitUrlParams) -> ElicitResult raise McpProtocolError
+pub fn McpRequestContext::input_response_elicit(Self, String) -> ElicitResult?
+pub fn McpRequestContext::input_response_roots(Self, String) -> Array[McpRoot]?
+pub fn McpRequestContext::input_response_sampling(Self, String) -> CreateMessageResult?
 pub async fn McpRequestContext::list_roots(Self) -> Array[McpRoot] raise McpProtocolError
 pub fn McpRequestContext::notify(Self, String, params? : @json.Json) -> Unit
+pub fn[T] McpRequestContext::require_input(Self, input_requests? : Map[String, InputRequest], request_state? : String, meta? : Map[String, @json.Json]) -> T raise InputRequired
 pub async fn McpRequestContext::send_client_request(Self, String, params? : @json.Json) -> @json.Json raise McpProtocolError
 pub fn McpRequestContext::send_log(Self, McpLogLevel, @json.Json, logger? : String) -> Unit
 pub fn McpRequestContext::send_progress(Self, Double, total? : Double, message? : String) -> Unit
@@ -286,17 +456,23 @@ pub struct McpServer {
 }
 pub fn McpServer::McpServer(info~ : McpImplementation, protocol_version? : String, instructions? : String, max_response_bytes? : Int64, page_size? : Int32) -> Self
 pub fn McpServer::app(Self) -> @core.App?
+pub fn McpServer::capabilities_json(Self) -> @json.Json
 pub fn McpServer::clear_notification_sink(Self) -> Unit
+pub fn McpServer::close_subscriptions(Self) -> Unit
 pub fn McpServer::enable_logging(Self, min_level? : McpLogLevel) -> Self
 pub fn McpServer::enable_resource_subscriptions(Self) -> Self
 pub fn McpServer::from_app(@core.App, info~ : @openapi.OpenApiInfo, filter? : McpFilter, protocol_version? : String, instructions? : String, max_response_bytes? : Int64, page_size? : Int32) -> Self raise @core.AppBuildError
 pub async fn McpServer::handle_jsonrpc(Self, @json.Json, env? : @runtime.Env, exec_ctx? : @runtime.ExecutionContext, headers? : @http.Headers, transport? : McpTransport, on_notification? : (@json.Json) -> Unit, request_client? : async (String, @json.Json?) -> @json.Json raise McpProtocolError) -> @json.Json?
+pub async fn McpServer::handle_jsonrpc_detailed(Self, @json.Json, env? : @runtime.Env, exec_ctx? : @runtime.ExecutionContext, headers? : @http.Headers, transport? : McpTransport, era_override? : (McpEra, String), on_notification? : (@json.Json) -> Unit, request_client? : async (String, @json.Json?) -> @json.Json raise McpProtocolError) -> McpDispatchResult
 pub fn McpServer::is_subscribed(Self, String) -> Bool
+pub fn McpServer::max_subscriptions(Self) -> Int32
 pub fn McpServer::min_log_level(Self) -> McpLogLevel
-pub fn McpServer::mount_http(Self, @core.App, path? : String) -> @core.App raise @core.AppBuildError
+pub fn McpServer::mount_http(Self, @core.App, path? : String, options? : McpHttpOptions) -> @core.App raise @core.AppBuildError
 pub fn McpServer::negotiated_protocol_version(Self) -> String
 pub fn McpServer::notify_resource_updated(Self, String) -> Unit
 pub fn McpServer::on_initialized(Self, () -> Unit) -> Self
+pub fn McpServer::open_subscription_count(Self) -> Int32
+pub fn McpServer::publish_event(Self, ServerEvent) -> Unit
 pub fn McpServer::register_prompt(Self, name~ : String, description? : String, title? : String, arguments? : Array[PromptArgument], icons? : Array[McpIcon], meta? : Map[String, @json.Json], completers? : Map[String, async (String, CompleteContext) -> CompleteResult], handler~ : async (Map[String, String], McpRequestContext) -> GetPromptResult) -> Self
 pub fn McpServer::register_resource(Self, info~ : McpResourceInfo, handler~ : async (String, McpRequestContext) -> ReadResourceResult) -> Self
 pub fn McpServer::register_resource_template(Self, info~ : McpResourceTemplateInfo, list_callback? : async (McpRequestContext) -> Array[McpResourceInfo], completers? : Map[String, async (String, CompleteContext) -> CompleteResult], handler~ : async (String, Map[String, String], McpRequestContext) -> ReadResourceResult) -> Self raise McpProtocolError
@@ -307,12 +483,23 @@ pub fn McpServer::remove_resource_template(Self, String) -> Bool
 pub fn McpServer::remove_tool(Self, String) -> Bool
 pub fn McpServer::send_log(Self, McpLogLevel, @json.Json, logger? : String) -> Unit
 pub fn McpServer::server_info(Self) -> McpImplementation
+pub fn McpServer::set_cache_hint(Self, String, CacheHint) -> Self
+pub fn McpServer::set_experimental_capability(Self, String, @json.Json) -> Self
+pub fn McpServer::set_extension_capability(Self, String, @json.Json) -> Self
+pub fn McpServer::set_max_subscriptions(Self, Int32) -> Self
 pub fn McpServer::set_notification_sink(Self, (@json.Json) -> Unit) -> Unit
 pub fn McpServer::set_prompt_enabled(Self, String, Bool) -> Bool
+pub fn McpServer::set_request_state_verifier(Self, (String, McpRequestContext) -> Bool) -> Self
+pub fn McpServer::set_resource_cache_hint(Self, String, CacheHint) -> Self
 pub fn McpServer::set_resource_enabled(Self, String, Bool) -> Bool
 pub fn McpServer::set_resource_template_enabled(Self, String, Bool) -> Bool
 pub fn McpServer::set_tool_enabled(Self, String, Bool) -> Bool
+pub fn McpServer::set_validate_tool_inputs(Self, Bool) -> Self
+pub fn McpServer::set_validate_tool_outputs(Self, Bool) -> Self
+pub fn McpServer::subscribe_events(Self, (ServerEvent) -> Unit) -> Int32
+pub fn McpServer::tool_input_schema_json(Self, String) -> @json.Json?
 pub fn McpServer::tools(Self) -> Array[McpTool]
+pub fn McpServer::unsubscribe_events(Self, Int32) -> Unit
 
 #derive(Eq, @debug.Debug)
 pub(all) struct McpTool {
@@ -395,6 +582,14 @@ pub(all) struct ReadResourceResult {
 pub fn ReadResourceResult::ReadResourceResult(Array[ResourceContents], meta? : Map[String, @json.Json]) -> Self
 pub fn ReadResourceResult::to_json(Self) -> @json.Json
 
+pub struct RequestStateCodec {
+  // private fields
+}
+pub fn RequestStateCodec::RequestStateCodec(key~ : Bytes, ttl_seconds? : Int64, has_bind? : Bool) -> Self raise RequestStateError
+pub fn RequestStateCodec::from_secret(secret~ : String, ttl_seconds? : Int64, has_bind? : Bool) -> Self raise RequestStateError
+pub fn RequestStateCodec::mint(Self, @json.Json, now_seconds? : Int64, bind_value? : String) -> String raise RequestStateError
+pub fn RequestStateCodec::verify(Self, String, now_seconds? : Int64, bind_value? : String) -> @json.Json raise RequestStateError
+
 #derive(Eq, @debug.Debug)
 pub(all) enum ResourceContents {
   Text(uri~ : String, mime_type~ : String?, text~ : String, meta~ : Map[String, @json.Json]?)
@@ -412,6 +607,25 @@ pub(all) struct SamplingMessage {
 }
 pub fn SamplingMessage::SamplingMessage(role~ : PromptRole, content~ : ContentBlock) -> Self
 pub fn SamplingMessage::to_json(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ServerEvent {
+  ToolsListChanged
+  PromptsListChanged
+  ResourcesListChanged
+  ResourceUpdated(String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SubscriptionFilter {
+  tools_list_changed : Bool
+  prompts_list_changed : Bool
+  resources_list_changed : Bool
+  resource_subscriptions : Array[String]
+}
+pub fn SubscriptionFilter::SubscriptionFilter(tools_list_changed? : Bool, prompts_list_changed? : Bool, resources_list_changed? : Bool, resource_subscriptions? : Array[String]) -> Self
+pub fn SubscriptionFilter::is_empty(Self) -> Bool
+pub fn SubscriptionFilter::to_json(Self) -> @json.Json
 
 #derive(Eq, @debug.Debug)
 pub(all) struct ToolAnnotations {

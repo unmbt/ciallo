@@ -13,7 +13,10 @@ priv struct RegisteredTool {
 }
 
 ///|
-fn RegisteredTool::to_mcp_json(self : RegisteredTool) -> Json {
+fn RegisteredTool::to_mcp_json(
+  self : RegisteredTool,
+  is_modern~ : Bool = true,
+) -> Json {
   let m : Map[String, Json] = Map([
     ("name", Json::string(self.name)),
     ("description", Json::string(self.description)),
@@ -24,7 +27,12 @@ fn RegisteredTool::to_mcp_json(self : RegisteredTool) -> Json {
     None => ()
   }
   match self.output_schema {
-    Some(os) => m["outputSchema"] = os
+    Some(os) =>
+      m["outputSchema"] = if is_modern {
+        os
+      } else {
+        wrap_output_schema_for_legacy(os)
+      }
     None => ()
   }
   match self.annotations {
@@ -96,7 +104,7 @@ fn RegisteredPrompt::to_json(self : RegisteredPrompt) -> Json {
 }
 
 ///|
-/// Model Context Protocol (MCP 2025-11-25 + `server/discover`) Server.
+/// Model Context Protocol (MCP 2025-11-25 & 2026-07-28 dual-era) Server.
 /// Supports both standalone registration (`McpServer::McpServer`) and zero-extra-code
 /// wrapping of a `@core.App` (`McpServer::from_app`), reusing the full 9-stage pipeline,
 /// Schema validation, RBAC guards, and RFC 9457 error contracts.
@@ -115,6 +123,17 @@ pub struct McpServer {
   priv subscribed_uris : Map[String, Bool]
   priv mut on_initialized_cb : (() -> Unit)?
   priv mut notification_sink : ((Json) -> Unit)?
+  priv cache_hints : Map[String, CacheHint]
+  priv resource_cache_hints : Map[String, CacheHint]
+  priv experimental_capabilities : Map[String, Json]
+  priv extension_capabilities : Map[String, Json]
+  priv mut validate_tool_inputs : Bool
+  priv mut validate_tool_outputs : Bool
+  priv mut request_state_verifier : ((String, McpRequestContext) -> Bool)?
+  priv mut max_subscriptions : Int32
+  priv mut next_subscriber_id : Int32
+  priv event_subscribers : Map[Int32, (ServerEvent) -> Unit]
+  priv active_subscription_closers : Map[Int32, () -> Unit]
   tools : Array[McpTool]
   tool_index : Map[String, McpTool]
   priv app_tool_enabled : Map[String, Bool]
@@ -161,6 +180,17 @@ pub fn McpServer::McpServer(
     subscribed_uris: Map([]),
     on_initialized_cb: None,
     notification_sink: None,
+    cache_hints: Map([]),
+    resource_cache_hints: Map([]),
+    experimental_capabilities: Map([]),
+    extension_capabilities: Map([]),
+    validate_tool_inputs: true,
+    validate_tool_outputs: true,
+    request_state_verifier: None,
+    max_subscriptions: 1024,
+    next_subscriber_id: 1,
+    event_subscribers: Map([]),
+    active_subscription_closers: Map([]),
     tools: [],
     tool_index: Map([]),
     app_tool_enabled: Map([]),
@@ -213,6 +243,17 @@ pub fn McpServer::from_app(
     subscribed_uris: Map([]),
     on_initialized_cb: None,
     notification_sink: None,
+    cache_hints: Map([]),
+    resource_cache_hints: Map([]),
+    experimental_capabilities: Map([]),
+    extension_capabilities: Map([]),
+    validate_tool_inputs: true,
+    validate_tool_outputs: true,
+    request_state_verifier: None,
+    max_subscriptions: 1024,
+    next_subscriber_id: 1,
+    event_subscribers: Map([]),
+    active_subscription_closers: Map([]),
     tools,
     tool_index,
     app_tool_enabled,
@@ -255,6 +296,171 @@ pub fn McpServer::is_subscribed(self : McpServer, uri : String) -> Bool {
 ///|
 pub fn McpServer::tools(self : McpServer) -> Array[McpTool] {
   self.tools.copy()
+}
+
+///|
+/// Configures an SEP-2549 cache hint for one of the 6 cacheable 2026-07-28 operations
+/// (`tools/list`, `prompts/list`, `resources/list`, `resources/templates/list`, `resources/read`, `server/discover`).
+pub fn McpServer::set_cache_hint(
+  self : McpServer,
+  operation : String,
+  hint : CacheHint,
+) -> McpServer {
+  self.cache_hints[operation] = hint
+  self
+}
+
+///|
+/// Configures an SEP-2549 cache hint for a specific resource URI (`resources/read`),
+/// taking precedence over the operation-level `resources/read` hint.
+pub fn McpServer::set_resource_cache_hint(
+  self : McpServer,
+  uri : String,
+  hint : CacheHint,
+) -> McpServer {
+  self.resource_cache_hints[uri] = hint
+  self
+}
+
+///|
+/// Advertises an entry under `capabilities.experimental`.
+pub fn McpServer::set_experimental_capability(
+  self : McpServer,
+  key : String,
+  value : Json,
+) -> McpServer {
+  self.experimental_capabilities[key] = value
+  self
+}
+
+///|
+/// Advertises an entry under `capabilities.extensions`.
+pub fn McpServer::set_extension_capability(
+  self : McpServer,
+  key : String,
+  value : Json,
+) -> McpServer {
+  self.extension_capabilities[key] = value
+  self
+}
+
+///|
+/// Enables or disables runtime JSON Schema validation for programmatic `register_tool` arguments (enabled by default).
+pub fn McpServer::set_validate_tool_inputs(
+  self : McpServer,
+  enabled : Bool,
+) -> McpServer {
+  self.validate_tool_inputs = enabled
+  self
+}
+
+///|
+/// Enables or disables runtime JSON Schema validation of `structuredContent` against `outputSchema` (enabled by default).
+pub fn McpServer::set_validate_tool_outputs(
+  self : McpServer,
+  enabled : Bool,
+) -> McpServer {
+  self.validate_tool_outputs = enabled
+  self
+}
+
+///|
+/// Registers an optional verifier for echoed 2026-07-28 multi-round-trip `params.requestState`
+/// values (e.g. wrapping `RequestStateCodec::verify`). When verification returns `false`,
+/// the request is rejected with `-32602 Invalid params` before entering the handler.
+pub fn McpServer::set_request_state_verifier(
+  self : McpServer,
+  verifier : (String, McpRequestContext) -> Bool,
+) -> McpServer {
+  self.request_state_verifier = Some(verifier)
+  self
+}
+
+///|
+/// Configures the maximum number of concurrent `subscriptions/listen` streams (default 1024).
+pub fn McpServer::set_max_subscriptions(
+  self : McpServer,
+  max : Int32,
+) -> McpServer {
+  self.max_subscriptions = if max > 0 { max } else { 1 }
+  self
+}
+
+///|
+/// Returns the configured maximum number of concurrent `subscriptions/listen` streams.
+pub fn McpServer::max_subscriptions(self : McpServer) -> Int32 {
+  self.max_subscriptions
+}
+
+///|
+/// Returns the server's advertised `capabilities` JSON object.
+pub fn McpServer::capabilities_json(self : McpServer) -> Json {
+  self.build_capabilities()
+}
+
+///|
+/// Returns the JSON `inputSchema` of a registered tool by name (custom tools take precedence).
+pub fn McpServer::tool_input_schema_json(
+  self : McpServer,
+  name : String,
+) -> Json? {
+  match self.custom_tool_index.get(name) {
+    Some(idx) if self.custom_tools[idx].enabled =>
+      return Some(self.custom_tools[idx].input_schema)
+    _ => ()
+  }
+  match self.tool_index.get(name) {
+    Some(t) if self.app_tool_enabled.get(name).unwrap_or(true) =>
+      Some(t.input_schema)
+    _ => None
+  }
+}
+
+///|
+/// Registers an internal event-bus listener (used by `subscriptions/listen` routers).
+/// Returns an integer subscription token that can be passed to `unsubscribe_events`.
+pub fn McpServer::subscribe_events(
+  self : McpServer,
+  listener : (ServerEvent) -> Unit,
+) -> Int32 {
+  let id = self.next_subscriber_id
+  self.next_subscriber_id = id + 1
+  self.event_subscribers[id] = listener
+  id
+}
+
+///|
+/// Removes a previously registered event-bus listener.
+pub fn McpServer::unsubscribe_events(self : McpServer, id : Int32) -> Unit {
+  self.event_subscribers.remove(id)
+}
+
+///|
+/// Publishes a `ServerEvent` to all active `subscriptions/listen` subscribers.
+pub fn McpServer::publish_event(self : McpServer, event : ServerEvent) -> Unit {
+  let listeners : Array[(ServerEvent) -> Unit] = []
+  self.event_subscribers.each((_id, f) => listeners.push(f))
+  for f in listeners {
+    f(event)
+  }
+}
+
+///|
+/// Gracefully closes every active HTTP `subscriptions/listen` SSE stream,
+/// emitting the terminal `SubscriptionsListenResult` frame before closing.
+pub fn McpServer::close_subscriptions(self : McpServer) -> Unit {
+  let closers : Array[() -> Unit] = []
+  self.active_subscription_closers.each((_id, c) => closers.push(c))
+  self.active_subscription_closers.clear()
+  for close_fn in closers {
+    close_fn()
+  }
+}
+
+///|
+/// Returns the number of currently open HTTP `subscriptions/listen` streams.
+pub fn McpServer::open_subscription_count(self : McpServer) -> Int32 {
+  self.active_subscription_closers.length()
 }
 
 ///|
@@ -318,7 +524,8 @@ fn McpServer::emit_notification(
 }
 
 ///|
-/// Emits `notifications/resources/updated` if the client subscribed to `uri`.
+/// Emits `notifications/resources/updated` to subscribed legacy clients AND
+/// publishes `ServerEvent::ResourceUpdated(uri)` to 2026 `subscriptions/listen` streams.
 pub fn McpServer::notify_resource_updated(
   self : McpServer,
   uri : String,
@@ -329,6 +536,7 @@ pub fn McpServer::notify_resource_updated(
       params=Json::object(Map([("uri", Json::string(uri))])),
     )
   }
+  self.publish_event(ServerEvent::ResourceUpdated(uri))
 }
 
 ///|
@@ -393,6 +601,7 @@ pub fn McpServer::register_tool(
     }
   }
   self.emit_notification("notifications/tools/list_changed")
+  self.publish_event(ServerEvent::ToolsListChanged)
   self
 }
 
@@ -416,6 +625,7 @@ pub fn McpServer::set_tool_enabled(
   }
   if updated {
     self.emit_notification("notifications/tools/list_changed")
+    self.publish_event(ServerEvent::ToolsListChanged)
   }
   updated
 }
@@ -438,6 +648,7 @@ pub fn McpServer::remove_tool(self : McpServer, name : String) -> Bool {
   }
   if removed {
     self.emit_notification("notifications/tools/list_changed")
+    self.publish_event(ServerEvent::ToolsListChanged)
   }
   removed
 }
@@ -459,6 +670,7 @@ pub fn McpServer::register_resource(
     }
   }
   self.emit_notification("notifications/resources/list_changed")
+  self.publish_event(ServerEvent::ResourcesListChanged)
   self
 }
 
@@ -472,6 +684,7 @@ pub fn McpServer::set_resource_enabled(
     Some(idx) => {
       self.resources[idx].enabled = enabled
       self.emit_notification("notifications/resources/list_changed")
+      self.publish_event(ServerEvent::ResourcesListChanged)
       true
     }
     None => false
@@ -485,6 +698,7 @@ pub fn McpServer::remove_resource(self : McpServer, uri : String) -> Bool {
       self.resources[idx].enabled = false
       self.resource_index.remove(uri)
       self.emit_notification("notifications/resources/list_changed")
+      self.publish_event(ServerEvent::ResourcesListChanged)
       true
     }
     None => false
@@ -519,6 +733,7 @@ pub fn McpServer::register_resource_template(
     }
   }
   self.emit_notification("notifications/resources/list_changed")
+  self.publish_event(ServerEvent::ResourcesListChanged)
   self
 }
 
@@ -532,6 +747,7 @@ pub fn McpServer::set_resource_template_enabled(
     Some(idx) => {
       self.resource_templates[idx].enabled = enabled
       self.emit_notification("notifications/resources/list_changed")
+      self.publish_event(ServerEvent::ResourcesListChanged)
       true
     }
     None => false
@@ -548,6 +764,7 @@ pub fn McpServer::remove_resource_template(
       self.resource_templates[idx].enabled = false
       self.template_index.remove(uri_template)
       self.emit_notification("notifications/resources/list_changed")
+      self.publish_event(ServerEvent::ResourcesListChanged)
       true
     }
     None => false
@@ -588,6 +805,7 @@ pub fn McpServer::register_prompt(
     }
   }
   self.emit_notification("notifications/prompts/list_changed")
+  self.publish_event(ServerEvent::PromptsListChanged)
   self
 }
 
@@ -601,6 +819,7 @@ pub fn McpServer::set_prompt_enabled(
     Some(idx) => {
       self.prompts[idx].enabled = enabled
       self.emit_notification("notifications/prompts/list_changed")
+      self.publish_event(ServerEvent::PromptsListChanged)
       true
     }
     None => false
@@ -614,6 +833,7 @@ pub fn McpServer::remove_prompt(self : McpServer, name : String) -> Bool {
       self.prompts[idx].enabled = false
       self.prompt_index.remove(name)
       self.emit_notification("notifications/prompts/list_changed")
+      self.publish_event(ServerEvent::PromptsListChanged)
       true
     }
     None => false
@@ -668,8 +888,15 @@ fn jsonrpc_err(id : Json, code : Int32, message : String, data? : Json) -> Json 
 ///|
 fn jsonrpc_from_protocol_error(id : Json, err : McpProtocolError) -> Json {
   match err {
-    ProtocolError(code~, message~, data~) =>
-      jsonrpc_err(id, code, message, data?)
+    ProtocolError(code~, message~, data~) => {
+      // Per 2026-07-28 spec (enums.ts): map legacy -32002 ResourceNotFound to -32602 at the encode seam
+      let wire_code = if code == err_resource_not_found {
+        err_invalid_params
+      } else {
+        code
+      }
+      jsonrpc_err(id, wire_code, message, data?)
+    }
   }
 }
 
@@ -786,25 +1013,53 @@ fn McpServer::build_capabilities(self : McpServer) -> Json {
   if self.logging_enabled {
     caps["logging"] = Json::object(Map([]))
   }
+  // Experimental capabilities
+  if !self.experimental_capabilities.is_empty() {
+    caps["experimental"] = Json::object(self.experimental_capabilities)
+  }
+  // Extensions capabilities
+  if !self.extension_capabilities.is_empty() {
+    caps["extensions"] = Json::object(self.extension_capabilities)
+  }
   Json::object(caps)
 }
 
 ///|
-fn McpServer::collect_all_tools_json(self : McpServer) -> Array[Json] {
+fn McpServer::collect_all_tools_json(
+  self : McpServer,
+  is_modern~ : Bool = true,
+) -> Array[Json] {
   let out : Array[Json] = []
   let seen : Map[String, Bool] = Map([])
   // Custom tools take precedence if name overlaps
   for ct in self.custom_tools {
     if ct.enabled && self.custom_tool_index.contains(ct.name) {
       seen[ct.name] = true
-      out.push(ct.to_mcp_json())
+      out.push(ct.to_mcp_json(is_modern~))
     }
   }
   for t in self.tools {
     if !seen.contains(t.name) &&
       self.tool_index.contains(t.name) &&
       self.app_tool_enabled.get(t.name).unwrap_or(true) {
-      out.push(t.to_mcp_json())
+      let tj = t.to_mcp_json()
+      if is_modern {
+        out.push(tj)
+      } else {
+        match tj {
+          Object(m) =>
+            match m.get("outputSchema") {
+              Some(os) => {
+                let copy : Map[String, Json] = Map([])
+                m.each((k, v) => copy[k] = v)
+                copy["outputSchema"] = wrap_output_schema_for_legacy(os)
+                out.push(Json::object(copy))
+              }
+              None => out.push(tj)
+            }
+          _ => out.push(tj)
+        }
+      }
     }
   }
   out
@@ -1058,29 +1313,6 @@ async fn consume_streaming_response(
 }
 
 ///|
-fn is_modern_protocol_version(ver : String) -> Bool {
-  for v in modern_protocol_versions {
-    if v == ver {
-      return true
-    }
-  }
-  false
-}
-
-///|
-fn is_known_protocol_version(ver : String) -> Bool {
-  if is_modern_protocol_version(ver) {
-    return true
-  }
-  for v in supported_protocol_versions {
-    if v == ver {
-      return true
-    }
-  }
-  false
-}
-
-///|
 fn is_cacheable_modern_method(meth : String) -> Bool {
   match meth {
     "tools/list"
@@ -1102,8 +1334,8 @@ fn modern_supported_versions_json() -> Json {
 /// Applies the MCP 2026-07-28 outbound encode contract (matching official
 /// `@modelcontextprotocol/core-internal` `wire/rev2026-07-28/encodeContract.ts`):
 /// 1. `stampResultType`: ensures `resultType: "complete"` when absent.
-/// 2. `fillCacheFields`: ensures `ttlMs: 0` & `cacheScope: "private"` on the 6
-///    cacheable operations when `resultType == "complete"`.
+/// 2. `fillCacheFields`: ensures `ttlMs` & `cacheScope` on the 6 cacheable operations
+///    when `resultType == "complete"` (NEVER stamped on `input_required`).
 /// 3. `stampServerInfoMeta`: ensures `_meta["io.modelcontextprotocol/serverInfo"]`
 ///    is stamped on every modern result.
 fn encode_modern_result(
@@ -1111,6 +1343,7 @@ fn encode_modern_result(
   resp : Json?,
   server_info : McpImplementation,
   is_modern : Bool,
+  cache_hint? : CacheHint,
 ) -> Json? {
   if !is_modern {
     return resp
@@ -1125,18 +1358,18 @@ fn encode_modern_result(
           if !new_res.contains("resultType") {
             new_res["resultType"] = Json::string("complete")
           }
-          // Step 2: fillCacheFields (SEP-2549)
+          // Step 2: fillCacheFields (SEP-2549) — ONLY when resultType == "complete"
           if new_res.get("resultType") == Some(Json::string("complete")) &&
             is_cacheable_modern_method(meth) {
+            let hint = cache_hint.unwrap_or(CacheHint::CacheHint())
             if !new_res.contains("ttlMs") {
-              new_res["ttlMs"] = Json::number(0.0)
+              new_res["ttlMs"] = Json::number(hint.ttl_ms.to_double())
             }
             if !new_res.contains("cacheScope") {
-              new_res["cacheScope"] = Json::string("private")
+              new_res["cacheScope"] = Json::string(hint.cache_scope.as_str())
             }
           }
           // Step 3: stampServerInfoMeta (spec PR #3002)
-          let server_info_key = "io.modelcontextprotocol/serverInfo"
           let meta_map : Map[String, Json] = match new_res.get("_meta") {
             Some(Object(existing_meta)) => {
               let copy : Map[String, Json] = Map([])
@@ -1151,8 +1384,8 @@ fn encode_modern_result(
               return Some(Json::object(new_root))
             }
           }
-          if !meta_map.contains(server_info_key) {
-            meta_map[server_info_key] = server_info.to_json()
+          if !meta_map.contains(meta_key_server_info) {
+            meta_map[meta_key_server_info] = server_info.to_json()
           }
           new_res["_meta"] = Json::object(meta_map)
           let new_root : Map[String, Json] = Map([])
@@ -1167,6 +1400,9 @@ fn encode_modern_result(
 }
 
 ///|
+/// Negotiates protocol version on the legacy `initialize` handshake.
+/// Strictly consults `supported_protocol_versions` (legacy revisions only);
+/// `2026-07-28+` revisions are negotiated exclusively via `server/discover` / per-request `_meta`.
 fn negotiate_protocol_version(
   server_default : String,
   requested_opt : String?,
@@ -1178,11 +1414,6 @@ fn negotiate_protocol_version(
           return req_v
         }
       }
-      for v in modern_protocol_versions {
-        if v == req_v {
-          return req_v
-        }
-      }
       server_default
     }
     None => server_default
@@ -1190,9 +1421,152 @@ fn negotiate_protocol_version(
 }
 
 ///|
-/// Handles a single MCP JSON-RPC 2.0 message across the full MCP 2025-11-25 +
-/// `2026-07-28` stateless `server/discover` protocol surface.
-/// Returns `None` for JSON-RPC notifications (no `id`).
+/// Detailed outcome of dispatching a single MCP JSON-RPC message.
+pub struct McpDispatchResult {
+  response : Json?
+  http_status : Int32
+  protocol_version : String
+  era : McpEra
+}
+
+///|
+/// Builds a 2026-07-28 `resultType: "input_required"` response (or `-32021` / `-32603` error).
+fn build_modern_input_required_response(
+  id : Json,
+  input_requests : Map[String, InputRequest]?,
+  request_state : String?,
+  meta : Map[String, Json]?,
+  client_capabilities : Json?,
+) -> (Json, Int32) {
+  let has_reqs = match input_requests {
+    Some(reqs) => !reqs.is_empty()
+    None => false
+  }
+  if !has_reqs && request_state is None {
+    return (
+      jsonrpc_err(
+        id, err_internal_error, "input_required requires at least one embedded inputRequest or requestState",
+      ),
+      200,
+    )
+  }
+  match input_requests {
+    Some(reqs) if !reqs.is_empty() =>
+      match missing_capabilities_for_input_requests(reqs, client_capabilities) {
+        Some(missing) =>
+          return (
+            jsonrpc_from_protocol_error(
+              id,
+              McpProtocolError::missing_required_client_capability(missing),
+            ),
+            400,
+          )
+        None => ()
+      }
+    _ => ()
+  }
+  let res : Map[String, Json] = Map([
+    ("resultType", Json::string("input_required")),
+  ])
+  match input_requests {
+    Some(reqs) if !reqs.is_empty() => {
+      let serialized : Map[String, Json] = Map([])
+      reqs.each((k, v) => serialized[k] = v.to_json())
+      res["inputRequests"] = Json::object(serialized)
+    }
+    _ => ()
+  }
+  match request_state {
+    Some(st) => res["requestState"] = Json::string(st)
+    None => ()
+  }
+  match meta {
+    Some(m) => res["_meta"] = Json::object(m)
+    None => ()
+  }
+  (jsonrpc_ok(id, Json::object(res)), 200)
+}
+
+///|
+/// Executes embedded `InputRequest`s over a legacy bidirectional `request_client` transport
+/// so handlers using `ctx.require_input(...)` seamlessly work on 2025-11-25 clients too.
+async fn execute_legacy_input_requests_shim(
+  input_requests : Map[String, InputRequest]?,
+  round : Int32,
+  request_client_opt : (async (String, Json?) -> Json raise McpProtocolError)?,
+) -> Map[String, Json] raise McpProtocolError {
+  let reqs = match input_requests {
+    Some(r) if !r.is_empty() => r
+    _ =>
+      raise McpProtocolError::internal_error(
+        "State-only input_required pause is not supported on 2025-11-25 legacy clients",
+      )
+  }
+  let req_fn = match request_client_opt {
+    Some(f) => f
+    None =>
+      raise McpProtocolError::internal_error(
+        "Fulfilling input_required on 2025-11-25 requires a bidirectional transport (e.g. Stdio)",
+      )
+  }
+  let keys : Array[String] = []
+  reqs.each((k, _v) => keys.push(k))
+  let responses : Map[String, Json] = Map([])
+  for key in keys {
+    let ireq = match reqs.get(key) {
+      Some(v) => v
+      None => continue
+    }
+    let reply = match ireq {
+      InputRequest::ElicitForm(p) =>
+        req_fn("elicitation/create", Some(p.to_json()))
+      InputRequest::ElicitUrl(message~, url~, elicitation_id~) => {
+        let eid = elicitation_id.unwrap_or("elicit-\{round}-\{key}")
+        let p = ElicitUrlParams::ElicitUrlParams(
+          message~,
+          url~,
+          elicitation_id=eid,
+        )
+        req_fn("elicitation/create", Some(p.to_json()))
+      }
+      InputRequest::CreateMessage(p) =>
+        req_fn("sampling/createMessage", Some(p.to_json()))
+      InputRequest::ListRoots => req_fn("roots/list", None)
+    }
+    responses[key] = reply
+  }
+  responses
+}
+
+///|
+fn clone_ctx_with_inputs(
+  base : McpRequestContext,
+  input_responses : Map[String, Json]?,
+  request_state : String?,
+) -> McpRequestContext {
+  {
+    env: base.env,
+    exec_ctx: base.exec_ctx,
+    headers: base.headers,
+    transport: base.transport,
+    progress_token: base.progress_token,
+    meta: base.meta,
+    protocol_version: base.protocol_version,
+    era: base.era,
+    client_info: base.client_info,
+    client_capabilities: base.client_capabilities,
+    input_responses,
+    request_state,
+    request_log_level: base.request_log_level,
+    on_notification: base.on_notification,
+    request_client: base.request_client,
+    get_min_log_level: base.get_min_log_level,
+  }
+}
+
+///|
+/// Handles a single MCP JSON-RPC 2.0 message across both MCP `2025-11-25` and
+/// `2026-07-28` eras, returning `None` for notifications.
 pub async fn McpServer::handle_jsonrpc(
   self : McpServer,
   message : Json,
@@ -1203,15 +1577,7 @@ pub async fn McpServer::handle_jsonrpc(
   on_notification? : (Json) -> Unit,
   request_client? : async (String, Json?) -> Json raise McpProtocolError,
 ) -> Json? {
-  let meth_opt : String? = match message {
-    Object(m) =>
-      match m.get("method") {
-        Some(String(s)) => Some(s)
-        _ => None
-      }
-    _ => None
-  }
-  let resp = self.handle_jsonrpc_inner(
+  let detailed = self.handle_jsonrpc_detailed(
     message,
     env~,
     exec_ctx~,
@@ -1220,98 +1586,308 @@ pub async fn McpServer::handle_jsonrpc(
     on_notification?,
     request_client?,
   )
-  let is_modern = is_modern_protocol_version(self.negotiated_version) &&
-    meth_opt != Some("initialize")
-  encode_modern_result(
-    meth_opt.unwrap_or(""),
-    resp,
-    self.server_info,
-    is_modern,
-  )
+  detailed.response
 }
 
 ///|
-async fn McpServer::handle_jsonrpc_inner(
+/// Dispatches a single MCP JSON-RPC 2.0 message and returns the JSON-RPC response,
+/// spec-mandated HTTP status code, resolved protocol version, and protocol era.
+pub async fn McpServer::handle_jsonrpc_detailed(
   self : McpServer,
   message : Json,
-  env~ : @runtime.Env,
-  exec_ctx~ : @runtime.ExecutionContext,
-  headers~ : @http.Headers,
-  transport~ : McpTransport,
+  env~ : @runtime.Env = @runtime.Env::Env(),
+  exec_ctx~ : @runtime.ExecutionContext = @runtime.ExecutionContext::ExecutionContext(),
+  headers~ : @http.Headers = @http.Headers::Headers(),
+  transport~ : McpTransport = McpTransport::StreamableHttp,
+  era_override? : (McpEra, String),
   on_notification? : (Json) -> Unit,
   request_client? : async (String, Json?) -> Json raise McpProtocolError,
-) -> Json? {
+) -> McpDispatchResult {
   let obj = match message {
     Object(m) => m
     _ =>
-      return Some(
-        jsonrpc_err(Json::null(), err_invalid_request, "Invalid Request"),
-      )
+      return {
+        response: Some(
+          jsonrpc_err(Json::null(), err_invalid_request, "Invalid Request"),
+        ),
+        http_status: 400,
+        protocol_version: self.negotiated_version,
+        era: McpEra::Legacy,
+      }
   }
   let meth = match obj.get("method") {
     Some(String(s)) => s
     _ =>
-      return Some(
-        jsonrpc_err(Json::null(), err_invalid_request, "Missing method"),
-      )
+      return {
+        response: Some(
+          jsonrpc_err(Json::null(), err_invalid_request, "Missing method"),
+        ),
+        http_status: 400,
+        protocol_version: self.negotiated_version,
+        era: McpEra::Legacy,
+      }
   }
   let id_opt = obj.get("id")
   let params_opt : Map[String, Json]? = match obj.get("params") {
     Some(Object(p)) => Some(p)
     _ => None
   }
-
-  // Notifications have no `id`
-  if id_opt is None {
-    if meth == "notifications/initialized" {
-      match self.on_initialized_cb {
-        Some(cb) => cb()
-        None => ()
-      }
-    }
-    return None
-  }
-  let id = match id_opt {
-    Some(v) => v
-    None => Json::null()
-  }
-
-  // Extract `_meta` (`progressToken`, W3C `traceparent`/`tracestate`, `io.modelcontextprotocol/protocolVersion`)
-  let meta_opt : Map[String, Json]? = match params_opt {
-    Some(p) =>
-      match p.get("_meta") {
-        Some(Object(m)) => Some(m)
-        _ =>
-          match obj.get("_meta") {
-            Some(Object(m)) => Some(m)
-            _ => None
-          }
-      }
+  let params_meta_opt = extract_params_meta(params_opt)
+  let meta_opt : Map[String, Json]? = match params_meta_opt {
+    Some(m) => Some(m)
     None =>
       match obj.get("_meta") {
         Some(Object(m)) => Some(m)
         _ => None
       }
   }
-  let meta_proto_ver : String? = match meta_opt {
+
+  // Notifications have no `id`
+  if id_opt is None {
+    let (notif_era, notif_ver) = match era_override {
+      Some(pair) => pair
+      None =>
+        match envelope_claim_version(params_opt) {
+          Some(v) if is_supported_modern_version(v) => (McpEra::Modern, v)
+          _ =>
+            match headers.get("mcp-protocol-version") {
+              Some(hv) if is_supported_legacy_version(hv) =>
+                (McpEra::Legacy, hv)
+              _ => (McpEra::Legacy, self.negotiated_version)
+            }
+        }
+    }
+    if notif_era == McpEra::Legacy && meth == "notifications/initialized" {
+      match self.on_initialized_cb {
+        Some(cb) => cb()
+        None => ()
+      }
+    }
+    return {
+      response: None,
+      http_status: 202,
+      protocol_version: notif_ver,
+      era: notif_era,
+    }
+  }
+
+  let id = match id_opt {
+    Some(v) => v
+    None => Json::null()
+  }
+
+  // Resolve per-request `(era, effective_version)` without mutating shared server state on HTTP
+  let (era, effective_version) : (McpEra, String) = match era_override {
+    Some((McpEra::Modern, fallback_modern_ver)) =>
+      if has_envelope_claim(params_opt) {
+        let pmeta = params_meta_opt.unwrap_or(Map([]))
+        match validate_envelope_meta(pmeta) {
+          Some((bad_key, prob)) =>
+            return {
+              response: Some(
+                jsonrpc_err(
+                  id,
+                  err_invalid_params,
+                  "Invalid params: _meta['\{bad_key}'] \{prob}",
+                ),
+              ),
+              http_status: 400,
+              protocol_version: fallback_modern_ver,
+              era: McpEra::Modern,
+            }
+          None => ()
+        }
+        let claimed = envelope_claim_version(params_opt).unwrap_or("")
+        if !is_supported_modern_version(claimed) {
+          return {
+            response: Some(
+              jsonrpc_from_protocol_error(
+                id,
+                McpProtocolError::unsupported_protocol_version_list(
+                  requested=claimed,
+                  supported=modern_protocol_versions,
+                ),
+              ),
+            ),
+            http_status: 400,
+            protocol_version: fallback_modern_ver,
+            era: McpEra::Modern,
+          }
+        }
+        (McpEra::Modern, claimed)
+      } else if meth == "initialize" {
+        let req_ver : String? = match params_opt {
+          Some(p) =>
+            match p.get("protocolVersion") {
+              Some(String(v)) => Some(v)
+              _ => None
+            }
+          None => None
+        }
+        return {
+          response: Some(
+            jsonrpc_from_protocol_error(
+              id,
+              McpProtocolError::unsupported_protocol_version_list(
+                requested?=req_ver,
+                supported=modern_protocol_versions,
+              ),
+            ),
+          ),
+          http_status: 400,
+          protocol_version: fallback_modern_ver,
+          era: McpEra::Modern,
+        }
+      } else {
+        return {
+          response: Some(
+            jsonrpc_err(
+              id,
+              err_invalid_params,
+              "Invalid params: missing required 2026-07-28 _meta envelope ('\{meta_key_protocol_version}' and '\{meta_key_client_capabilities}')",
+            ),
+          ),
+          http_status: 400,
+          protocol_version: fallback_modern_ver,
+          era: McpEra::Modern,
+        }
+      }
+    Some((McpEra::Legacy, legacy_ver)) => (McpEra::Legacy, legacy_ver)
+    None =>
+      if has_envelope_claim(params_opt) {
+        let pmeta = params_meta_opt.unwrap_or(Map([]))
+        match validate_envelope_meta(pmeta) {
+          Some((bad_key, prob)) =>
+            return {
+              response: Some(
+                jsonrpc_err(
+                  id,
+                  err_invalid_params,
+                  "Invalid params: _meta['\{bad_key}'] \{prob}",
+                ),
+              ),
+              http_status: 400,
+              protocol_version: modern_protocol_versions[0],
+              era: McpEra::Modern,
+            }
+          None => ()
+        }
+        let claimed = envelope_claim_version(params_opt).unwrap_or("")
+        if !is_supported_modern_version(claimed) {
+          return {
+            response: Some(
+              jsonrpc_from_protocol_error(
+                id,
+                McpProtocolError::unsupported_protocol_version_list(
+                  requested=claimed,
+                  supported=modern_protocol_versions,
+                ),
+              ),
+            ),
+            http_status: 400,
+            protocol_version: modern_protocol_versions[0],
+            era: McpEra::Modern,
+          }
+        }
+        (McpEra::Modern, claimed)
+      } else if meth == "server/discover" {
+        (McpEra::Modern, modern_protocol_versions[0])
+      } else {
+        match headers.get("mcp-protocol-version") {
+          Some(hv) if is_supported_legacy_version(hv) => (McpEra::Legacy, hv)
+          _ => (McpEra::Legacy, self.negotiated_version)
+        }
+      }
+  }
+
+  // Enforce the exact 10-method registry on the modern (2026-07-28) era
+  if era == McpEra::Modern && !is_rev2026_request_method(meth) {
+    return {
+      response: Some(
+        jsonrpc_err(id, err_method_not_found, "Method not found: \{meth}"),
+      ),
+      http_status: 404,
+      protocol_version: effective_version,
+      era,
+    }
+  }
+
+  let (raw_resp, http_status, cache_hint_opt) = self.dispatch_request_method(
+    id,
+    meth,
+    params_opt,
+    meta_opt,
+    era,
+    effective_version,
+    era_override is None,
+    env~,
+    exec_ctx~,
+    headers~,
+    transport~,
+    on_notification?,
+    request_client?,
+  )
+  let encoded = encode_modern_result(
+    meth,
+    raw_resp,
+    self.server_info,
+    era == McpEra::Modern,
+    cache_hint?=cache_hint_opt,
+  )
+  { response: encoded, http_status, protocol_version: effective_version, era, }
+}
+
+///|
+async fn McpServer::dispatch_request_method(
+  self : McpServer,
+  id : Json,
+  meth : String,
+  params_opt : Map[String, Json]?,
+  meta_opt : Map[String, Json]?,
+  era : McpEra,
+  effective_version : String,
+  allow_state_negotiation : Bool,
+  env~ : @runtime.Env,
+  exec_ctx~ : @runtime.ExecutionContext,
+  headers~ : @http.Headers,
+  transport~ : McpTransport,
+  on_notification? : (Json) -> Unit,
+  request_client? : async (String, Json?) -> Json raise McpProtocolError,
+) -> (Json?, Int32, CacheHint?) {
+  let progress_token : Json? = match meta_opt {
+    Some(m) => m.get("progressToken")
+    None => None
+  }
+  let client_info : Json? = match meta_opt {
+    Some(m) => m.get(meta_key_client_info)
+    None => None
+  }
+  let client_capabilities : Json? = match meta_opt {
+    Some(m) => m.get(meta_key_client_capabilities)
+    None => None
+  }
+  let request_log_level : McpLogLevel? = match meta_opt {
     Some(m) =>
-      match m.get("io.modelcontextprotocol/protocolVersion") {
-        Some(String(v)) => Some(v)
+      match m.get(meta_key_log_level) {
+        Some(String(lvl)) => McpLogLevel::parse(lvl)
         _ => None
       }
     None => None
   }
-  let header_proto_ver = headers.get("mcp-protocol-version")
-  match meta_proto_ver {
-    Some(v) if is_known_protocol_version(v) => self.negotiated_version = v
-    _ =>
-      match header_proto_ver {
-        Some(v) if is_known_protocol_version(v) => self.negotiated_version = v
-        _ => ()
+  let input_responses : Map[String, Json]? = match params_opt {
+    Some(p) =>
+      match p.get("inputResponses") {
+        Some(Object(ir)) => Some(ir)
+        _ => None
       }
+    None => None
   }
-  let progress_token : Json? = match meta_opt {
-    Some(m) => m.get("progressToken")
+  let request_state : String? = match params_opt {
+    Some(p) =>
+      match p.get("requestState") {
+        Some(String(rs)) => Some(rs)
+        _ => None
+      }
     None => None
   }
   let effective_headers = headers.clone()
@@ -1324,8 +1900,14 @@ async fn McpServer::handle_jsonrpc_inner(
         }
       }
       if !effective_headers.has("tracestate") {
-        match m.get("tracestate") {
+        match m.get(meta_key_tracestate) {
           Some(String(ts)) => effective_headers.set("tracestate", ts)
+          _ => ()
+        }
+      }
+      if !effective_headers.has("baggage") {
+        match m.get(meta_key_baggage) {
+          Some(String(bg)) => effective_headers.set("baggage", bg)
           _ => ()
         }
       }
@@ -1344,9 +1926,38 @@ async fn McpServer::handle_jsonrpc_inner(
     transport,
     progress_token,
     meta: meta_opt,
+    protocol_version: effective_version,
+    era,
+    client_info,
+    client_capabilities,
+    input_responses,
+    request_state,
+    request_log_level,
     on_notification: effective_sink,
     request_client,
     get_min_log_level: () => self.min_log_level,
+  }
+  let op_hint = self.cache_hints.get(meth)
+  let is_modern = era == McpEra::Modern
+  let max_input_rounds = 10
+
+  // Verify echoed `params.requestState` if a verifier is configured (MRTR security MUST)
+  if meth == "tools/call" || meth == "resources/read" || meth == "prompts/get" {
+    match (request_state, self.request_state_verifier) {
+      (Some(st), Some(verify_fn)) =>
+        if !verify_fn(st, req_ctx) {
+          return (
+            Some(
+              jsonrpc_err(
+                id, err_invalid_params, "Invalid requestState: verification failed",
+              ),
+            ),
+            200,
+            None,
+          )
+        }
+      _ => ()
+    }
   }
 
   match meth {
@@ -1363,7 +1974,9 @@ async fn McpServer::handle_jsonrpc_inner(
         self.protocol_version,
         requested_ver,
       )
-      self.negotiated_version = chosen
+      if allow_state_negotiation {
+        self.negotiated_version = chosen
+      }
       let res : Map[String, Json] = Map([
         ("protocolVersion", Json::string(chosen)),
         ("capabilities", self.build_capabilities()),
@@ -1373,51 +1986,29 @@ async fn McpServer::handle_jsonrpc_inner(
         Some(instr) => res["instructions"] = Json::string(instr)
         None => ()
       }
-      Some(jsonrpc_ok(id, Json::object(res)))
+      (Some(jsonrpc_ok(id, Json::object(res))), 200, None)
     }
     "server/discover" => {
-      let modern_ver = modern_protocol_versions[0]
-      self.negotiated_version = modern_ver
-      let resources_json = self.collect_all_resources_json(req_ctx) catch {
-        err =>
-          return Some(
-            jsonrpc_err(
-              id,
-              err_internal_error,
-              "Failed to collect resources: \{Repr(err)}",
-            ),
-          )
-      }
-      let server_info_json = self.server_info.to_json()
-      let discover_meta : Map[String, Json] = Map([
-        ("io.modelcontextprotocol/serverInfo", server_info_json),
-      ])
+      // Exact MCP 2026-07-28 PR #3002 `DiscoverResult` shape:
+      // `supportedVersions`, `capabilities`, `instructions?`
+      // (`resultType`, `ttlMs`, `cacheScope`, and `_meta["io.modelcontextprotocol/serverInfo"]`
+      //  are stamped by `encode_modern_result`).
       let res : Map[String, Json] = Map([
-        ("resultType", Json::string("complete")),
-        ("ttlMs", Json::number(0.0)),
-        ("cacheScope", Json::string("private")),
         ("supportedVersions", modern_supported_versions_json()),
-        ("protocolVersion", Json::string(modern_ver)),
         ("capabilities", self.build_capabilities()),
-        ("serverInfo", server_info_json),
-        ("_meta", Json::object(discover_meta)),
-        ("tools", Json::array(self.collect_all_tools_json())),
-        ("resources", Json::array(resources_json)),
-        ("resourceTemplates", Json::array(self.collect_all_templates_json())),
-        ("prompts", Json::array(self.collect_all_prompts_json())),
       ])
       match self.instructions {
         Some(instr) => res["instructions"] = Json::string(instr)
         None => ()
       }
-      Some(jsonrpc_ok(id, Json::object(res)))
+      (Some(jsonrpc_ok(id, Json::object(res))), 200, op_hint)
     }
-    "ping" => Some(jsonrpc_ok(id, Json::object(Map([]))))
+    "ping" => (Some(jsonrpc_ok(id, Json::object(Map([])))), 200, None)
     "tools/list" => {
       let offset = parse_cursor(params_opt) catch {
-        err => return Some(jsonrpc_from_protocol_error(id, err))
+        err => return (Some(jsonrpc_from_protocol_error(id, err)), 200, None)
       }
-      let all_tools = self.collect_all_tools_json()
+      let all_tools = self.collect_all_tools_json(is_modern~)
       let (page, next_cursor) = paginate_json_array(
         all_tools,
         offset,
@@ -1428,54 +2019,223 @@ async fn McpServer::handle_jsonrpc_inner(
         Some(c) => res["nextCursor"] = Json::string(c)
         None => ()
       }
-      Some(jsonrpc_ok(id, Json::object(res)))
+      (Some(jsonrpc_ok(id, Json::object(res))), 200, op_hint)
     }
     "tools/call" => {
       let params = match params_opt {
         Some(p) => p
         None =>
-          return Some(
-            jsonrpc_err(
-              id, err_invalid_params, "tools/call requires params object",
+          return (
+            Some(
+              jsonrpc_err(
+                id, err_invalid_params, "tools/call requires params object",
+              ),
             ),
+            200,
+            None,
           )
       }
       let tool_name = match params.get("name") {
         Some(String(s)) => s
         _ =>
-          return Some(
-            jsonrpc_err(id, err_invalid_params, "tools/call missing tool name"),
+          return (
+            Some(
+              jsonrpc_err(
+                id, err_invalid_params, "tools/call missing tool name",
+              ),
+            ),
+            200,
+            None,
           )
       }
       let args : Map[String, Json] = match params.get("arguments") {
         Some(Object(a)) => a
-        _ => Map([])
+        None => Map([])
+        Some(_) =>
+          return (
+            Some(
+              jsonrpc_err(
+                id, err_invalid_params, "tools/call arguments must be an object",
+              ),
+            ),
+            200,
+            None,
+          )
       }
 
       // 1. Check programmatic custom tools first
       match self.custom_tool_index.get(tool_name) {
         Some(idx) if self.custom_tools[idx].enabled => {
           let ct = self.custom_tools[idx]
-          let result = (ct.handler)(args, req_ctx) catch {
-            err => {
-              if !exec_ctx.has_scheduler() {
-                exec_ctx.drain_background()
-              }
-              return Some(
-                jsonrpc_ok(
-                  id,
-                  CallToolResult::text(
-                    "Tool execution error: \{Repr(err)}",
-                    is_error=true,
-                  ).to_json(),
-                ),
-              )
+          if self.validate_tool_inputs {
+            match validate_tool_arguments(args, ct.input_schema) {
+              Some(problem) =>
+                return (
+                  Some(
+                    jsonrpc_err(
+                      id,
+                      err_invalid_params,
+                      "Invalid tool arguments for '\{tool_name}': \{problem}",
+                    ),
+                  ),
+                  200,
+                  None,
+                )
+              None => ()
             }
           }
-          if !exec_ctx.has_scheduler() {
-            exec_ctx.drain_background()
+          let mut cur_ctx = req_ctx
+          let mut round = 0
+          for ;; {
+            let outcome : Result[CallToolResult, Error] = Ok(
+              (ct.handler)(args, cur_ctx),
+            ) catch {
+              err => Err(err)
+            }
+            match outcome {
+              Ok(result) => {
+                if !exec_ctx.has_scheduler() {
+                  exec_ctx.drain_background()
+                }
+                if self.validate_tool_outputs && !result.is_error {
+                  match ct.output_schema {
+                    Some(os) =>
+                      match result.structured_content {
+                        None =>
+                          return (
+                            Some(
+                              jsonrpc_ok(
+                                id,
+                                CallToolResult::text(
+                                  "Output validation error: Tool '\{tool_name}' has an output schema but no structured content was provided",
+                                  is_error=true,
+                                ).to_json_for_era(is_modern~),
+                              ),
+                            ),
+                            200,
+                            None,
+                          )
+                        Some(sc) =>
+                          match validate_value_against_schema("", sc, os) {
+                            Some(prob) =>
+                              return (
+                                Some(
+                                  jsonrpc_ok(
+                                    id,
+                                    CallToolResult::text(
+                                      "Output validation error: Invalid structured content for tool '\{tool_name}': \{prob}",
+                                      is_error=true,
+                                    ).to_json_for_era(is_modern~),
+                                  ),
+                                ),
+                                200,
+                                None,
+                              )
+                            None => ()
+                          }
+                      }
+                    None => ()
+                  }
+                }
+                return (
+                  Some(jsonrpc_ok(id, result.to_json_for_era(is_modern~))),
+                  200,
+                  None,
+                )
+              }
+              Err(
+                InputRequired::InputRequired(
+                  input_requests~,
+                  request_state~,
+                  meta~,
+                ),
+              ) =>
+                if is_modern {
+                  if !exec_ctx.has_scheduler() {
+                    exec_ctx.drain_background()
+                  }
+                  let (ir_resp, ir_status) = build_modern_input_required_response(
+                    id, input_requests, request_state, meta, client_capabilities,
+                  )
+                  return (Some(ir_resp), ir_status, None)
+                } else {
+                  if round >= max_input_rounds {
+                    if !exec_ctx.has_scheduler() {
+                      exec_ctx.drain_background()
+                    }
+                    return (
+                      Some(
+                        jsonrpc_err(
+                          id,
+                          err_internal_error,
+                          "Exceeded maximum input_required rounds (\{max_input_rounds})",
+                        ),
+                      ),
+                      200,
+                      None,
+                    )
+                  }
+                  round = round + 1
+                  let shimmed = execute_legacy_input_requests_shim(
+                    input_requests, round, request_client,
+                  ) catch {
+                    perr => {
+                      if !exec_ctx.has_scheduler() {
+                        exec_ctx.drain_background()
+                      }
+                      return (
+                        Some(jsonrpc_from_protocol_error(id, perr)),
+                        200,
+                        None,
+                      )
+                    }
+                  }
+                  cur_ctx = clone_ctx_with_inputs(
+                    cur_ctx,
+                    Some(shimmed),
+                    request_state,
+                  )
+                }
+              Err(
+                McpProtocolError::ProtocolError(code~, message~, data~) as perr,
+              ) if code == err_url_elicitation_required ||
+                code == err_missing_required_client_capability => {
+                if !exec_ctx.has_scheduler() {
+                  exec_ctx.drain_background()
+                }
+                ignore(message)
+                ignore(data)
+                let st = http_status_for_modern_error(code, false)
+                return (
+                  Some(jsonrpc_from_protocol_error(id, perr)),
+                  if is_modern {
+                    st
+                  } else {
+                    200
+                  },
+                  None,
+                )
+              }
+              Err(err) => {
+                if !exec_ctx.has_scheduler() {
+                  exec_ctx.drain_background()
+                }
+                return (
+                  Some(
+                    jsonrpc_ok(
+                      id,
+                      CallToolResult::text(
+                        "Tool execution error: \{Repr(err)}",
+                        is_error=true,
+                      ).to_json_for_era(is_modern~),
+                    ),
+                  ),
+                  200,
+                  None,
+                )
+              }
+            }
           }
-          return Some(jsonrpc_ok(id, result.to_json()))
         }
         _ => ()
       }
@@ -1484,29 +2244,41 @@ async fn McpServer::handle_jsonrpc_inner(
       let tool = match self.tool_index.get(tool_name) {
         Some(t) if self.app_tool_enabled.get(tool_name).unwrap_or(true) => t
         _ =>
-          return Some(
-            jsonrpc_err(id, err_invalid_params, "Unknown tool: \{tool_name}"),
+          return (
+            Some(
+              jsonrpc_err(id, err_invalid_params, "Unknown tool: \{tool_name}"),
+            ),
+            200,
+            None,
           )
       }
       let app = match self.app_opt {
         Some(a) => a
         None =>
-          return Some(
-            jsonrpc_err(
-              id,
-              err_internal_error,
-              "Tool '\{tool_name}' requires an attached ciallo App",
+          return (
+            Some(
+              jsonrpc_err(
+                id,
+                err_internal_error,
+                "Tool '\{tool_name}' requires an attached ciallo App",
+              ),
             ),
+            200,
+            None,
           )
       }
       let req = build_request_for_tool(tool, args, effective_headers) catch {
         err =>
-          return Some(
-            jsonrpc_err(
-              id,
-              err_invalid_params,
-              "Failed to construct request for tool \{tool_name}: \{Repr(err)}",
+          return (
+            Some(
+              jsonrpc_err(
+                id,
+                err_invalid_params,
+                "Failed to construct request for tool \{tool_name}: \{Repr(err)}",
+              ),
             ),
+            200,
+            None,
           )
       }
       let resp = app.fetch(req, env=bound_env, exec_ctx~)
@@ -1555,9 +2327,17 @@ async fn McpServer::handle_jsonrpc_inner(
             let parsed_opt : Json? = Some(@json.parse(body_text)) catch {
               _ => None
             }
+            // On 2025-11-25 legacy era, HTTP route responses only populate `structuredContent`
+            // when the JSON payload is an Object (2025 schema requires `z.record`);
+            // on 2026-07-28 modern era, any valid JSON value is preserved.
+            let structured_opt : Json? = match parsed_opt {
+              Some(Object(_) as obj_val) => Some(obj_val)
+              Some(other_val) => if is_modern { Some(other_val) } else { None }
+              None => None
+            }
             CallToolResult::CallToolResult(
               [ContentBlock::text(body_text)],
-              structured_content?=parsed_opt,
+              structured_content?=structured_opt,
               is_error~,
             )
           }
@@ -1571,20 +2351,24 @@ async fn McpServer::handle_jsonrpc_inner(
       if !exec_ctx.has_scheduler() {
         exec_ctx.drain_background()
       }
-      Some(jsonrpc_ok(id, tool_result.to_json()))
+      (Some(jsonrpc_ok(id, tool_result.to_json_for_era(is_modern~))), 200, None)
     }
     "resources/list" => {
       let offset = parse_cursor(params_opt) catch {
-        err => return Some(jsonrpc_from_protocol_error(id, err))
+        err => return (Some(jsonrpc_from_protocol_error(id, err)), 200, None)
       }
       let all_resources = self.collect_all_resources_json(req_ctx) catch {
         err =>
-          return Some(
-            jsonrpc_err(
-              id,
-              err_internal_error,
-              "Failed to list resources: \{Repr(err)}",
+          return (
+            Some(
+              jsonrpc_err(
+                id,
+                err_internal_error,
+                "Failed to list resources: \{Repr(err)}",
+              ),
             ),
+            200,
+            None,
           )
       }
       let (page, next_cursor) = paginate_json_array(
@@ -1597,11 +2381,11 @@ async fn McpServer::handle_jsonrpc_inner(
         Some(c) => res["nextCursor"] = Json::string(c)
         None => ()
       }
-      Some(jsonrpc_ok(id, Json::object(res)))
+      (Some(jsonrpc_ok(id, Json::object(res))), 200, op_hint)
     }
     "resources/templates/list" => {
       let offset = parse_cursor(params_opt) catch {
-        err => return Some(jsonrpc_from_protocol_error(id, err))
+        err => return (Some(jsonrpc_from_protocol_error(id, err)), 200, None)
       }
       let all_templates = self.collect_all_templates_json()
       let (page, next_cursor) = paginate_json_array(
@@ -1616,7 +2400,7 @@ async fn McpServer::handle_jsonrpc_inner(
         Some(c) => res["nextCursor"] = Json::string(c)
         None => ()
       }
-      Some(jsonrpc_ok(id, Json::object(res)))
+      (Some(jsonrpc_ok(id, Json::object(res))), 200, op_hint)
     }
     "resources/read" => {
       let uri = match params_opt {
@@ -1624,41 +2408,129 @@ async fn McpServer::handle_jsonrpc_inner(
           match p.get("uri") {
             Some(String(u)) if !u.is_empty() => u
             _ =>
-              return Some(
-                jsonrpc_err(
-                  id, err_invalid_params, "resources/read requires non-empty uri",
+              return (
+                Some(
+                  jsonrpc_err(
+                    id, err_invalid_params, "resources/read requires non-empty uri",
+                  ),
                 ),
+                200,
+                None,
               )
           }
         None =>
-          return Some(
-            jsonrpc_err(
-              id, err_invalid_params, "resources/read requires params",
+          return (
+            Some(
+              jsonrpc_err(
+                id, err_invalid_params, "resources/read requires params",
+              ),
             ),
+            200,
+            None,
           )
+      }
+      let res_hint : CacheHint? = match self.resource_cache_hints.get(uri) {
+        Some(h) => Some(h)
+        None => op_hint
       }
       // 1. Static exact match
       match self.resource_index.get(uri) {
         Some(idx) if self.resources[idx].enabled => {
           let r = self.resources[idx]
-          let res = (r.handler)(uri, req_ctx) catch {
-            err => {
-              if !exec_ctx.has_scheduler() {
-                exec_ctx.drain_background()
+          let mut cur_ctx = req_ctx
+          let mut round = 0
+          for ;; {
+            let outcome : Result[ReadResourceResult, Error] = Ok(
+              (r.handler)(uri, cur_ctx),
+            ) catch {
+              err => Err(err)
+            }
+            match outcome {
+              Ok(res) => {
+                if !exec_ctx.has_scheduler() {
+                  exec_ctx.drain_background()
+                }
+                return (Some(jsonrpc_ok(id, res.to_json())), 200, res_hint)
               }
-              return Some(
-                jsonrpc_err(
-                  id,
-                  err_internal_error,
-                  "Failed to read resource '\{uri}': \{Repr(err)}",
+              Err(
+                InputRequired::InputRequired(
+                  input_requests~,
+                  request_state~,
+                  meta~,
                 ),
-              )
+              ) =>
+                if is_modern {
+                  if !exec_ctx.has_scheduler() {
+                    exec_ctx.drain_background()
+                  }
+                  let (ir_resp, ir_status) = build_modern_input_required_response(
+                    id, input_requests, request_state, meta, client_capabilities,
+                  )
+                  return (Some(ir_resp), ir_status, None)
+                } else {
+                  if round >= max_input_rounds {
+                    return (
+                      Some(
+                        jsonrpc_err(
+                          id,
+                          err_internal_error,
+                          "Exceeded maximum input_required rounds (\{max_input_rounds})",
+                        ),
+                      ),
+                      200,
+                      None,
+                    )
+                  }
+                  round = round + 1
+                  let shimmed = execute_legacy_input_requests_shim(
+                    input_requests, round, request_client,
+                  ) catch {
+                    perr =>
+                      return (
+                        Some(jsonrpc_from_protocol_error(id, perr)),
+                        200,
+                        None,
+                      )
+                  }
+                  cur_ctx = clone_ctx_with_inputs(
+                    cur_ctx,
+                    Some(shimmed),
+                    request_state,
+                  )
+                }
+              Err(McpProtocolError::ProtocolError(code~, ..) as perr) => {
+                if !exec_ctx.has_scheduler() {
+                  exec_ctx.drain_background()
+                }
+                let st = http_status_for_modern_error(code, false)
+                return (
+                  Some(jsonrpc_from_protocol_error(id, perr)),
+                  if is_modern {
+                    st
+                  } else {
+                    200
+                  },
+                  None,
+                )
+              }
+              Err(err) => {
+                if !exec_ctx.has_scheduler() {
+                  exec_ctx.drain_background()
+                }
+                return (
+                  Some(
+                    jsonrpc_err(
+                      id,
+                      err_internal_error,
+                      "Failed to read resource '\{uri}': \{Repr(err)}",
+                    ),
+                  ),
+                  200,
+                  None,
+                )
+              }
             }
           }
-          if !exec_ctx.has_scheduler() {
-            exec_ctx.drain_background()
-          }
-          return Some(jsonrpc_ok(id, res.to_json()))
         }
         _ => ()
       }
@@ -1667,43 +2539,127 @@ async fn McpServer::handle_jsonrpc_inner(
         if tmpl.enabled && self.template_index.contains(tmpl.info.uri_template) {
           match tmpl.template.match_uri(uri) {
             Some(vars) => {
-              let res = (tmpl.handler)(uri, vars, req_ctx) catch {
-                err => {
-                  if !exec_ctx.has_scheduler() {
-                    exec_ctx.drain_background()
+              let mut cur_ctx = req_ctx
+              let mut round = 0
+              for ;; {
+                let outcome : Result[ReadResourceResult, Error] = Ok(
+                  (tmpl.handler)(uri, vars, cur_ctx),
+                ) catch {
+                  err => Err(err)
+                }
+                match outcome {
+                  Ok(res) => {
+                    if !exec_ctx.has_scheduler() {
+                      exec_ctx.drain_background()
+                    }
+                    return (Some(jsonrpc_ok(id, res.to_json())), 200, res_hint)
                   }
-                  return Some(
-                    jsonrpc_err(
-                      id,
-                      err_internal_error,
-                      "Failed to read resource '\{uri}': \{Repr(err)}",
+                  Err(
+                    InputRequired::InputRequired(
+                      input_requests~,
+                      request_state~,
+                      meta~,
                     ),
-                  )
+                  ) =>
+                    if is_modern {
+                      if !exec_ctx.has_scheduler() {
+                        exec_ctx.drain_background()
+                      }
+                      let (ir_resp, ir_status) = build_modern_input_required_response(
+                        id, input_requests, request_state, meta, client_capabilities,
+                      )
+                      return (Some(ir_resp), ir_status, None)
+                    } else {
+                      if round >= max_input_rounds {
+                        return (
+                          Some(
+                            jsonrpc_err(
+                              id,
+                              err_internal_error,
+                              "Exceeded maximum input_required rounds (\{max_input_rounds})",
+                            ),
+                          ),
+                          200,
+                          None,
+                        )
+                      }
+                      round = round + 1
+                      let shimmed = execute_legacy_input_requests_shim(
+                        input_requests, round, request_client,
+                      ) catch {
+                        perr =>
+                          return (
+                            Some(jsonrpc_from_protocol_error(id, perr)),
+                            200,
+                            None,
+                          )
+                      }
+                      cur_ctx = clone_ctx_with_inputs(
+                        cur_ctx,
+                        Some(shimmed),
+                        request_state,
+                      )
+                    }
+                  Err(McpProtocolError::ProtocolError(code~, ..) as perr) => {
+                    if !exec_ctx.has_scheduler() {
+                      exec_ctx.drain_background()
+                    }
+                    let st = http_status_for_modern_error(code, false)
+                    return (
+                      Some(jsonrpc_from_protocol_error(id, perr)),
+                      if is_modern {
+                        st
+                      } else {
+                        200
+                      },
+                      None,
+                    )
+                  }
+                  Err(err) => {
+                    if !exec_ctx.has_scheduler() {
+                      exec_ctx.drain_background()
+                    }
+                    return (
+                      Some(
+                        jsonrpc_err(
+                          id,
+                          err_internal_error,
+                          "Failed to read resource '\{uri}': \{Repr(err)}",
+                        ),
+                      ),
+                      200,
+                      None,
+                    )
+                  }
                 }
               }
-              if !exec_ctx.has_scheduler() {
-                exec_ctx.drain_background()
-              }
-              return Some(jsonrpc_ok(id, res.to_json()))
             }
             None => ()
           }
         }
       }
-      // 3. Per MCP 2025-11-25 spec: emit -32602 with data: { uri }
-      Some(
-        jsonrpc_from_protocol_error(
-          id,
-          McpProtocolError::resource_not_found(uri),
+      // 3. Per MCP 2026-07-28 spec: emit -32602 (Invalid Params) with data: { uri }
+      (
+        Some(
+          jsonrpc_from_protocol_error(
+            id,
+            McpProtocolError::resource_not_found(uri),
+          ),
         ),
+        200,
+        None,
       )
     }
     "resources/subscribe" => {
       if !self.subscriptions_enabled {
-        return Some(
-          jsonrpc_err(
-            id, err_method_not_found, "Resource subscriptions are not enabled",
+        return (
+          Some(
+            jsonrpc_err(
+              id, err_method_not_found, "Resource subscriptions are not enabled",
+            ),
           ),
+          200,
+          None,
         )
       }
       let uri = match params_opt {
@@ -1711,28 +2667,40 @@ async fn McpServer::handle_jsonrpc_inner(
           match p.get("uri") {
             Some(String(u)) if !u.is_empty() => u
             _ =>
-              return Some(
-                jsonrpc_err(
-                  id, err_invalid_params, "resources/subscribe requires uri",
+              return (
+                Some(
+                  jsonrpc_err(
+                    id, err_invalid_params, "resources/subscribe requires uri",
+                  ),
                 ),
+                200,
+                None,
               )
           }
         None =>
-          return Some(
-            jsonrpc_err(
-              id, err_invalid_params, "resources/subscribe requires params",
+          return (
+            Some(
+              jsonrpc_err(
+                id, err_invalid_params, "resources/subscribe requires params",
+              ),
             ),
+            200,
+            None,
           )
       }
       self.subscribed_uris[uri] = true
-      Some(jsonrpc_ok(id, Json::object(Map([]))))
+      (Some(jsonrpc_ok(id, Json::object(Map([])))), 200, None)
     }
     "resources/unsubscribe" => {
       if !self.subscriptions_enabled {
-        return Some(
-          jsonrpc_err(
-            id, err_method_not_found, "Resource subscriptions are not enabled",
+        return (
+          Some(
+            jsonrpc_err(
+              id, err_method_not_found, "Resource subscriptions are not enabled",
+            ),
           ),
+          200,
+          None,
         )
       }
       let uri = match params_opt {
@@ -1740,25 +2708,33 @@ async fn McpServer::handle_jsonrpc_inner(
           match p.get("uri") {
             Some(String(u)) if !u.is_empty() => u
             _ =>
-              return Some(
-                jsonrpc_err(
-                  id, err_invalid_params, "resources/unsubscribe requires uri",
+              return (
+                Some(
+                  jsonrpc_err(
+                    id, err_invalid_params, "resources/unsubscribe requires uri",
+                  ),
                 ),
+                200,
+                None,
               )
           }
         None =>
-          return Some(
-            jsonrpc_err(
-              id, err_invalid_params, "resources/unsubscribe requires params",
+          return (
+            Some(
+              jsonrpc_err(
+                id, err_invalid_params, "resources/unsubscribe requires params",
+              ),
             ),
+            200,
+            None,
           )
       }
       self.subscribed_uris.remove(uri)
-      Some(jsonrpc_ok(id, Json::object(Map([]))))
+      (Some(jsonrpc_ok(id, Json::object(Map([])))), 200, None)
     }
     "prompts/list" => {
       let offset = parse_cursor(params_opt) catch {
-        err => return Some(jsonrpc_from_protocol_error(id, err))
+        err => return (Some(jsonrpc_from_protocol_error(id, err)), 200, None)
       }
       let all_prompts = self.collect_all_prompts_json()
       let (page, next_cursor) = paginate_json_array(
@@ -1771,30 +2747,40 @@ async fn McpServer::handle_jsonrpc_inner(
         Some(c) => res["nextCursor"] = Json::string(c)
         None => ()
       }
-      Some(jsonrpc_ok(id, Json::object(res)))
+      (Some(jsonrpc_ok(id, Json::object(res))), 200, op_hint)
     }
     "prompts/get" => {
       let params = match params_opt {
         Some(p) => p
         None =>
-          return Some(
-            jsonrpc_err(id, err_invalid_params, "prompts/get requires params"),
+          return (
+            Some(
+              jsonrpc_err(id, err_invalid_params, "prompts/get requires params"),
+            ),
+            200,
+            None,
           )
       }
       let name = match params.get("name") {
         Some(String(s)) if !s.is_empty() => s
         _ =>
-          return Some(
-            jsonrpc_err(
-              id, err_invalid_params, "prompts/get requires prompt name",
+          return (
+            Some(
+              jsonrpc_err(
+                id, err_invalid_params, "prompts/get requires prompt name",
+              ),
             ),
+            200,
+            None,
           )
       }
       let prompt = match self.prompt_index.get(name) {
         Some(idx) if self.prompts[idx].enabled => self.prompts[idx]
         _ =>
-          return Some(
-            jsonrpc_err(id, err_invalid_params, "Unknown prompt: \{name}"),
+          return (
+            Some(jsonrpc_err(id, err_invalid_params, "Unknown prompt: \{name}")),
+            200,
+            None,
           )
       }
       let str_args : Map[String, String] = Map([])
@@ -1805,69 +2791,161 @@ async fn McpServer::handle_jsonrpc_inner(
       }
       for arg_spec in prompt.arguments {
         if arg_spec.required && !str_args.contains(arg_spec.name) {
-          return Some(
-            jsonrpc_err(
-              id,
-              err_invalid_params,
-              "Missing required prompt argument: \{arg_spec.name}",
+          return (
+            Some(
+              jsonrpc_err(
+                id,
+                err_invalid_params,
+                "Missing required prompt argument: \{arg_spec.name}",
+              ),
             ),
+            200,
+            None,
           )
         }
       }
-      let res = (prompt.handler)(str_args, req_ctx) catch {
-        err => {
-          if !exec_ctx.has_scheduler() {
-            exec_ctx.drain_background()
+      let mut cur_ctx = req_ctx
+      let mut round = 0
+      for ;; {
+        let outcome : Result[GetPromptResult, Error] = Ok(
+          (prompt.handler)(str_args, cur_ctx),
+        ) catch {
+          err => Err(err)
+        }
+        match outcome {
+          Ok(res) => {
+            if !exec_ctx.has_scheduler() {
+              exec_ctx.drain_background()
+            }
+            return (Some(jsonrpc_ok(id, res.to_json())), 200, None)
           }
-          return Some(
-            jsonrpc_err(
-              id,
-              err_internal_error,
-              "Failed to render prompt '\{name}': \{Repr(err)}",
-            ),
-          )
+          Err(
+            InputRequired::InputRequired(input_requests~, request_state~, meta~),
+          ) =>
+            if is_modern {
+              if !exec_ctx.has_scheduler() {
+                exec_ctx.drain_background()
+              }
+              let (ir_resp, ir_status) = build_modern_input_required_response(
+                id, input_requests, request_state, meta, client_capabilities,
+              )
+              return (Some(ir_resp), ir_status, None)
+            } else {
+              if round >= max_input_rounds {
+                return (
+                  Some(
+                    jsonrpc_err(
+                      id,
+                      err_internal_error,
+                      "Exceeded maximum input_required rounds (\{max_input_rounds})",
+                    ),
+                  ),
+                  200,
+                  None,
+                )
+              }
+              round = round + 1
+              let shimmed = execute_legacy_input_requests_shim(
+                input_requests, round, request_client,
+              ) catch {
+                perr =>
+                  return (
+                    Some(jsonrpc_from_protocol_error(id, perr)),
+                    200,
+                    None,
+                  )
+              }
+              cur_ctx = clone_ctx_with_inputs(
+                cur_ctx,
+                Some(shimmed),
+                request_state,
+              )
+            }
+          Err(McpProtocolError::ProtocolError(code~, ..) as perr) => {
+            if !exec_ctx.has_scheduler() {
+              exec_ctx.drain_background()
+            }
+            let st = http_status_for_modern_error(code, false)
+            return (
+              Some(jsonrpc_from_protocol_error(id, perr)),
+              if is_modern {
+                st
+              } else {
+                200
+              },
+              None,
+            )
+          }
+          Err(err) => {
+            if !exec_ctx.has_scheduler() {
+              exec_ctx.drain_background()
+            }
+            return (
+              Some(
+                jsonrpc_err(
+                  id,
+                  err_internal_error,
+                  "Failed to render prompt '\{name}': \{Repr(err)}",
+                ),
+              ),
+              200,
+              None,
+            )
+          }
         }
       }
-      if !exec_ctx.has_scheduler() {
-        exec_ctx.drain_background()
-      }
-      Some(jsonrpc_ok(id, res.to_json()))
     }
     "completion/complete" => {
       let params = match params_opt {
         Some(p) => p
         None =>
-          return Some(
-            jsonrpc_err(
-              id, err_invalid_params, "completion/complete requires params",
+          return (
+            Some(
+              jsonrpc_err(
+                id, err_invalid_params, "completion/complete requires params",
+              ),
             ),
+            200,
+            None,
           )
       }
       let ref_obj = match params.get("ref") {
         Some(Object(r)) => r
         _ =>
-          return Some(
-            jsonrpc_err(
-              id, err_invalid_params, "completion/complete missing ref",
+          return (
+            Some(
+              jsonrpc_err(
+                id, err_invalid_params, "completion/complete missing ref",
+              ),
             ),
+            200,
+            None,
           )
       }
       let arg_obj = match params.get("argument") {
         Some(Object(a)) => a
         _ =>
-          return Some(
-            jsonrpc_err(
-              id, err_invalid_params, "completion/complete missing argument",
+          return (
+            Some(
+              jsonrpc_err(
+                id, err_invalid_params, "completion/complete missing argument",
+              ),
             ),
+            200,
+            None,
           )
       }
       let arg_name = match arg_obj.get("name") {
         Some(String(s)) => s
         _ =>
-          return Some(
-            jsonrpc_err(
-              id, err_invalid_params, "completion/complete missing argument.name",
+          return (
+            Some(
+              jsonrpc_err(
+                id, err_invalid_params, "completion/complete missing argument.name",
+              ),
             ),
+            200,
+            None,
           )
       }
       let arg_val = match arg_obj.get("value") {
@@ -1891,8 +2969,12 @@ async fn McpServer::handle_jsonrpc_inner(
           let pname = match ref_obj.get("name") {
             Some(String(s)) => s
             _ =>
-              return Some(
-                jsonrpc_err(id, err_invalid_params, "ref/prompt missing name"),
+              return (
+                Some(
+                  jsonrpc_err(id, err_invalid_params, "ref/prompt missing name"),
+                ),
+                200,
+                None,
               )
           }
           match self.prompt_index.get(pname) {
@@ -1901,27 +2983,47 @@ async fn McpServer::handle_jsonrpc_inner(
                 Some(comp_fn) => {
                   let res = comp_fn(arg_val, complete_ctx) catch {
                     err =>
-                      return Some(
-                        jsonrpc_err(
-                          id,
-                          err_internal_error,
-                          "Completion failed: \{Repr(err)}",
-                        ),
-                      )
+                      match err {
+                        McpProtocolError::ProtocolError(..) as perr =>
+                          return (
+                            Some(jsonrpc_from_protocol_error(id, perr)),
+                            200,
+                            None,
+                          )
+                        _ =>
+                          return (
+                            Some(
+                              jsonrpc_err(
+                                id,
+                                err_internal_error,
+                                "Completion failed: \{Repr(err)}",
+                              ),
+                            ),
+                            200,
+                            None,
+                          )
+                      }
                   }
-                  Some(jsonrpc_ok(id, res.to_json()))
+                  (Some(jsonrpc_ok(id, res.to_json())), 200, None)
                 }
-                None => Some(jsonrpc_ok(id, empty_result.to_json()))
+                None =>
+                  (Some(jsonrpc_ok(id, empty_result.to_json())), 200, None)
               }
-            _ => Some(jsonrpc_ok(id, empty_result.to_json()))
+            _ => (Some(jsonrpc_ok(id, empty_result.to_json())), 200, None)
           }
         }
         Some(String("ref/resource")) => {
           let uri_ref = match ref_obj.get("uri") {
             Some(String(s)) => s
             _ =>
-              return Some(
-                jsonrpc_err(id, err_invalid_params, "ref/resource missing uri"),
+              return (
+                Some(
+                  jsonrpc_err(
+                    id, err_invalid_params, "ref/resource missing uri",
+                  ),
+                ),
+                200,
+                None,
               )
           }
           match self.template_index.get(uri_ref) {
@@ -1930,35 +3032,57 @@ async fn McpServer::handle_jsonrpc_inner(
                 Some(comp_fn) => {
                   let res = comp_fn(arg_val, complete_ctx) catch {
                     err =>
-                      return Some(
-                        jsonrpc_err(
-                          id,
-                          err_internal_error,
-                          "Completion failed: \{Repr(err)}",
-                        ),
-                      )
+                      match err {
+                        McpProtocolError::ProtocolError(..) as perr =>
+                          return (
+                            Some(jsonrpc_from_protocol_error(id, perr)),
+                            200,
+                            None,
+                          )
+                        _ =>
+                          return (
+                            Some(
+                              jsonrpc_err(
+                                id,
+                                err_internal_error,
+                                "Completion failed: \{Repr(err)}",
+                              ),
+                            ),
+                            200,
+                            None,
+                          )
+                      }
                   }
-                  Some(jsonrpc_ok(id, res.to_json()))
+                  (Some(jsonrpc_ok(id, res.to_json())), 200, None)
                 }
-                None => Some(jsonrpc_ok(id, empty_result.to_json()))
+                None =>
+                  (Some(jsonrpc_ok(id, empty_result.to_json())), 200, None)
               }
-            _ => Some(jsonrpc_ok(id, empty_result.to_json()))
+            _ => (Some(jsonrpc_ok(id, empty_result.to_json())), 200, None)
           }
         }
         _ =>
-          Some(
-            jsonrpc_err(
-              id, err_invalid_params, "Unsupported completion ref type",
+          (
+            Some(
+              jsonrpc_err(
+                id, err_invalid_params, "Unsupported completion ref type",
+              ),
             ),
+            200,
+            None,
           )
       }
     }
     "logging/setLevel" => {
       if !self.logging_enabled {
-        return Some(
-          jsonrpc_err(
-            id, err_method_not_found, "Logging capability is not enabled",
+        return (
+          Some(
+            jsonrpc_err(
+              id, err_method_not_found, "Logging capability is not enabled",
+            ),
           ),
+          200,
+          None,
         )
       }
       let lvl_str = match params_opt {
@@ -1966,118 +3090,67 @@ async fn McpServer::handle_jsonrpc_inner(
           match p.get("level") {
             Some(String(s)) => s
             _ =>
-              return Some(
-                jsonrpc_err(
-                  id, err_invalid_params, "logging/setLevel requires level string",
+              return (
+                Some(
+                  jsonrpc_err(
+                    id, err_invalid_params, "logging/setLevel requires level string",
+                  ),
                 ),
+                200,
+                None,
               )
           }
         None =>
-          return Some(
-            jsonrpc_err(
-              id, err_invalid_params, "logging/setLevel requires params",
+          return (
+            Some(
+              jsonrpc_err(
+                id, err_invalid_params, "logging/setLevel requires params",
+              ),
             ),
+            200,
+            None,
           )
       }
       match McpLogLevel::parse(lvl_str) {
         Some(level) => {
           self.min_log_level = level
-          Some(jsonrpc_ok(id, Json::object(Map([]))))
+          (Some(jsonrpc_ok(id, Json::object(Map([])))), 200, None)
         }
         None =>
-          Some(
-            jsonrpc_err(
-              id,
-              err_invalid_params,
-              "Invalid RFC-5424 log level: \{lvl_str}",
+          (
+            Some(
+              jsonrpc_err(
+                id,
+                err_invalid_params,
+                "Invalid RFC-5424 log level: \{lvl_str}",
+              ),
             ),
+            200,
+            None,
           )
       }
     }
+    "subscriptions/listen" =>
+      // Direct `handle_jsonrpc` calls without a streaming transport cannot open a persistent subscription stream.
+      // Streamable HTTP (`mount_http`) and Stdio (`serve_io`) intercept `subscriptions/listen` before reaching here.
+      (
+        Some(
+          jsonrpc_err(
+            id, err_internal_error, "subscriptions/listen requires a streaming transport (mount_http or serve_io)",
+          ),
+        ),
+        200,
+        None,
+      )
     _ =>
-      Some(jsonrpc_err(id, err_method_not_found, "Method not found: \{meth}"))
-  }
-}
-
-///|
-/// Mounts this MCP server onto an HTTP `App` as a Streamable HTTP JSON-RPC endpoint (default `POST /mcp`).
-/// Supports `MCP-Protocol-Version` headers, `202 Accepted` for notifications,
-/// and `Accept: text/event-stream` SSE streaming when notifications are emitted.
-pub fn McpServer::mount_http(
-  self : McpServer,
-  target_app : @core.App,
-  path~ : String = "/mcp",
-) -> @core.App raise @core.AppBuildError {
-  target_app.post(path, ctx => {
-    let payload = ctx.json()
-    let fwd_headers = @http.Headers::Headers()
-    match ctx.header("authorization") {
-      Some(auth) => fwd_headers.set("authorization", auth)
-      None => ()
-    }
-    match ctx.header("traceparent") {
-      Some(tp) => fwd_headers.set("traceparent", tp)
-      None => ()
-    }
-    match ctx.header("tracestate") {
-      Some(ts) => fwd_headers.set("tracestate", ts)
-      None => ()
-    }
-    match ctx.header("mcp-session-id") {
-      Some(sid) => fwd_headers.set("mcp-session-id", sid)
-      None => ()
-    }
-    match ctx.header("mcp-protocol-version") {
-      Some(ver) => fwd_headers.set("mcp-protocol-version", ver)
-      None => ()
-    }
-    let accept = ctx.header("accept").unwrap_or("").to_lower()
-    let accepts_sse = accept.contains("text/event-stream")
-    let accepts_json = accept.contains("application/json") || accept.is_empty()
-    let emitted_notifications : Array[Json] = []
-    let resp_opt = self.handle_jsonrpc(
-      payload,
-      env=ctx.env(),
-      exec_ctx=ctx.exec_ctx(),
-      headers=fwd_headers,
-      transport=McpTransport::StreamableHttp,
-      on_notification=n => emitted_notifications.push(n),
-    )
-    let resp_headers = @http.Headers::Headers(entries=[
-      ("mcp-protocol-version", self.negotiated_version),
-    ])
-    match resp_opt {
-      None => @http.Response::empty(status=202, headers=resp_headers)
-      Some(resp_json) =>
-        if accepts_sse && (!emitted_notifications.is_empty() || !accepts_json) {
-          let events : Array[@http.SseEvent] = []
-          for n in emitted_notifications {
-            events.push(
-              @http.SseEvent::SseEvent(event="message", data=n.stringify()),
-            )
-          }
-          events.push(
-            @http.SseEvent::SseEvent(
-              event="message",
-              data=resp_json.stringify(),
-            ),
-          )
-          let idx = Ref(0)
-          @http.Response::sse_events(
-            () => {
-              if idx.val < events.length() {
-                let ev = events[idx.val]
-                idx.val = idx.val + 1
-                Some(ev)
-              } else {
-                None
-              }
-            },
-            headers=resp_headers,
-          )
+      (
+        Some(jsonrpc_err(id, err_method_not_found, "Method not found: \{meth}")),
+        if is_modern {
+          404
         } else {
-          @http.Response::json(resp_json, headers=resp_headers)
-        }
-    }
-  })
+          200
+        },
+        None,
+      )
+  }
 }

@@ -1,0 +1,1251 @@
+///|
+fn is_valid_jsonrpc_id(v : Json) -> Bool {
+  match v {
+    String(_) | Number(_, ..) => true
+    _ => false
+  }
+}
+
+///|
+fn is_jsonrpc_request_msg(v : Json) -> Bool {
+  match v {
+    Object(m) =>
+      m.get("jsonrpc") == Some(Json::string("2.0")) &&
+      (match m.get("method") {
+        Some(String(_)) => true
+        _ => false
+      }) &&
+      (match m.get("id") {
+        Some(id) => is_valid_jsonrpc_id(id)
+        None => false
+      })
+    _ => false
+  }
+}
+
+///|
+fn is_jsonrpc_notification_msg(v : Json) -> Bool {
+  match v {
+    Object(m) =>
+      m.get("jsonrpc") == Some(Json::string("2.0")) &&
+      (match m.get("method") {
+        Some(String(_)) => true
+        _ => false
+      }) &&
+      m.get("id") is None
+    _ => false
+  }
+}
+
+///|
+fn is_jsonrpc_response_msg(v : Json) -> Bool {
+  match v {
+    Object(m) =>
+      m.get("jsonrpc") == Some(Json::string("2.0")) &&
+      m.get("method") is None &&
+      m.contains("id") &&
+      (m.contains("result") || m.contains("error"))
+    _ => false
+  }
+}
+
+///|
+/// Echoes the request's `id` when `body` is a single JSON-RPC request with a string/number id,
+/// or `Json::null()` otherwise (matching `createMcpHandler.ts` `echoableRequestId`).
+fn echoable_request_id(body : Json) -> Json {
+  match body {
+    Object(m) =>
+      match (m.get("method"), m.get("id")) {
+        (Some(String(_)), Some(id)) if is_valid_jsonrpc_id(id) => id
+        _ => Json::null()
+      }
+    _ => Json::null()
+  }
+}
+
+///|
+fn jsonrpc_http_error_response(
+  http_status : Int32,
+  code : Int32,
+  message : String,
+  data? : Json,
+  id~ : Json = Json::null(),
+) -> @http.Response {
+  let headers = @http.Headers::Headers()
+  if http_status == 405 {
+    headers.set("allow", "POST")
+  }
+  @http.Response::json(
+    jsonrpc_err(id, code, message, data?),
+    status=http_status,
+    headers~,
+  )
+}
+
+///|
+fn protocol_error_http_response(
+  http_status : Int32,
+  err : McpProtocolError,
+  id~ : Json = Json::null(),
+) -> @http.Response {
+  @http.Response::json(jsonrpc_from_protocol_error(id, err), status=http_status)
+}
+
+///|
+priv enum LegacyRouteReason {
+  Initialize
+  NoClaim
+  Notification
+  Batch
+  ResponseMsg
+}
+
+///|
+priv enum InboundHttpOutcome {
+  ModernRequest(message~ : Json, claimed_version~ : String)
+  ModernNotification(message~ : Json, claimed_version~ : String)
+  Legacy(reason~ : LegacyRouteReason, requested_version~ : String?)
+  Reject(http_status~ : Int32, err~ : McpProtocolError, id~ : Json)
+}
+
+///|
+fn extract_msg_params(msg : Json) -> Map[String, Json]? {
+  match msg {
+    Object(m) =>
+      match m.get("params") {
+        Some(Object(p)) => Some(p)
+        _ => None
+      }
+    _ => None
+  }
+}
+
+///|
+/// Classifies a parsed JSON POST body + standard headers per official MCP 2026-07-28
+/// `classifyInboundRequest` (body-primary era classification, batch element-wise rules,
+/// `initialize` precedence, and header/body cross-checks).
+fn classify_inbound_http_post(
+  body : Json,
+  headers : @http.Headers,
+) -> InboundHttpOutcome {
+  let header_ver = headers.get("mcp-protocol-version").map(strip_http_ows)
+  let header_meth = headers.get("mcp-method").map(strip_http_ows)
+  let header_names_modern = match header_ver {
+    Some(hv) => is_modern_protocol_version(hv)
+    None => false
+  }
+  let echo_id = echoable_request_id(body)
+
+  // 1. JSON-RPC Batch array: element-wise classification
+  match body {
+    Array(items) => {
+      if items.is_empty() {
+        return Reject(
+          http_status=400,
+          err=McpProtocolError::ProtocolError(
+            code=err_invalid_request,
+            message="Bad Request: empty JSON-RPC batch",
+            data=None,
+          ),
+          id=Json::null(),
+        )
+      }
+      for item in items {
+        let p = extract_msg_params(item)
+        if has_envelope_claim(p) {
+          return Reject(
+            http_status=400,
+            err=McpProtocolError::ProtocolError(
+              code=err_invalid_request,
+              message="Bad Request: JSON-RPC batches may not contain requests for protocol revision 2026-07-28 or later",
+              data=None,
+            ),
+            id=Json::null(),
+          )
+        }
+        if !(is_jsonrpc_request_msg(item) ||
+          is_jsonrpc_notification_msg(item) ||
+          is_jsonrpc_response_msg(item)) {
+          return Reject(
+            http_status=400,
+            err=McpProtocolError::ProtocolError(
+              code=err_invalid_request,
+              message="Bad Request: JSON-RPC batch contains an invalid message",
+              data=None,
+            ),
+            id=Json::null(),
+          )
+        }
+      }
+      return Legacy(
+        reason=LegacyRouteReason::Batch,
+        requested_version=header_ver,
+      )
+    }
+    _ => ()
+  }
+
+  // 2. Posted JSON-RPC response (2025 session traffic)
+  if is_jsonrpc_response_msg(body) {
+    return Legacy(
+      reason=LegacyRouteReason::ResponseMsg,
+      requested_version=header_ver,
+    )
+  }
+
+  // 3. Single JSON-RPC Request
+  if is_jsonrpc_request_msg(body) {
+    let meth = match body {
+      Object(m) =>
+        match m.get("method") {
+          Some(String(s)) => s
+          _ => ""
+        }
+      _ => ""
+    }
+    let params_opt = extract_msg_params(body)
+
+    // `initialize` is legacy handshake by definition unless carrying a valid modern envelope claim
+    if meth == "initialize" && !carries_valid_modern_envelope_claim(params_opt) {
+      if header_names_modern {
+        let hv = header_ver.unwrap_or("")
+        return Reject(
+          http_status=400,
+          err=McpProtocolError::header_mismatch(
+            "an initialize request (legacy handshake) was sent with a modern MCP-Protocol-Version header",
+            header=hv,
+            body="initialize",
+          ),
+          id=echo_id,
+        )
+      }
+      let req_ver : String? = match params_opt {
+        Some(p) =>
+          match p.get("protocolVersion") {
+            Some(String(v)) => Some(v)
+            _ => None
+          }
+        None => None
+      }
+      return Legacy(
+        reason=LegacyRouteReason::Initialize,
+        requested_version=req_ver,
+      )
+    }
+
+    if has_envelope_claim(params_opt) {
+      let meta = extract_params_meta(params_opt).unwrap_or(Map([]))
+      match validate_envelope_meta(meta) {
+        Some((bad_key, prob)) =>
+          return Reject(
+            http_status=400,
+            err=McpProtocolError::invalid_params(
+              "Invalid _meta envelope for protocol revision 2026-07-28: \{bad_key}: \{prob}",
+              data=Json::object(
+                Map([
+                  (
+                    "envelope",
+                    Json::object(
+                      Map([
+                        ("key", Json::string(bad_key)),
+                        ("problem", Json::string(prob)),
+                      ]),
+                    ),
+                  ),
+                ]),
+              ),
+            ),
+            id=echo_id,
+          )
+        None => ()
+      }
+      let claimed = envelope_claim_version(params_opt).unwrap_or("")
+      match header_ver {
+        Some(hv) if hv != claimed =>
+          return Reject(
+            http_status=400,
+            err=McpProtocolError::header_mismatch(
+              "the body envelope names protocol version \{claimed} but the MCP-Protocol-Version header names \{hv}",
+              header=hv,
+              body=claimed,
+            ),
+            id=echo_id,
+          )
+        _ => ()
+      }
+      match header_meth {
+        Some(hm) if hm != meth =>
+          return Reject(
+            http_status=400,
+            err=McpProtocolError::header_mismatch(
+              "the body names method \{meth} but the Mcp-Method header names \{hm}",
+              header=hm,
+              body=meth,
+            ),
+            id=echo_id,
+          )
+        _ => ()
+      }
+      return ModernRequest(message=body, claimed_version=claimed)
+    }
+
+    // No envelope claim: if header names modern, reject -32602 (never fall back to legacy!)
+    if header_names_modern {
+      let hv = header_ver.unwrap_or("")
+      let missing : Array[String] = match extract_params_meta(params_opt) {
+        None => ["_meta"]
+        Some(m) => {
+          let miss : Array[String] = []
+          if !m.contains(meta_key_protocol_version) {
+            miss.push(meta_key_protocol_version)
+          }
+          if !m.contains(meta_key_client_capabilities) {
+            miss.push(meta_key_client_capabilities)
+          }
+          if miss.is_empty() {
+            [meta_key_protocol_version]
+          } else {
+            miss
+          }
+        }
+      }
+      let missing_joined = missing.join(", ")
+      return Reject(
+        http_status=400,
+        err=McpProtocolError::invalid_params(
+          "Invalid params: the MCP-Protocol-Version header names protocol revision \{hv}, but the request is missing the required per-request envelope key(s): \{missing_joined}",
+          data=Json::object(
+            Map([
+              (
+                "envelope",
+                Json::object(
+                  Map([
+                    ("missing", Json::array(missing.map(k => Json::string(k)))),
+                  ]),
+                ),
+              ),
+            ]),
+          ),
+        ),
+        id=echo_id,
+      )
+    }
+
+    return Legacy(
+      reason=LegacyRouteReason::NoClaim,
+      requested_version=header_ver,
+    )
+  }
+
+  // 4. Single JSON-RPC Notification
+  if is_jsonrpc_notification_msg(body) {
+    let meth = match body {
+      Object(m) =>
+        match m.get("method") {
+          Some(String(s)) => s
+          _ => ""
+        }
+      _ => ""
+    }
+    let params_opt = extract_msg_params(body)
+    if has_envelope_claim(params_opt) {
+      let claimed = match envelope_claim_version(params_opt) {
+        Some(v) if !v.is_empty() => v
+        _ =>
+          return Reject(
+            http_status=400,
+            err=McpProtocolError::invalid_params(
+              "Invalid _meta envelope for protocol revision 2026-07-28: \{meta_key_protocol_version}: expected a protocol version string",
+              data=Json::object(
+                Map([
+                  (
+                    "envelope",
+                    Json::object(
+                      Map([
+                        ("key", Json::string(meta_key_protocol_version)),
+                        (
+                          "problem",
+                          Json::string("expected a protocol version string"),
+                        ),
+                      ]),
+                    ),
+                  ),
+                ]),
+              ),
+            ),
+            id=Json::null(),
+          )
+      }
+      match header_ver {
+        Some(hv) if hv != claimed =>
+          return Reject(
+            http_status=400,
+            err=McpProtocolError::header_mismatch(
+              "the notification envelope names protocol version \{claimed} but the MCP-Protocol-Version header names \{hv}",
+              header=hv,
+              body=claimed,
+            ),
+            id=Json::null(),
+          )
+        _ => ()
+      }
+      if is_modern_protocol_version(claimed) {
+        match header_meth {
+          Some(hm) if hm != meth =>
+            return Reject(
+              http_status=400,
+              err=McpProtocolError::header_mismatch(
+                "the notification body names method \{meth} but the Mcp-Method header names \{hm}",
+                header=hm,
+                body=meth,
+              ),
+              id=Json::null(),
+            )
+          _ => ()
+        }
+      }
+      return ModernNotification(message=body, claimed_version=claimed)
+    }
+    if header_names_modern {
+      let hv = header_ver.unwrap_or("")
+      match header_meth {
+        Some(hm) if hm != meth =>
+          return Reject(
+            http_status=400,
+            err=McpProtocolError::header_mismatch(
+              "the notification body names method \{meth} but the Mcp-Method header names \{hm}",
+              header=hm,
+              body=meth,
+            ),
+            id=Json::null(),
+          )
+        _ => ()
+      }
+      return ModernNotification(message=body, claimed_version=hv)
+    }
+    return Legacy(
+      reason=LegacyRouteReason::Notification,
+      requested_version=header_ver,
+    )
+  }
+
+  // 5. Invalid JSON-RPC body
+  Reject(
+    http_status=400,
+    err=McpProtocolError::ProtocolError(
+      code=err_invalid_request,
+      message="Bad Request: the request body is not a valid JSON-RPC message",
+      data=None,
+    ),
+    id=Json::null(),
+  )
+}
+
+///|
+fn encode_sse_json_frame(msg : Json) -> Bytes {
+  @http.SseEvent::SseEvent(event="message", data=msg.stringify()).encode()
+}
+
+///|
+priv enum SubStreamItem {
+  Chunk(Bytes)
+  End
+}
+
+///|
+/// Opens an SEP-1865 HTTP SSE stream for a modern `subscriptions/listen` request
+/// (matching `@modelcontextprotocol/server` `createListenRouter`).
+fn McpServer::serve_http_subscription(
+  self : McpServer,
+  id : Json,
+  params_opt : Map[String, Json]?,
+  protocol_version : String,
+  keep_alive_ms : Int32,
+) -> @http.Response {
+  let base_headers = @http.Headers::Headers(entries=[
+    ("mcp-protocol-version", protocol_version),
+  ])
+  if self.active_subscription_closers.length() >= self.max_subscriptions {
+    return @http.Response::json(
+      jsonrpc_err(id, err_internal_error, "Subscription limit reached"),
+      status=200,
+      headers=base_headers,
+    )
+  }
+  let requested = parse_subscription_filter(params_opt) catch {
+    perr =>
+      return @http.Response::json(
+        jsonrpc_from_protocol_error(id, perr),
+        status=200,
+        headers=base_headers,
+      )
+  }
+  let honored = honored_subscription_filter(
+    requested,
+    self.build_capabilities(),
+  )
+
+  let sse_headers = @http.Headers::Headers(entries=[
+    ("mcp-protocol-version", protocol_version),
+    ("cache-control", "no-cache, no-transform"),
+    ("connection", "keep-alive"),
+    ("x-accel-buffering", "no"),
+  ])
+
+  let queue : @aqueue.Queue[SubStreamItem] = @aqueue.Queue::Queue(
+    kind=@aqueue.Kind::Unbounded,
+  )
+  // Ack-first MUST: first frame on the stream is `notifications/subscriptions/acknowledged`
+  ignore(
+    queue.try_put(
+      SubStreamItem::Chunk(
+        encode_sse_json_frame(make_subscription_ack(id, honored)),
+      ),
+    ) catch {
+      _ => false
+    },
+  )
+
+  // Nothing honored -> complete immediately with graceful close frame
+  if honored.is_empty() {
+    ignore(
+      queue.try_put(
+        SubStreamItem::Chunk(
+          encode_sse_json_frame(
+            make_subscription_close_result(id, self.server_info),
+          ),
+        ),
+      ) catch {
+        _ => false
+      },
+    )
+    ignore(queue.try_put(SubStreamItem::End) catch { _ => false })
+    let finished = Ref(false)
+    let stream = @http.ByteStream::ByteStream(
+      next_chunk=() => {
+        if finished.val {
+          return None
+        }
+        let item = queue.get() catch {
+          _ => {
+            finished.val = true
+            return None
+          }
+        }
+        match item {
+          Chunk(b) => Some(b)
+          End => {
+            finished.val = true
+            None
+          }
+        }
+      },
+      cancel=_ => {
+        finished.val = true
+        queue.close(clear=true)
+      },
+    )
+    return @http.Response::sse(stream, status=200, headers=sse_headers)
+  }
+
+  let closed = Ref(false)
+  let bus_id = self.subscribe_events(ev => {
+    if !closed.val && subscription_filter_accepts(honored, ev) {
+      let notif = make_subscription_event_notification(id, ev)
+      ignore(
+        queue.try_put(SubStreamItem::Chunk(encode_sse_json_frame(notif))) catch {
+          _ => false
+        },
+      )
+    }
+  })
+
+  let teardown = (graceful : Bool) => {
+    if closed.val {
+      return
+    }
+    if graceful {
+      let close_frame = make_subscription_close_result(id, self.server_info)
+      ignore(
+        queue.try_put(SubStreamItem::Chunk(encode_sse_json_frame(close_frame))) catch {
+          _ => false
+        },
+      )
+      ignore(queue.try_put(SubStreamItem::End) catch { _ => false })
+    } else {
+      queue.close(clear=true)
+    }
+    closed.val = true
+    self.unsubscribe_events(bus_id)
+    self.active_subscription_closers.remove(bus_id)
+  }
+  self.active_subscription_closers[bus_id] = () => teardown(true)
+
+  let stream_done = Ref(false)
+  let stream = @http.ByteStream::ByteStream(
+    next_chunk=() => {
+      if stream_done.val {
+        return None
+      }
+      if keep_alive_ms > 0 {
+        for ;; {
+          let wait_res : Result[SubStreamItem?, Error] = Ok(
+            @async.with_timeout_opt(keep_alive_ms, () => queue.get()),
+          ) catch {
+            err => Err(err)
+          }
+          match wait_res {
+            Ok(Some(Chunk(chunk))) => return Some(chunk)
+            Ok(Some(End)) => {
+              stream_done.val = true
+              return None
+            }
+            Ok(None) =>
+              if closed.val {
+                stream_done.val = true
+                return None
+              } else {
+                return Some(@utf8.encode(": keepalive\n\n"))
+              }
+            Err(_) => {
+              stream_done.val = true
+              return None
+            }
+          }
+        }
+      } else {
+        let item = queue.get() catch {
+          _ => {
+            stream_done.val = true
+            return None
+          }
+        }
+        match item {
+          Chunk(b) => Some(b)
+          End => {
+            stream_done.val = true
+            None
+          }
+        }
+      }
+    },
+    cancel=_ => {
+      stream_done.val = true
+      teardown(false)
+    },
+  )
+  @http.Response::sse(stream, status=200, headers=sse_headers)
+}
+
+///|
+fn make_sse_response_for_messages(
+  notifications : Array[Json],
+  terminal : Json,
+  resp_headers : @http.Headers,
+) -> @http.Response {
+  let events : Array[@http.SseEvent] = []
+  for n in notifications {
+    events.push(@http.SseEvent::SseEvent(event="message", data=n.stringify()))
+  }
+  events.push(
+    @http.SseEvent::SseEvent(event="message", data=terminal.stringify()),
+  )
+  let h = resp_headers.clone()
+  h.set("cache-control", "no-cache, no-transform")
+  h.set("x-accel-buffering", "no")
+  let idx = Ref(0)
+  @http.Response::sse_events(
+    () => {
+      if idx.val < events.length() {
+        let ev = events[idx.val]
+        idx.val = idx.val + 1
+        Some(ev)
+      } else {
+        None
+      }
+    },
+    headers=h,
+  )
+}
+
+///|
+priv enum AutoFirstOutcome {
+  UpgradedToSse
+  CompletedJson(McpDispatchResult)
+}
+
+///|
+fn extract_init_negotiated_ver(resp_opt : Json?, fallback : String) -> String {
+  match resp_opt {
+    Some(Object(root)) =>
+      match root.get("result") {
+        Some(Object(res)) =>
+          match res.get("protocolVersion") {
+            Some(String(v)) => v
+            _ => fallback
+          }
+        _ => fallback
+      }
+    _ => fallback
+  }
+}
+
+///|
+/// Executes an MCP request with real-time concurrent SSE upgrade when `exec_ctx.has_scheduler()`
+/// is active (fast-path JSON when no mid-call notifications are emitted; immediate SSE stream
+/// upgrade on the first mid-call notification with `: keepalive\n\n` heartbeats), falling back
+/// to deterministic buffered execution when invoked without a background scheduler.
+async fn McpServer::dispatch_with_live_sse_or_json(
+  self : McpServer,
+  payload : Json,
+  meth : String,
+  era_override : (McpEra, String),
+  allow_sse : Bool,
+  allow_json : Bool,
+  keep_alive_ms : Int32,
+  env : @runtime.Env,
+  exec_ctx : @runtime.ExecutionContext,
+  fwd_headers : @http.Headers,
+) -> @http.Response {
+  let effective_version = era_override.1
+  if allow_sse && exec_ctx.has_scheduler() {
+    let sse_q : @aqueue.Queue[SubStreamItem] = @aqueue.Queue::Queue(
+      kind=@aqueue.Kind::Unbounded,
+    )
+    let first_signal : @aqueue.Queue[AutoFirstOutcome] = @aqueue.Queue::Queue(
+      kind=@aqueue.Kind::Unbounded,
+    )
+    let upgraded = Ref(!allow_json)
+    if !allow_json {
+      ignore(first_signal.try_put(UpgradedToSse) catch { _ => false })
+    }
+    exec_ctx.wait_until(() => {
+      let res = self.handle_jsonrpc_detailed(
+        payload,
+        env~,
+        exec_ctx~,
+        headers=fwd_headers,
+        transport=McpTransport::StreamableHttp,
+        era_override~,
+        on_notification=n => {
+          if !upgraded.val {
+            upgraded.val = true
+            ignore(first_signal.try_put(UpgradedToSse) catch { _ => false })
+          }
+          ignore(
+            sse_q.try_put(SubStreamItem::Chunk(encode_sse_json_frame(n))) catch {
+              _ => false
+            },
+          )
+        },
+      )
+      if upgraded.val {
+        match res.response {
+          Some(rj) =>
+            ignore(
+              sse_q.try_put(SubStreamItem::Chunk(encode_sse_json_frame(rj))) catch {
+                _ => false
+              },
+            )
+          None => ()
+        }
+        ignore(sse_q.try_put(SubStreamItem::End) catch { _ => false })
+      } else {
+        ignore(first_signal.try_put(CompletedJson(res)) catch { _ => false })
+      }
+    })
+
+    let outcome = first_signal.get() catch {
+      _ =>
+        return jsonrpc_http_error_response(
+          500, err_internal_error, "Internal error: MCP execution aborted",
+        )
+    }
+    match outcome {
+      CompletedJson(res) => {
+        let out_ver = if meth == "initialize" && res.era == McpEra::Legacy {
+          extract_init_negotiated_ver(res.response, res.protocol_version)
+        } else {
+          res.protocol_version
+        }
+        let resp_headers = @http.Headers::Headers(entries=[
+          ("mcp-protocol-version", out_ver),
+        ])
+        match res.response {
+          None => @http.Response::empty(status=202, headers=resp_headers)
+          Some(rj) =>
+            @http.Response::json(
+              rj,
+              status=res.http_status,
+              headers=resp_headers,
+            )
+        }
+      }
+      UpgradedToSse => {
+        let sse_headers = @http.Headers::Headers(entries=[
+          ("mcp-protocol-version", effective_version),
+          ("cache-control", "no-cache, no-transform"),
+          ("connection", "keep-alive"),
+          ("x-accel-buffering", "no"),
+        ])
+        let done = Ref(false)
+        let stream = @http.ByteStream::ByteStream(
+          next_chunk=() => {
+            if done.val {
+              return None
+            }
+            if keep_alive_ms > 0 {
+              let item_opt = @async.with_timeout_opt(keep_alive_ms, () => {
+                sse_q.get()
+              }) catch {
+                _ => {
+                  done.val = true
+                  return None
+                }
+              }
+              match item_opt {
+                None => Some(b": keepalive\n\n")
+                Some(SubStreamItem::Chunk(b)) => Some(b)
+                Some(SubStreamItem::End) => {
+                  done.val = true
+                  None
+                }
+              }
+            } else {
+              let item = sse_q.get() catch {
+                _ => {
+                  done.val = true
+                  return None
+                }
+              }
+              match item {
+                SubStreamItem::Chunk(b) => Some(b)
+                SubStreamItem::End => {
+                  done.val = true
+                  None
+                }
+              }
+            }
+          },
+          cancel=_ => {
+            done.val = true
+            sse_q.close(clear=true)
+          },
+        )
+        @http.Response::sse(stream, status=200, headers=sse_headers)
+      }
+    }
+  } else {
+    let emitted_notifications : Array[Json] = []
+    let detailed = if allow_sse {
+      self.handle_jsonrpc_detailed(
+        payload,
+        env~,
+        exec_ctx~,
+        headers=fwd_headers,
+        transport=McpTransport::StreamableHttp,
+        era_override~,
+        on_notification=n => emitted_notifications.push(n),
+      )
+    } else {
+      self.handle_jsonrpc_detailed(
+        payload,
+        env~,
+        exec_ctx~,
+        headers=fwd_headers,
+        transport=McpTransport::StreamableHttp,
+        era_override~,
+      )
+    }
+    let out_ver = if meth == "initialize" && detailed.era == McpEra::Legacy {
+      extract_init_negotiated_ver(detailed.response, detailed.protocol_version)
+    } else {
+      detailed.protocol_version
+    }
+    let resp_headers = @http.Headers::Headers(entries=[
+      ("mcp-protocol-version", out_ver),
+    ])
+    match detailed.response {
+      None => @http.Response::empty(status=202, headers=resp_headers)
+      Some(resp_json) =>
+        if detailed.http_status != 200 {
+          @http.Response::json(
+            resp_json,
+            status=detailed.http_status,
+            headers=resp_headers,
+          )
+        } else if allow_sse &&
+          (!emitted_notifications.is_empty() || !allow_json) {
+          make_sse_response_for_messages(
+            emitted_notifications, resp_json, resp_headers,
+          )
+        } else {
+          @http.Response::json(resp_json, status=200, headers=resp_headers)
+        }
+    }
+  }
+}
+
+///|
+fn check_origin_and_host(
+  req_headers : @http.Headers,
+  options : McpHttpOptions,
+) -> @http.Response? {
+  match options.allowed_hosts {
+    Some(hosts) =>
+      match validate_host_header(req_headers.get("host"), hosts) {
+        Some(msg) =>
+          return Some(
+            jsonrpc_http_error_response(403, err_server_overloaded, msg),
+          )
+        None => ()
+      }
+    None => ()
+  }
+  match options.allowed_origins {
+    Some(origins) =>
+      match validate_origin_header(req_headers.get("origin"), origins) {
+        Some(msg) =>
+          return Some(
+            jsonrpc_http_error_response(403, err_server_overloaded, msg),
+          )
+        None => ()
+      }
+    None => ()
+  }
+  None
+}
+
+///|
+/// Mounts this MCP server onto an HTTP `App` as a full dual-era (`2026-07-28` + `2025-11-25`)
+/// Streamable HTTP endpoint (default `/mcp`, matching `@modelcontextprotocol/server` `createMcpHandler`).
+///
+/// - Enforces `POST`-only (`GET`/`DELETE` answer `405` + `Allow: POST`), `Content-Type: application/json` (`415`),
+///   bounded body size (`413`), optional Origin/Host validation (`403`), and full SEP-2243 standard & `Mcp-Param-*`
+///   header cross-checks (`400` / `-32020`).
+/// - Serves SEP-1865 `subscriptions/listen` over live SSE streams with ack-first, capability narrowing,
+///   keepalive, capacity guarding, and graceful shutdown (`close_subscriptions()`).
+/// - Supports both `LegacyHttpMode::Stateless` (default 2025-11-25 fallback) and `LegacyHttpMode::Reject`
+///   (modern-only strict).
+pub fn McpServer::mount_http(
+  self : McpServer,
+  target_app : @core.App,
+  path~ : String = "/mcp",
+  options~ : McpHttpOptions = McpHttpOptions::McpHttpOptions(),
+) -> @core.App raise @core.AppBuildError {
+  target_app
+  .get(path, ctx => {
+    match check_origin_and_host(ctx.request().headers, options) {
+      Some(rej) => rej
+      None =>
+        jsonrpc_http_error_response(
+          405, err_server_overloaded, "Method not allowed.",
+        )
+    }
+  })
+  .delete(path, ctx => {
+    match check_origin_and_host(ctx.request().headers, options) {
+      Some(rej) => rej
+      None =>
+        jsonrpc_http_error_response(
+          405, err_server_overloaded, "Method not allowed.",
+        )
+    }
+  })
+  .post(path, ctx => {
+    let req_headers = ctx.request().headers
+    match check_origin_and_host(req_headers, options) {
+      Some(rej) => return rej
+      None => ()
+    }
+
+    // 1. Content-Type must be application/json (HTTP 415)
+    if !is_json_content_type_header(req_headers.get("content-type")) {
+      return jsonrpc_http_error_response(
+        415, err_server_overloaded, "Unsupported Media Type: Content-Type must be application/json",
+      )
+    }
+
+    // 2. Bounded body read (HTTP 413 on limit exceeded, 400 -32700 on unreadable/malformed JSON)
+    let body_text_res : Result[String, Error] = Ok(
+      ctx.request().body.read_all_text(max_bytes=options.max_request_body_size),
+    ) catch {
+      err => Err(err)
+    }
+    let body_text = match body_text_res {
+      Ok(t) => t
+      Err(@http.StreamError::PayloadTooLarge(_)) =>
+        return jsonrpc_http_error_response(
+          413,
+          err_server_overloaded,
+          "Request body exceeds maximum size of \{options.max_request_body_size} bytes",
+        )
+      Err(_) =>
+        return jsonrpc_http_error_response(
+          400, err_parse_error, "Parse error: the request body could not be read",
+        )
+    }
+    if body_text.trim().is_empty() {
+      return jsonrpc_http_error_response(
+        400, err_parse_error, "Parse error: the request body is not valid JSON",
+      )
+    }
+    let payload = @json.parse(body_text) catch {
+      _ =>
+        return jsonrpc_http_error_response(
+          400, err_parse_error, "Parse error: the request body is not valid JSON",
+        )
+    }
+
+    // 3. Body-primary inbound classification
+    let outcome = classify_inbound_http_post(payload, req_headers)
+    let fwd_headers = req_headers.clone()
+    let accept = req_headers.get("accept").unwrap_or("").to_lower()
+    let accepts_sse = accept.contains("text/event-stream")
+    let accepts_json = accept.contains("application/json") || accept.is_empty()
+
+    match outcome {
+      Reject(http_status~, err~, id~) =>
+        protocol_error_http_response(http_status, err, id~)
+      ModernNotification(message~, claimed_version~) => {
+        if !is_supported_modern_version(claimed_version) {
+          return protocol_error_http_response(
+            400,
+            McpProtocolError::unsupported_protocol_version_list(
+              requested=claimed_version,
+              supported=modern_protocol_versions,
+            ),
+            id=Json::null(),
+          )
+        }
+        ignore(
+          self.handle_jsonrpc_detailed(
+            message,
+            env=ctx.env(),
+            exec_ctx=ctx.exec_ctx(),
+            headers=fwd_headers,
+            transport=McpTransport::StreamableHttp,
+            era_override=(McpEra::Modern, claimed_version),
+          ),
+        )
+        let resp_headers = @http.Headers::Headers(entries=[
+          ("mcp-protocol-version", claimed_version),
+        ])
+        @http.Response::empty(status=202, headers=resp_headers)
+      }
+      ModernRequest(message~, claimed_version~) => {
+        let req_id = echoable_request_id(message)
+        // Gate A: supported modern protocol version
+        if !is_supported_modern_version(claimed_version) {
+          return protocol_error_http_response(
+            400,
+            McpProtocolError::unsupported_protocol_version_list(
+              requested=claimed_version,
+              supported=modern_protocol_versions,
+            ),
+            id=req_id,
+          )
+        }
+        let meth = match message {
+          Object(m) =>
+            match m.get("method") {
+              Some(String(s)) => s
+              _ => ""
+            }
+          _ => ""
+        }
+        let params_opt = extract_msg_params(message)
+
+        // Gate B: SEP-2243 standard headers (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`)
+        match
+          validate_standard_headers_2026(
+            meth, params_opt, claimed_version, req_headers,
+          ) {
+          Some(perr) =>
+            return protocol_error_http_response(400, perr, id=req_id)
+          None => ()
+        }
+
+        // Gate C: entry-handled `subscriptions/listen` SSE stream (SEP-1865)
+        if meth == "subscriptions/listen" {
+          return self.serve_http_subscription(
+            req_id,
+            params_opt,
+            claimed_version,
+            options.keep_alive_ms,
+          )
+        }
+
+        // Gate D: SEP-2243 `Mcp-Param-*` validation for `tools/call`
+        if meth == "tools/call" {
+          match params_opt {
+            Some(p) =>
+              match p.get("name") {
+                Some(String(tool_name)) =>
+                  match self.tool_input_schema_json(tool_name) {
+                    Some(input_schema) => {
+                      let args_map : Map[String, Json] = match
+                        p.get("arguments") {
+                        Some(Object(a)) => a
+                        _ => Map([])
+                      }
+                      match
+                        validate_mcp_param_headers(
+                          input_schema, args_map, req_headers,
+                        ) {
+                        Some(perr) =>
+                          return protocol_error_http_response(
+                            400,
+                            perr,
+                            id=req_id,
+                          )
+                        None => ()
+                      }
+                    }
+                    None => ()
+                  }
+                _ => ()
+              }
+            None => ()
+          }
+        }
+
+        // Dispatch on modern era with live concurrent SSE upgrade support
+        let allow_sse = match options.response_mode {
+          HttpResponseMode::Json => false
+          HttpResponseMode::Sse => true
+          HttpResponseMode::Auto => accepts_sse
+        }
+        let allow_json = match options.response_mode {
+          HttpResponseMode::Sse => false
+          HttpResponseMode::Json => true
+          HttpResponseMode::Auto => accepts_json
+        }
+        self.dispatch_with_live_sse_or_json(
+          message,
+          meth,
+          (McpEra::Modern, claimed_version),
+          allow_sse,
+          allow_json,
+          options.keep_alive_ms,
+          ctx.env(),
+          ctx.exec_ctx(),
+          fwd_headers,
+        )
+      }
+      Legacy(reason~, requested_version~) => {
+        if options.legacy_mode == LegacyHttpMode::Reject {
+          match reason {
+            LegacyRouteReason::Notification =>
+              return @http.Response::empty(status=202)
+            LegacyRouteReason::Batch =>
+              return jsonrpc_http_error_response(
+                400, err_invalid_request, "Bad Request: JSON-RPC batches are not supported by this endpoint",
+              )
+            LegacyRouteReason::ResponseMsg =>
+              return jsonrpc_http_error_response(
+                400, err_invalid_request, "Bad Request: JSON-RPC responses cannot be posted to this endpoint",
+              )
+            LegacyRouteReason::Initialize | LegacyRouteReason::NoClaim =>
+              return protocol_error_http_response(
+                400,
+                McpProtocolError::unsupported_protocol_version_list(
+                  requested?=requested_version,
+                  supported=modern_protocol_versions,
+                ),
+                id=echoable_request_id(payload),
+              )
+          }
+        }
+
+        let header_leg_ver = match req_headers.get("mcp-protocol-version") {
+          Some(hv) => {
+            let trimmed = strip_http_ows(hv)
+            if trimmed.is_empty() {
+              self.protocol_version
+            } else if is_supported_legacy_version(trimmed) {
+              trimmed
+            } else {
+              return protocol_error_http_response(
+                400,
+                McpProtocolError::unsupported_protocol_version_list(
+                  requested=trimmed,
+                  supported=supported_protocol_versions,
+                ),
+                id=echoable_request_id(payload),
+              )
+            }
+          }
+          None => self.protocol_version
+        }
+
+        // Legacy stateless serving
+        match reason {
+          LegacyRouteReason::ResponseMsg => {
+            let resp_headers = @http.Headers::Headers(entries=[
+              ("mcp-protocol-version", header_leg_ver),
+            ])
+            @http.Response::empty(status=202, headers=resp_headers)
+          }
+          LegacyRouteReason::Batch => {
+            let items = match payload {
+              Array(arr) => arr
+              _ => []
+            }
+            let responses : Array[Json] = []
+            for item in items {
+              if is_jsonrpc_response_msg(item) {
+                continue
+              }
+              let res = self.handle_jsonrpc_detailed(
+                item,
+                env=ctx.env(),
+                exec_ctx=ctx.exec_ctx(),
+                headers=fwd_headers,
+                transport=McpTransport::StreamableHttp,
+                era_override=(McpEra::Legacy, header_leg_ver),
+              )
+              match res.response {
+                Some(rj) => responses.push(rj)
+                None => ()
+              }
+            }
+            let resp_headers = @http.Headers::Headers(entries=[
+              ("mcp-protocol-version", header_leg_ver),
+            ])
+            if responses.is_empty() {
+              @http.Response::empty(status=202, headers=resp_headers)
+            } else {
+              @http.Response::json(
+                Json::array(responses),
+                status=200,
+                headers=resp_headers,
+              )
+            }
+          }
+          _ => {
+            let leg_meth = match payload {
+              Object(m) =>
+                match m.get("method") {
+                  Some(String(s)) => s
+                  _ => ""
+                }
+              _ => ""
+            }
+            self.dispatch_with_live_sse_or_json(
+              payload,
+              leg_meth,
+              (McpEra::Legacy, header_leg_ver),
+              accepts_sse,
+              accepts_json,
+              options.keep_alive_ms,
+              ctx.env(),
+              ctx.exec_ctx(),
+              fwd_headers,
+            )
+          }
+        }
+      }
+    }
+  })
+}
