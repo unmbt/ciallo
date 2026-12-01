@@ -45,10 +45,10 @@ Yo，欢迎误入（或者慕名点进）**ciallo** 的地盘！(ﾉ>ω<)ﾉ
 
 > [!NOTE]
 > **当前进度：`v0.1`（Phase 0 → Phase 6）已全面实施并通过全目标 `--deny-warn`、`moon fmt --check`、`tsc --noEmit --strict` 与 `moonset` 发版门禁**
-> 工程总纲 [AGENTS.md](AGENTS.md)、十三篇架构决策 [ADR-001 ~ ADR-013](docs/decisions/README.md) 以及 Web / 代码生成 / 测试 / 数据套件全量 `declare` 强类型接口契约已全部定稿。按三代清晰闭环推进：
+> 工程总纲 [AGENTS.md](AGENTS.md)、十四篇架构决策 [ADR-001 ~ ADR-014](docs/decisions/README.md) 以及 Web / 代码生成 / 测试 / 数据套件全量 `declare` 强类型接口契约已全部定稿。按三代清晰闭环推进：
 > - **`v0.1`（Web 立威 · Phase 0–6）**：`webstd`（一等公民结构化 `Cookie` + `status_reason` + `StreamError` + 四目标纯同步 `SseDecoder`/`NdjsonDecoder`）+ `ciallo`（统一 `Int32`/`UInt32` 规范名、强类型 `ContextKey[T]`、`EnvBuilder`/只读 `Env`、`AppBuildError`、`*_typed` & `*_sse_typed` 路由 + `with_query`、`NoContent` `204` 哨兵、`Nullable[T]` 三态与 `Base64Bytes`、防爆栈 `SchemaRef`、`Int64String` 字符串契约、双轨脱敏、手写 RFC 9457 `ProblemDetails`、有界队列取消安全 SSE 心跳、统一 `Page[T]`/`CursorPage[T]`）+ `ciallo-native`（纯 `native`：`idle_conns` 秒醒 + 子协程有界排空 + 早退未读 Body 断连 + UTF-8 `Content-Length` + 1:1 `Cookie` 桥接）+ `ciallo-js`（`FixedArray` FFI + `#export_name("fetch")` + `worker.mjs` 薄胶水）+ `ciallo-gen`（双模 `rule`/`dev_build` + `moonx`：`#ciallo.schema` 严格规范拼写编译器委托 + 消费 `openapi.json` 的 `ciallo-eden` MoonBit/TS RPC SDK）+ `ciallo-testing`（含 `sync_openapi`）+ 可离线转义 Scalar UI + 包级 `SKILL.md`；
 > - **`v0.2`（全栈数据闭环 · Phase 7–9）**：`ciallo-data`（含 `Lease::mark_tainted` 脏连接驱逐）+ `ciallo-orm`（纯核 + 独立 PG/SQLite/D1 驱动桥接包 + `UserQueries[E]`）+ **`ciallo-migrate`** + 纯独立 `ciallo-redis`（纯值 `RedisKey` + `SingleFlight` 内置 `RedisClient`，配 `ciallo-redis-plugin`）+ ORM 事务回滚测试 + `ciallo-gen wire` 编译期 DI & `FieldMask`；
-> - **`v0.3`（企业级与 AI 生态 · Phase 10）**：按需 Tree-shake 的 **`ciallo-kit` 微包集群**（`config`/`Secret[T]`、`problem`、`log`、`id` UUIDv7、`security`、`resilience`、`actuator`、`otel`、`queue`）、**`ciallo-mcp`（路由即 MCP Server）** 与 WASI / WebSocket；`ciallo-mongo` 与 MySQL 方言归入独立孵化轨道。
+> - **`v0.3`（企业级与 AI 生态 · Phase 10 / 10.5）**：按需 Tree-shake 的 **`ciallo-kit` 微包集群**（`config`/`Secret[T]`、`problem`、`log` 含 `StderrSink`、`id` UUIDv7、`security`、`resilience`、`actuator`、`otel`、`queue`）、**`ciallo-mcp`（路由即 MCP Server：Streamable HTTP + `unmbt/ciallo-mcp/stdio` 生产级 Stdio 子包）** 与 WASI / WebSocket；`ciallo-mongo` 与 MySQL 方言归入独立孵化轨道。
 > 详见 [需求规格矩阵](docs/spec/requirements.md) 与 [执行路线图](docs/spec/roadmap-and-acceptance.md)。
 
 ### ciallo 的八大核心被动（绝不画饼版）
@@ -198,13 +198,14 @@ let user = user_cache.get_or_load(redis, 42L, async fn() { users.find_user_by_id
 | | 8 | `unmbt/ciallo-gen` ORM 扩展（`#orm.*`/`#orm.sql`）+ **`unmbt/ciallo-migrate`**（Schema Diff / 防漂移 / Seed） | 数据闭环 |
 | | 9 | ORM 生产 Hook / Virtual Package 驱动 + **`unmbt/ciallo-redis`** + `ciallo-testing` 事务回滚测试 | 数据闭环 |
 | **`v0.3`<br/>企业 & AI** | 10 | **`ciallo-kit` 微包集群** + **`unmbt/ciallo-mcp`**（路由即 MCP Server）+ `ciallo-wasi` & WebSocket | 生态扩展 |
+| | 10.5 | **`unmbt/ciallo-mcp/stdio`** 生产级 Stdio Server（并发取消传播 + `StderrSink` `stdout` 零污染防线，ADR-014） | 契约冻结 |
 | **独立孵化** | — | `unmbt/ciallo-mongo`（BSON 1.1 + `OP_MSG` + SDAM）与 MySQL 方言插件 | 独立孵化轨道 |
 
 每个阶段都写死了必测 TDD 用例和门禁退出条件，详见 [分阶段执行路线](docs/spec/roadmap-and-acceptance.md)。
 
 ### 文档传送门
 
-[工程总纲 AGENTS](AGENTS.md) · [文档总览](docs/README.md) · [SDD 规约](docs/sdd.md) · [需求规格矩阵](docs/spec/requirements.md) · [Web 架构与契约](docs/spec/architecture-and-contracts.md) · [数据套件契约](docs/spec/data-suite-contracts.md) · [核心算法与机制](docs/spec/algorithms-and-mechanisms.md) · [执行路线与门禁](docs/spec/roadmap-and-acceptance.md) · [调研剖析 References](docs/references.md) · [架构决策 ADR 001~011](docs/decisions/README.md)
+[工程总纲 AGENTS](AGENTS.md) · [文档总览](docs/README.md) · [SDD 规约](docs/sdd.md) · [需求规格矩阵](docs/spec/requirements.md) · [Web 架构与契约](docs/spec/architecture-and-contracts.md) · [数据套件契约](docs/spec/data-suite-contracts.md) · [核心算法与机制](docs/spec/algorithms-and-mechanisms.md) · [执行路线与门禁](docs/spec/roadmap-and-acceptance.md) · [调研剖析 References](docs/references.md) · [架构决策 ADR 001~014](docs/decisions/README.md)
 
 ### 一起来玩（开发与发版指令）
 
@@ -252,10 +253,10 @@ That's **ciallo** in a nutshell — cheerful and cheeky on the outside, obsessiv
 
 > [!NOTE]
 > **Current status: `v0.1` (Phases 0–6) fully implemented and verified on `moonc v1.0.0-rc1 --deny-warn`, `moon fmt --check`, `tsc --noEmit --strict`, and `moonset` release gates.**
-> [AGENTS.md](AGENTS.md), [ADR-001 through ADR-013](docs/decisions/README.md), and full AI-native `declare` contracts are frozen across three sharp release waves:
+> [AGENTS.md](AGENTS.md), [ADR-001 through ADR-014](docs/decisions/README.md), and full AI-native `declare` contracts are frozen across three sharp release waves:
 > - **`v0.1` (Web Launch · Phases 0–6)**: `webstd` (structured `Cookie`, `status_reason`, `StreamError`, 4-target sync `SseDecoder`/`NdjsonDecoder`) + `ciallo` (`Int32`/`UInt32` canonical types, `ContextKey[T]`, `EnvBuilder`/read-only `Env`, `AppBuildError`, `*_typed` & `*_sse_typed` routes + `with_query`, `NoContent` `204`, `Nullable[T]` PATCH tri-state & `Base64Bytes`, cycle-safe `SchemaRef`, `Int64String`, dual-track sanitization, hand-written RFC 9457 `ProblemDetails`, queue-isolated SSE heartbeats, unified `Page[T]`/`CursorPage[T]`) + `ciallo-native` (pure `native` + `idle_conns` + child-coroutine bounded drain + early-abort close + UTF-8 `Content-Length` + 1:1 `Cookie` bridge) + `ciallo-js` (`FixedArray` FFI + `#export_name("fetch")` + `worker.mjs` glue) + `ciallo-gen` (dual-mode `rule`/`dev_build` + `moonx`: `#ciallo.schema` canonical-spelling AST + OpenAPI-driven `ciallo-eden` MoonBit/TS SDK) + `ciallo-testing` (`sync_openapi`) + offline-capable Scalar UI + package `SKILL.md`;
 > - **`v0.2` (Full-Stack Data Loop · Phases 7–9)**: `ciallo-data` (`Lease::mark_tainted`) + `ciallo-orm` (pure core + standalone PG/SQLite/D1 driver bridges + `UserQueries[E]`) + **`ciallo-migrate`** + standalone `ciallo-redis` (stateless `RedisKey` + client-hosted `SingleFlight`, plus `ciallo-redis-plugin`) + ORM auto-rollback test helpers + `ciallo-gen wire` DI & `FieldMask`;
-> - **`v0.3` (Enterprise Kit & AI-Native · Phase 10)**: tree-shakable **`ciallo-kit`** micro-packages (`config`/`Secret[T]`, `problem`, `log`, `id` UUIDv7, `security`, `resilience`, `actuator`, `otel`, `queue`), **`ciallo-mcp` (routes as MCP Server)**, `ciallo-wasi` & WebSockets; `ciallo-mongo` and MySQL dialect live on an independent incubation track.
+> - **`v0.3` (Enterprise Kit & AI-Native · Phases 10 / 10.5)**: tree-shakable **`ciallo-kit`** micro-packages (`config`/`Secret[T]`, `problem`, `log` with `StderrSink`, `id` UUIDv7, `security`, `resilience`, `actuator`, `otel`, `queue`), **`ciallo-mcp` (routes as MCP Server: Streamable HTTP + `unmbt/ciallo-mcp/stdio` production Stdio subpackage)**, `ciallo-wasi` & WebSockets; `ciallo-mongo` and MySQL dialect live on an independent incubation track.
 
 ### Eight Non-Negotiable Passives
 
@@ -355,13 +356,14 @@ Built on standard-library `moonbitlang/core/async*` (**Tier 0/1 zero third-party
 | | 8 | `unmbt/ciallo-gen` ORM (`#orm.*`/`#orm.sql`) + **`unmbt/ciallo-migrate`** (Diff / Drift / Seed) | Data Loop |
 | | 9 | Production ORM hooks & Virtual Package drivers + **`unmbt/ciallo-redis`** + `ciallo-testing` rollback tx | Data Loop |
 | **`v0.3`<br/>Enterprise & AI** | 10 | **`ciallo-kit`** micro-packages + **`unmbt/ciallo-mcp`** (MCP Server) + `ciallo-wasi` & WebSockets | Ecosystem |
+| | 10.5 | **`unmbt/ciallo-mcp/stdio`** production Stdio Server (cancellation propagation + `StderrSink` zero-stdout-pollution, ADR-014) | Spec Frozen |
 | **Incubation** | — | `unmbt/ciallo-mongo` (BSON 1.1 + `OP_MSG` + SDAM) & MySQL dialect plugin | Independent Track |
 
 Every phase carries explicit TDD cases and exit gates — see the [Roadmap](docs/spec/roadmap-and-acceptance.md).
 
 ### Docs Portal
 
-[AGENTS.md](AGENTS.md) · [Docs Home](docs/README.md) · [SDD Charter](docs/sdd.md) · [Requirements](docs/spec/requirements.md) · [Web Architecture & Contracts](docs/spec/architecture-and-contracts.md) · [Data Suite Contracts](docs/spec/data-suite-contracts.md) · [Algorithms & Mechanisms](docs/spec/algorithms-and-mechanisms.md) · [Roadmap & Gates](docs/spec/roadmap-and-acceptance.md) · [References & Research](docs/references.md) · [ADRs 001–011](docs/decisions/README.md)
+[AGENTS.md](AGENTS.md) · [Docs Home](docs/README.md) · [SDD Charter](docs/sdd.md) · [Requirements](docs/spec/requirements.md) · [Web Architecture & Contracts](docs/spec/architecture-and-contracts.md) · [Data Suite Contracts](docs/spec/data-suite-contracts.md) · [Algorithms & Mechanisms](docs/spec/algorithms-and-mechanisms.md) · [Roadmap & Gates](docs/spec/roadmap-and-acceptance.md) · [References & Research](docs/references.md) · [ADRs 001–014](docs/decisions/README.md)
 
 ### Join the Party
 

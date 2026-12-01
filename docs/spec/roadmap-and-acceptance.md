@@ -159,10 +159,28 @@ AI 智能体必须按 **v0.1（Phase 0 → Phase 6）→ v0.2（Phase 7 → Phas
    - `unmbt/ciallo-otel`（W3C `traceparent` + 异步批量 OTLP Exporter）
    - `unmbt/ciallo-queue`（云边同构 `JobQueue` & `Scheduler`：Native 内存/Redis/Transactional Outbox Postgres Queue ↔ CF Queues & Cron Triggers）
 2. **AI-Native 杀手级扩展**：
-   - **`unmbt/ciallo-mcp`**：零额外业务代码，从 `App` 路由 `SchemaNode` + `summary` + 强类型错误一键暴露 MCP Server 或导出 LLM Function Calling JSON Schema。
+   - **`unmbt/ciallo-mcp`**：零额外业务代码，从 `App` 路由 `SchemaNode` + `summary` + 强类型错误一键暴露 MCP Server（Streamable HTTP + `unmbt/ciallo-mcp/stdio` 生产级 Stdio 传输层）或导出 LLM Function Calling JSON Schema。
 3. **运行时与协议扩展**：
    - `unmbt/ciallo-wasi`（`wasi:http/incoming-handler`，`REQ-ADAPTER-03`）、一等公民 WebSocket（`core/async/websocket` ↔ CF `WebSocketPair`）以及 `unmbt/webstd` 扩充（`URLPattern` / `FormData` / `TransformStream` / `WebCrypto`）。
 * **门禁命令**：回写 `REQ-KIT-01` ~ `REQ-KIT-06`、`REQ-MCP-01`、`REQ-OBS-02`、`REQ-ADAPTER-03`。
+
+### Phase 10.5：生产级 MCP Stdio Server 与 `stdout` 零污染闭环（ADR-014）
+
+> 遵循 [ADR-014](../decisions/014-mcp-stdio-server-and-stderr-logging.md)：保持 `packages/mcp`（`unmbt/ciallo-mcp`）根包三目标零 `stdio`/`signal` 纯净边界，在 `packages/mcp/stdio` 交付基于 `@io.BinaryReader` / `@io.BinaryWriter` 的生产级 Stdio 运行时，并联动加固 `packages/kit-log` 与 `packages/mcp` 协议核。
+
+* **目标**：
+  1. **`packages/kit-log`（`unmbt/ciallo-log`）**：新增同步 `StderrSink`（`stderr_native.mbt` C FFI `fwrite`+`fflush(stderr)`、`stderr_js.mbt` `console.error`、`stderr_wasm.mbt` WASI `fd_write(2)`）与 `Logger::stderr(...)`，彻底堵住 `ConsoleSink`（`println` 写 `stdout`）打崩 MCP 通信的暗坑；
+  2. **`packages/mcp`（`unmbt/ciallo-mcp`）**：新增 `McpServer::app`、`McpTransport` + `mcp_transport_key`、无调度器 `ExecutionContext::drain_background()` 排空、`max_response_bytes : Int64`（默认 `4 MiB`）+ `McpFilter::include_streaming` 默认跳过无界 `GET` SSE/NDJSON 路由、`on_notification` 流式 `notifications/progress` 桥接、`initialize` 协议版本协商、`outputSchema`（从 `OperationSpec.responses` 主 `2xx` `ResponseKind::Json` 导出）与 `server/discover` 预留；
+  3. **`packages/mcp/stdio`（`unmbt/ciallo-mcp/stdio`）**：交付 `StdioServerOptions`、`serve_io`（三目标）、`serve_stdio`（`native`/`wasm` + `#cfg(target="native")` 信号钩子）与可选 `McpLogSink`（同步 `try_put` 投递 `notifications/message`），落地「单读有界切帧 + 有界 Worker 池与 `notifications/cancelled` 取消传播 + 单写 `@aqueue.Queue[Bytes]` 串行输出 + 双触发非屏蔽子协程有界排空」。
+* **7 项必测验收门禁（基于 `@io.memory_pipe()`，零子进程依赖、`native`/`js`/`wasm` 确定性运行）**：
+  1. **分片与 CRLF 粘包测试**：将含多字节 UTF-8 中文参数的多条 JSON-RPC 消息故意拆为奇数/单字节 chunk 并混入 `\r\n` 喂给 `serve_io`，断言全部精准解码且每条输出帧严格为紧凑单行（以 `\n` 结尾、无内嵌未转义换行）；
+  2. **畸形帧自愈与防 OOM 测试**：依次发送「超 `max_message_bytes` 无换行长行 → 非法 JSON `{bad` → 正常 `ping`」，断言依次返回 `-32600`、`-32700` 与正常 `ping` 结果，会话不断连且无 OOM；
+  3. **并发乱序完成与单写安全测试**：同时发 `id: 1`（慢路由 `sleep(50)`）与 `id: 2`（快路由立即返回），断言 `id: 2` 先于 `id: 1` 返回且两帧 JSON 完整无字节交错；
+  4. **取消信号全链路透传与满并发防堵死测试**：设 `max_concurrency=1, max_pending=2`，先后发送阻塞慢请求 `id: 1` 与排队请求 `id: 2`（再发 `id: 3` 断言立即返回 `-32000 Server overloaded` 且不阻塞 Reader），紧接着发送 `notifications/cancelled (requestId: 1)` 与 `ping`，断言 `id: 1` 立即被 `Task::cancel()` 中断、连接池触发 `Lease::mark_tainted()` 清理、`outbox` 绝不输出 `id: 1` 响应，且 `ping` 与 `id: 2` 均畅通完成；
+  5. **生命周期与 `wait_until` 排空测试**：注册测试 `Lifecycle` 组件与 `ctx.exec_ctx().wait_until(...)` 钩子，关闭输入端写管道模拟 `stdin` EOF，断言 `on_start` → `wait_until` → `on_stop` 严格按序完成，且超长阻塞任务在 `shutdown_timeout_ms` 到达时被非屏蔽子协程准时截断不死锁；
+  6. **`stdout` 纯净度测试**：挂载 `LogBundle`（使用 `StderrSink`）执行 `tools/call` 触发 `INFO` 与 `ERROR` 日志，断言 `writer` 管道输出的 100% 每一行均可被 `@json.parse` 解析为含 `"jsonrpc": "2.0"` 的合法帧；
+  7. **全目标构建与 `SKILL.md` 门禁**：验证 `packages/mcp` 根包维持三目标（`native`/`js`/`wasm`）零 `stdio`/`signal` 依赖并通过 `--deny-warn`，`packages/mcp/stdio` 与 `packages/kit-log` 三目标 `--deny-warn` 与 `moon test` 全绿；同步更新 `packages/mcp/SKILL.md` 与 `packages/kit-log/SKILL.md`（醒目提示 Stdio 模式下严禁使用 `ConsoleSink`，必须使用 `StderrSink` 或 `McpLogSink`）。
+* **门禁命令**：回写 `REQ-MCP-02`、`REQ-MCP-03` 状态与验证证据。
 
 ---
 

@@ -5,7 +5,7 @@
 > 本目录是 **`ciallo` Workspace** 的规格、设计决策与交付契约，按清晰的三代里程碑 + 独立孵化轨道演进：
 > - **`v0.1`（Web 立威闭环）**：`unmbt/webstd`（独立四目标纯核：一等公民结构化 `Cookie` + `status_reason` + `StreamError` + 纯同步 `SseDecoder`/`NdjsonDecoder` + 条件三目标异步流测试）、`unmbt/ciallo`（全仓规范名 `Int32`/`UInt32`、阶段 1–2 间路由锚点与首次 `fetch` 冻结、`use_plugin` 深拷贝六项合并、`AppBuildError`、强类型 `ContextKey[T]`、`EnvBuilder`/只读 `Env`、`*_typed` & `*_sse_typed` 路由 + `with_query`、`NoContent` `204` 哨兵、`Nullable[T]`/`Base64Bytes`、`SchemaRef` 防递归爆栈、`Int64String` 字符串契约、`contains_dynamic_or_sensitive` + `schema_id` 双轨脱敏、手写 RFC 9457 `ProblemDetails`、有界队列取消安全 SSE 心跳、统一 `Page[T]`/`CursorPage[T]`、OpenAPI 3.1 + 离线转义 Scalar UI、`Lifecycle` + `CapabilityBundle`）、`unmbt/ciallo-native`（纯 `native`：`idle_conns` + 子协程有界排空 + 早退未读 Body 断连 + UTF-8 `Content-Length` + 1:1 `Cookie` 桥接） / `unmbt/ciallo-js`（`FixedArray` FFI + `#export_name("fetch")` + `worker.mjs` 薄胶水）、`unmbt/ciallo-gen`（双模 `rule`/`dev_build` + `moonx`：`#ciallo.schema` 严格规范拼写编译器委托 + 消费 `openapi.json` 的 `ciallo-eden` MoonBit/TypeScript RPC SDK）与 `unmbt/ciallo-testing`（流式 `TestClient` + `sync_openapi`）；
 > - **`v0.2`（全栈数据闭环）**：`unmbt/ciallo-data`（含 `Pool` `Lease::mark_tainted` 污染驱逐）、`unmbt/ciallo-orm`（纯核心 + 独立 PG/SQLite/D1 驱动桥接包 + `SqlExecutor` / `UserQueries[E]`）、`unmbt/ciallo-migrate`（Schema Diff + 防漂移）、纯独立 `unmbt/ciallo-redis`（无状态纯值 `RedisKey` + `SingleFlight` 内置 `RedisClient`，配轻量 Web 桥接 `unmbt/ciallo-redis-plugin`）、`ciallo-testing` 用例级事务回滚测试，以及 `ciallo-gen wire` 编译期 DI 与 `FieldMask`；
-> - **`v0.3`（企业级与 AI 生态）**：按需 Tree-shake 微包集群 `ciallo-kit`（`config`/`problem`/`log`/`id`/`security`/`resilience`/`actuator`/`otel`/`queue`）、**`unmbt/ciallo-mcp`**（复用 `openapi.json` 路由即 MCP Server）、`unmbt/ciallo-wasi` 与 WebSocket；
+> - **`v0.3`（企业级与 AI 生态）**：按需 Tree-shake 微包集群 `ciallo-kit`（`config`/`problem`/`log`（含同步 `StderrSink`）/`id`/`security`/`resilience`/`actuator`/`otel`/`queue`）、**`unmbt/ciallo-mcp`**（复用 `openapi.json` 路由即 MCP Server，根包三目标零 `stdio` 纯协议核 + `unmbt/ciallo-mcp/stdio` 生产级 Stdio 子包，见 [ADR-014](decisions/014-mcp-stdio-server-and-stderr-logging.md)）、`unmbt/ciallo-wasi` 与 WebSocket；
 > - **独立孵化轨道**：`unmbt/ciallo-mongo` 与 MySQL 方言扩展（完整契约保留于 [data-suite-contracts.md](spec/data-suite-contracts.md)，不阻塞主线节奏）。
 
 ## 阅读顺序
@@ -17,7 +17,7 @@
 5. [核心算法、生命周期管线与跨平台适配器机制](spec/algorithms-and-mechanisms.md)：Radix 路由算法、9 阶段生命周期、作用域隔离与去重、原生 `raise` Extractor、双轨零开销脱敏、RFC 9457、W3C `traceparent` + SQLCommenter、拓扑 `Lifecycle` 与请求级取消传播机制。
 6. [分阶段 SDD 执行路线与验收门禁](spec/roadmap-and-acceptance.md)：`v0.1`（Phase 0～6）、`v0.2`（Phase 7～9）、`v0.3`（Phase 10）与孵化轨道串行推进计划、TDD 必测用例、`--deny-warn` + `moonset` 发布门禁与包级 `SKILL.md` 规范。
 7. [Web 标准调研剖析与 MoonBit 版架构设计](references.md)：WinterTC（ECMA-429）演进、Hono / h3 / ElysiaJS + Spring Boot / GoFrame / Rust Tower / MCP 架构剖析以及 `ciallo` Workspace 全景总结。
-8. [决策记录（ADR）](decisions/README.md)：关键架构选型（ADR-001 ~ ADR-013）。
+8. [决策记录（ADR）](decisions/README.md)：关键架构选型（ADR-001 ~ ADR-014）。
 
 ## SDD 工作规则
 
@@ -48,7 +48,8 @@
   - `moonbitlang/core/async/fs` + `core/env`（`native`、`wasm`）：已实机验证在 `--target wasm`（`moonrun`）下 `@fs.read_text`、`@fs.write_text`、`@fs.readdir(..., sort=true)` 与 `@env.args()` 原生可用，直接支撑 `ciallo-gen` 免安装运行。
   - `moonbitlang/core/async/socket`（`native`、`wasm`）：异步 TCP 客户端/服务端连接，支撑原生 HTTP 服务及数据套件直连协议（Redis RESP / MongoDB `OP_MSG` / SQL TCP）。
   - `moonbitlang/core/async/js_async`（仅 `js`）：`Promise::from_async`、`Promise::wait`、`run_promise`、`AbortController`、`AbortSignal`、`JsReadableStream`、`ReadableStream::from_js`。
-  - `moonbitlang/core/async/io`（`native`、`js`、`wasm`）：`BinaryReader`、`BinaryWriter`、`memory_pipe`。
+  - `moonbitlang/core/async/io`（`native`、`js`、`wasm`）：`BinaryReader`、`BinaryWriter`、`memory_pipe`（支撑 `unmbt/ciallo-mcp/stdio` `serve_io` 三目标抽象流与内存确定性单测）。
+  - `moonbitlang/core/async/stdio`（真实实现为 `native`、`wasm`；`js` / `wasm-gc` 为抛错 polyfill 桩）：`stdin`、`stdout`、`stderr`（支撑 `unmbt/ciallo-mcp/stdio` `serve_stdio`；JS Node/Bun/Deno 宿主通过自定义流适配接入 `serve_io`）。
   - `moonbitlang/core/async/signal`（仅 `native`）：`set_global_cancellation_signals`（`SIGINT` / `SIGTERM` / `SIGHUP` / `SIGBREAK`），配合手动 `Server::accept` + `protect_from_cancel` 实现优雅排空。
   - `moonbitlang/core/async/websocket`（`native`、`wasm`）：列为 `v0.3` 跨端 WebSocket 候选底座。
 - **`ciallo` Workspace 多模块目标后端矩阵**：

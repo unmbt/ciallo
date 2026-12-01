@@ -9,7 +9,7 @@
 - **`packages/adapter-native`（`unmbt/ciallo-native` · Tier 1）** 与 **`packages/adapter-js`（`unmbt/ciallo-js` · Tier 1）**：按部署平台物理拆分的独立适配器模块，彻底隔离 `core/async/http` + `core/async/signal`（纯 `native` 目标：1:1 零重解析 `Cookie` 桥接、`install_signal_handlers` 开关、`idle_conns` Keep-Alive 空闲连接毫秒级唤醒 + 子协程独立超时优雅排空、早退未读 Body 强制断连防 DoS、UTF-8 精确 `Content-Length` 与 `public_origin`/`trust_proxy` URL 补全）与 `core/async/js_async`（FFI 边界统一使用 `FixedArray` / `Bytes` 规避 `Array` 弃用告警，配合部署入口 `pkgtype(kind: "foreign_library")` + `#export_name("fetch")` + 2 行 `worker.mjs` 薄胶水）；
 - **`packages/gen`（`unmbt/ciallo-gen` · Tier 2）** 与 **`packages/testing`（`unmbt/ciallo-testing` · Tier 1）**：`v0.1` 随主线落地的统一构建期代码生成器（编译 `wasm` 经标准库 `core/async/fs` + `core/env` 在 `moonrun` / `moonx` 下跨平台免安装执行，仓库内部与外部下游采用同名双模 `rule` + `dev_build`：`#ciallo.schema` 严格识别 `moon fmt`/`moon fix` 规范拼写 `Int32`/`UInt32`/`T?` 并委托 `@schema.schema_ref_of` 消解类型，遇旧写法 `Int`/`UInt`/`Option[T]` 输出行号诊断 + 消费 `openapi.json` 的 `ciallo-eden` MoonBit/TypeScript 双端 RPC SDK；`wire` 编译期 DI 与 `#orm.*`/`migrate` 在 `v0.2` 扩展）与测试工具包（流式 `TestClient` + `sync_openapi` 快照防漂移 + Cookie Jar/Bearer 注入 + Mock 套件）；
 - **`packages/{data-core,orm,migrate,redis}`（`v0.2` 全栈数据闭环，详见 [ADR-006](../decisions/006-data-suite-orm-redis-mongodb.md)、[ADR-009](../decisions/009-phased-release-cadence-v01-v03-and-incubation.md) ~ [ADR-012](../decisions/012-int32-nullable-cancel-safety-and-v01-slimming.md) 与 [data-suite-contracts.md](data-suite-contracts.md)）**：聚焦 PostgreSQL + SQLite/D1 ORM（纯核 + 独立驱动桥接包）、`ciallo-migrate` 迁移工具、纯独立 `ciallo-redis`（无状态纯值 `RedisKey[K, V]`，`SingleFlight` 下沉 `RedisClient`；Web 桥接拆为 `ciallo-redis-plugin`）、ORM 事务回滚测试，以及后移至此阶段的 `ciallo-gen wire` 编译期 DI 与动态稀疏投影 `FieldMask`，**绝不反向污染 `unmbt/webstd` 与 `unmbt/ciallo`**；
-- **`packages/{kit-*,mcp,adapter-wasi}`（`v0.3` 企业级工具箱与 AI-Native 生态，详见 [ADR-008](../decisions/008-compile-time-di-lifecycle-bundles-and-enterprise-kit.md)）**：按需 Tree-shake 微包集群（`config`/`problem`/`log`/`id`/`security`/`resilience`/`actuator`/`otel`/`queue`，分页契约 `Page[T]`/`CursorPage[T]` 已前置统一在 `unmbt/ciallo/schema`）与路由即 MCP Server 适配器 `unmbt/ciallo-mcp`；`unmbt/ciallo-mongo` 与 MySQL 方言归入独立孵化轨道；
+- **`packages/{kit-*,mcp,adapter-wasi}`（`v0.3` 企业级工具箱与 AI-Native 生态，详见 [ADR-008](../decisions/008-compile-time-di-lifecycle-bundles-and-enterprise-kit.md) 与 [ADR-014](../decisions/014-mcp-stdio-server-and-stderr-logging.md)）**：按需 Tree-shake 微包集群（`config`/`problem`/`log`（含同步 `StderrSink`）/`id`/`security`/`resilience`/`actuator`/`otel`/`queue`，分页契约 `Page[T]`/`CursorPage[T]` 已前置统一在 `unmbt/ciallo/schema`）与路由即 MCP Server 适配器 `unmbt/ciallo-mcp`（根包三目标零 `stdio`/`signal` 纯协议核 + `packages/mcp/stdio` 生产级 Stdio 子包）；`unmbt/ciallo-mongo` 与 MySQL 方言归入独立孵化轨道；
 - **`examples/*`**：全部标记 `private = true`，统一由 `moon.work` 纳入类型检查与测试，并由 `moonset` 自动跳过发版；所有公开模块发版均配套包级 **`SKILL.md`**。
 
 ```text
@@ -26,7 +26,7 @@ ciallo/                               # [Workspace Root] moon.work + .changeset/
 │   ├── README.md                     # 文档总览、状态标记与已实证基线
 │   ├── sdd.md                        # SDD 规约、追踪关系与不可变原则
 │   ├── references.md                 # WinterTC / Hono / h3 / ElysiaJS / Spring / GoFrame 调研剖析与全景设计
-│   ├── decisions/                    # ADR 架构决策记录（001 ~ 011）
+│   ├── decisions/                    # ADR 架构决策记录（001 ~ 014）
 │   └── spec/                         # SDD 活规格文档
 ├── packages/
 │   ├── webstd/                       # [Module 1 · 独立发版 · 四目标纯核 · Tier 0] name = "unmbt/webstd" (+ SKILL.md)
@@ -1722,17 +1722,231 @@ declare pub async fn sync_openapi(
 // v0.2 增补 ORM 事务回滚辅助器：with_rollback_tx(db, async fn(tx) { ... })
 ```
 
-### 3.10 外围生态版图契约预览（`v0.3` `ciallo-kit` 微包集群与 `ciallo-mcp`）
+### 3.10 外围生态版图契约（`v0.3` `ciallo-kit` 微包集群与 `ciallo-mcp` / `ciallo-mcp/stdio`）
 
-所有外围能力均独立成包、按需 Tree-shake，严禁反向依赖或污染 `unmbt/webstd` 与 `unmbt/ciallo` 纯核（详见 [ADR-008](../decisions/008-compile-time-di-lifecycle-bundles-and-enterprise-kit.md) ~ [ADR-011](../decisions/011-v1-rc1-alignment-and-contract-hardening.md)）：
+所有外围能力均独立成包、按需 Tree-shake，严禁反向依赖或污染 `unmbt/webstd` 与 `unmbt/ciallo` 纯核（详见 [ADR-008](../decisions/008-compile-time-di-lifecycle-bundles-and-enterprise-kit.md) ~ [ADR-014](../decisions/014-mcp-stdio-server-and-stderr-logging.md)）：
 
 - **`unmbt/ciallo-config`**：分层配置覆盖（Defaults → TOML/JSON → Env → Workers Binding）+ `SchemaNode` 启动期 Fail-Fast + **`Secret[T]`**（`impl Debug` / `impl Show` / `impl ToJson` 永远返回 `"[REDACTED]"`，需显式 `.expose()` 读取）；
-- **`unmbt/ciallo-problem`** / **`ciallo-log`** / **`ciallo-id`**（UUIDv7 主推 + ULID + Snowflake；分页契约 `Page[T]` / `CursorPage[T]` 已前置统一在 `unmbt/ciallo/schema`）；
+- **`unmbt/ciallo-problem`** / **`ciallo-log`**（含同步 `StderrSink` 与 `Logger::stderr`，防止 MCP Stdio 下 `stdout` 污染） / **`ciallo-id`**（UUIDv7 主推 + ULID + Snowflake；分页契约 `Page[T]` / `CursorPage[T]` 已前置统一在 `unmbt/ciallo/schema`）；
 - **`unmbt/ciallo-security`**（CORS / CSRF / Helmet / JWT & PASETO / Argon2id / RBAC & ABAC Guard）；
 - **`unmbt/ciallo-resilience`**（基于 `KvStore` 的 Rate Limiter、Stripe 风格 `Idempotency-Key`、Timeout / Circuit Breaker / Concurrency Limit / Retry with Jitter，入站路由与出站 `HttpClient` 共享）；
 - **`unmbt/ciallo-actuator`**（`GET /healthz`、并行聚合 `/readyz`、Prometheus/OpenMetrics `/metrics` 含 9 阶段分桶耗时、开发态脱敏诊断）；
 - **`unmbt/ciallo-otel`**（W3C `traceparent` 中间件与异步批量 OTLP Exporter）与 **`unmbt/ciallo-queue`**（云边同构 `JobQueue` & `Scheduler`：Native 内存/Redis/Transactional Outbox Postgres Queue ↔ CF Queues & Cron Triggers）；
-- **`unmbt/ciallo-mcp`**（零额外业务代码，复用同一 `openapi.json` 的 `operationId`、`SchemaNode`、`summary` 与强类型错误一键暴露 MCP Server 或导出 LLM Function Calling JSON Schema）。
+- **`unmbt/ciallo-mcp`**（根包 `packages/mcp` 三目标零 `stdio`/`signal` 协议核 + 子包 `packages/mcp/stdio` `unmbt/ciallo-mcp/stdio` 生产级 Stdio Server 运行时，详见下方 3.10.1）。
+
+#### 3.10.1 `unmbt/ciallo-mcp` 协议核加固与 `unmbt/ciallo-mcp/stdio` 子包契约（ADR-014）
+
+> **目标与依赖分层（对齐 `packages/orm` 子包范式）**：
+> - `packages/mcp`（`unmbt/ciallo-mcp`）：`supported_targets = "-all+native+js+wasm"`，**仅依赖 `unmbt/webstd` 与 `unmbt/ciallo`**，零 `core/async/stdio` / `core/async/signal` 依赖，Cloudflare Workers / Edge / WASI 下零包袱可用；
+> - `packages/mcp/stdio`（`unmbt/ciallo-mcp/stdio`）：`supported_targets = "-all+native+js+wasm"`，导入 `moonbitlang/core/async`、`core/async/io`、`core/async/stdio`、`core/async/aqueue`、`core/async/semaphore`，并通过 `#cfg(target = "native")` 条件导入 `moonbitlang/core/async/signal`。其中流抽象入口 **`serve_io(&@io.BinaryReader, &@io.BinaryWriter)`** 在三目标全通（支持 `@io.memory_pipe()` 三目标单测与 JS Node/Bun/Deno 自定义流适配）；进程入口 **`serve_stdio()`** 绑定标准库 `@stdio.stdin`/`@stdio.stdout`（真实 OS/WASI 实现覆盖 `native` 与 `wasm`）。
+
+```moonbit
+// --- packages/mcp/stdio/moon.pkg 配置基线 ---
+// import {
+//   "moonbitlang/core/async",
+//   "moonbitlang/core/async/aqueue",
+//   "moonbitlang/core/async/io",
+//   "moonbitlang/core/async/stdio",
+//   "moonbitlang/core/encoding/utf8",
+//   "moonbitlang/core/json",
+//   "unmbt/webstd/http",
+//   "unmbt/ciallo/core",
+//   "unmbt/ciallo/runtime",
+//   "unmbt/ciallo-mcp" @mcp,
+// }
+// #cfg(target = "native")
+// import {
+//   "moonbitlang/core/async/signal",
+// }
+// supported_targets = "-all+native+js+wasm"
+// options(
+//   "allow-experimental-packages": [ "moonbitlang/core/async" ],
+//   targets: {
+//     "signals_native.mbt": [ "native" ],
+//     "signals_stub.mbt": [ "js", "wasm" ],
+//   },
+// )
+
+// --- unmbt/ciallo-mcp (packages/mcp, 根包协议核增补契约) ---
+#non_exhaustive
+#derive(Debug, Eq)
+pub(all) enum McpTransport {
+  Stdio
+  StreamableHttp
+}
+
+/// 路由上下文中区分当前调用来源于 Stdio 子进程还是 Streamable HTTP 的只读 Env 绑定键
+declare pub let mcp_transport_key : @runtime.ContextKey[McpTransport]
+
+#derive(Debug, Eq)
+pub(all) struct McpFilter {
+  prefix : String?
+  tags : Array[String]
+  exclude_paths : Array[String]
+  /// 默认 false：自动跳过无终止语义的 GET SSE/NDJSON 流式订阅路由
+  include_streaming : Bool
+}
+
+#derive(Debug, Eq)
+pub(all) struct McpTool {
+  name : String
+  description : String
+  input_schema : Json
+  /// 从 OperationSpec.responses 主 2xx ResponseKind::Json 提取的 MCP outputSchema
+  output_schema : Json?
+  meth : @http.Method
+  path : String
+  param_names : Array[String]
+  query_names : Array[String]
+  body_is_wrapped : Bool
+  body_fields : Array[String]
+  bearer_auth : Bool
+  is_streaming : Bool
+}
+
+declare pub fn McpServer::from_app(
+  app : @core.App,
+  info~ : @openapi.OpenApiInfo,
+  filter~ : McpFilter = McpFilter::McpFilter(),
+  protocol_version~ : String = "2025-06-18",
+  max_response_bytes~ : Int64 = 4L * 1024L * 1024L,
+) -> McpServer raise @core.AppBuildError
+
+/// 暴露底层 @core.App 供 unmbt/ciallo-mcp/stdio 接管 freeze / start_lifecycles / stop_lifecycles
+declare pub fn McpServer::app(self : McpServer) -> @core.App
+
+/// 处理单条 MCP JSON-RPC 2.0 消息（initialize 版本协商 / ping / tools/list / tools/call / server/discover）：
+/// - 若调用方未提供带调度器的 exec_ctx（!exec_ctx.has_scheduler()），tools/call 返回前自动执行 exec_ctx.drain_background()
+/// - 响应体读取严守 self.max_response_bytes 上限防挂死/OOM
+/// - 当 params._meta.progressToken 存在且命中 Body::Stream (SSE/NDJSON) 时，通过 on_notification 实时发射 notifications/progress 并剥离 : ping
+declare pub async fn McpServer::handle_jsonrpc(
+  self : McpServer,
+  message : Json,
+  env~ : @runtime.Env = @runtime.Env::Env(),
+  exec_ctx~ : @runtime.ExecutionContext = @runtime.ExecutionContext::ExecutionContext(),
+  headers~ : @http.Headers = @http.Headers::Headers(),
+  on_notification? : (Json) -> Unit,
+) -> Json?
+
+// --- unmbt/ciallo-mcp/stdio (packages/mcp/stdio) ---
+#derive(Debug, Eq)
+pub(all) struct StdioServerOptions {
+  /// 最大并发执行 tools/call 协程数（默认 16，防止打满本地数据库连接池；sem.acquire() 在 Worker 内执行，绝不阻塞 Reader）
+  max_concurrency : Int32
+  /// 允许登记在 in_flight（执行中 + 等待信号量排队）的最大请求总数（默认 64；超限立即回 -32000 Server overloaded，防 Reader 阻塞与无界内存增长）
+  max_pending : Int32
+  /// 单条入站 JSON-RPC 行最大字节数（默认 4 MiB，防无换行畸形输入 OOM）
+  max_message_bytes : Int32
+  /// 单次请求超时时间（毫秒）
+  request_timeout_ms : Int32?
+  /// 收到 stdin EOF 或 SIGINT/SIGTERM 后的独立有界排空与逆序 stop_lifecycles 超时（毫秒，默认 5000）
+  shutdown_timeout_ms : Int32
+  /// Native 下是否注册全局 SIGINT/SIGTERM 信号钩子（并行单测传 false）
+  install_signal_handlers : Bool
+  /// 自动从 Env 读取并桥接为 Authorization: Bearer <token> 的环境变量名（如 "MCP_BEARER_TOKEN"）
+  bearer_token_env : String?
+}
+
+pub fn StdioServerOptions::StdioServerOptions(
+  max_concurrency~ : Int32 = 16,
+  max_pending~ : Int32 = 64,
+  max_message_bytes~ : Int32 = 4 * 1024 * 1024,
+  request_timeout_ms? : Int32,
+  shutdown_timeout_ms~ : Int32 = 5000,
+  install_signal_handlers~ : Bool = true,
+  bearer_token_env? : String,
+) -> StdioServerOptions { ... }
+
+/// 基于抽象读写流的 MCP Stdio 运行循环（三目标全通，支持 @io.memory_pipe() 内存确定性单测与 JS 自定义流适配）
+declare pub async fn serve_io(
+  server : @mcp.McpServer,
+  reader : &@io.BinaryReader,
+  writer : &@io.BinaryWriter,
+  options~ : StdioServerOptions = StdioServerOptions::StdioServerOptions(),
+  env~ : @runtime.Env = @runtime.Env::Env(),
+  base_headers~ : @http.Headers = @http.Headers::Headers(),
+) -> Unit
+
+/// 绑定进程真实 @stdio.stdin / @stdio.stdout 的一键启动入口（native + wasm 真实标准流；native 按需挂载 SIGINT/SIGTERM）
+declare pub async fn serve_stdio(
+  server : @mcp.McpServer,
+  options~ : StdioServerOptions = StdioServerOptions::StdioServerOptions(),
+  env~ : @runtime.Env = @runtime.Env::Env(),
+  base_headers~ : @http.Headers = @http.Headers::Headers(),
+) -> Unit
+
+/// 可选 MCP 协议级日志接收器：实现同步 LogSink，内部非阻塞 try_put 向 outbox 投递 notifications/message
+declare pub type McpLogSink
+```
+
+**业务侧「HTTP / MCP Stdio 双模单二进制」标准接入范式**（配合同组织 [`unmbt/cac`](../../../cac/README.mbt.md) 的无副作用 `parse(run=false)` 解析 CLI 参数）：
+
+```moonbit
+async fn main {
+  let cli = @cac.new(name="my-service")
+  cli
+    .option("--mcp-stdio", "Run as a local MCP Stdio Server")
+    .option("-p, --port <port>", "HTTP listen port", default=Json::number(8080.0))
+    .help()
+    .version("0.1.0")
+    |> ignore
+
+  // parse(run=false) 零 stdout 副作用，原生适配 async fn main 与 MCP Stdio 零污染约束
+  match cli.parse(run=false) {
+    Help(text) | Version(text) => println(text)
+    Matched(ctx) => {
+      let is_stdio = ctx.bool("mcpStdio") // unmbt/cac 自动将 --mcp-stdio 转为 camelCase
+      let port = ctx.int("port").unwrap_or(8080)
+      // Stdio 模式下强制使用 StderrSink，根除 stdout 污染！
+      let sink : &@ciallo_log.LogSink = if is_stdio {
+        @ciallo_log.StderrSink::StderrSink()
+      } else {
+        @ciallo_log.ConsoleSink::ConsoleSink()
+      }
+      let app = build_app(logger=@ciallo_log.Logger::Logger(sink~))
+      let info = @openapi.OpenApiInfo::OpenApiInfo(title="my-service", version="0.1.0")
+      let mcp = @mcp.McpServer::from_app(app, info~)
+
+      if is_stdio {
+        @mcp_stdio.serve_stdio(
+          mcp,
+          options=@mcp_stdio.StdioServerOptions::StdioServerOptions(
+            bearer_token_env="MY_APP_TOKEN",
+          ),
+        )
+      } else {
+        ignore(mcp.mount_http(app, path="/mcp"))
+        @ciallo_native.serve(
+          app,
+          options=@ciallo_native.NativeServerOptions::NativeServerOptions(port~),
+        )
+      }
+    }
+  }
+}
+```
+
+#### 3.10.2 `unmbt/ciallo-log`（`packages/kit-log`）同步 `StderrSink` 契约（ADR-014）
+
+> `LogSink::write(Self, String) -> Unit` 为同步方法，不得在其中调用异步 `@stdio.stderr.write`。通过目标文件分流实现零事件循环依赖的同步 `stderr` 刷盘：
+> - `stderr_native.mbt`（`native`）：轻量 C FFI 封装 `fwrite` + `fflush(stderr)`；
+> - `stderr_js.mbt`（`js`）：JS FFI `(line) => console.error(line)`；
+> - `stderr_wasm.mbt`（`wasm`）：WASI `fd_write(2, ...)` 或无 `stdout` 污染的安全回退。
+
+```moonbit
+// --- unmbt/ciallo-log (packages/kit-log, 增补契约) ---
+pub struct StderrSink {}
+pub fn StderrSink::StderrSink() -> StderrSink { ... }
+pub impl LogSink for StderrSink
+
+/// 便捷构造器：默认绑定 StderrSink，供 MCP Stdio Server 与容器 stderr 日志采集开箱使用
+declare pub fn Logger::stderr(
+  min_level~ : LogLevel = LogLevel::Info,
+  format~ : LogFormat = LogFormat::Jsonl,
+  clock~ : &@runtime.Clock = @runtime.FixedClock::FixedClock(),
+  extra_sensitive_keys~ : Array[String] = [],
+) -> Logger
+```
 
 > **`unmbt/ciallo` 根包 `exports.mbt` 门面约定**：`packages/ciallo/exports.mbt` 统一使用新版 `pub using` 零样板重导出（对齐 `unmbt/moonset` 与 `unmbt/clack`）：
 > - `pub using @webstd { type UrlError, type Url, type Method, status_reason, type Headers, type CookieOptions, type Cookie, type SameSite, type StreamError, type SseEvent, type TypedSseEvent, type SseDecoder, type NdjsonDecoder, type ByteStream, type Body, type Request, type Response }`

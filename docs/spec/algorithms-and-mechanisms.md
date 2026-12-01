@@ -155,3 +155,68 @@
 - **有界背压队列隔离的 SSE 心跳与 HTTP/1.1 断连取消**：
   - SSE `: ping\n\n` 心跳下沉在 `unmbt/ciallo/core` 构造 SSE `ByteStream` 的包装层（Native 与 JS 共享）：生产者子任务拉取用户 `next_event()` 推入 `@async.Queue[Bytes](kind=Blocking(16))`，外层 `ByteStream::next_chunk` **仅对取消安全的 `queue.get()` 套 `@async.with_timeout_opt(heartbeat_ms, () => queue.get())`**（超时返回 `None` 时吐出 `b": ping\n\n"`，绝不误取消正在读取上游大模型或数据库的生产者协程）；
   - `ciallo-native` 严禁在 `Handle` 期间用后台协程并发读 `ServerConnection`；写出流式块后调用标准库 `conn.flush_partial_data()`，一旦写或刷出失败立即取消请求级 `TaskGroup`，并在受 `@async.protect_from_cancel` 保护的 `defer` 中调用 `ByteStream::cancel` 关闭队列、终止生产者并释放资源。
+
+---
+
+## 6. MCP Stdio 并发多路复用、取消传播与 `stdout` 零污染机制
+
+为支撑本地子进程形态的生产级 MCP Server（`unmbt/ciallo-mcp/stdio`，详见 [ADR-014](../decisions/014-mcp-stdio-server-and-stderr-logging.md)），框架在不破坏 `unmbt/ciallo-mcp` 根包纯净边界的前提下，定义了以下核心并发拓扑与安全不变量。
+
+### 6.1 三段式协程拓扑与有界按行切帧
+
+`serve_io(&@io.BinaryReader, &@io.BinaryWriter)` 采用 **「单读协程 + 有界 Worker 协程池 + 单写协程队列」** 架构，彻底消除串行队头阻塞并严格守护 `@io.BinaryReader` / `@io.BinaryWriter` 单并发读写契约：
+
+```text
+stdin (&@io.BinaryReader)
+  │
+  ▼ [1. Reader 独占协程：read_bounded_line 有界按行切帧 (兼容 \r\n, 防超长行 OOM)]
+  ├──► 超 max_message_bytes ──────────────────────────────► 丢弃至下一 \n 并推入 -32600 ──┐
+  ├──► @json.parse 失败 ──────────────────────────────────► 推入 -32700 Parse Error ──────┤
+  ├──► notifications/cancelled (params.requestId) ──► in_flight[key].cancel() (立即取消!) │
+  ├──► ping 等轻量控制请求 ───────────────────────────────► 不占业务信号量，直接回包 ─────┤
+  ├──► 其他 Notification (如 notifications/initialized) ──► 忽略/钩子，不回包             │
+  └──► 业务 Request (initialize / tools/list / tools/call / server/discover)              │
+         │ (Reader 仅做 in_flight.length() >= max_pending 快速失败 -> -32000，绝不阻塞!)  │
+         ▼ [2. Worker 协程：先入 in_flight -> 内部 sem.acquire() -> 请求级 TaskGroup]     │
+         ├─ 构造带 schedule_fn 的 ExecutionContext 与含 mcp_transport_key(Stdio) 的 Env   │
+         ├─ 调用 server.handle_jsonrpc(..., on_notification=...) -> app.fetch(...)        │
+         ├─ 流式 SSE/NDJSON + progressToken -> SseDecoder/NdjsonDecoder 推 progress 帧    │
+         ├─ 调用 exec_ctx.drain_background() 排空 wait_until 后台收尾任务                 │
+         └─ Json::stringify() (紧凑单行无未转义换行) + "\n" ──────────────────────────────┤
+                                                                                          ▼
+stdout (&@io.BinaryWriter) ◄── [3. Writer 独占协程：严格串行 write] ◄── outbox (@aqueue.Queue[Bytes])
+```
+
+- **为何不直接裸用 `@http.NdjsonDecoder` 或无界 `reader.read_until(b"\n")`**：
+  1. `NdjsonDecoder::feed` 面向 HTTP 流式响应，单行非法 JSON 会直接 `raise StreamError` 终止整条流；而 MCP Stdio 是长生命周期会话，单行语法破损必须独立回复 `-32700 Parse error` 并继续消费同一 chunk 后续合法行；
+  2. `@io.BinaryReader::read_until` 无长度上限，上游 Bug 吐出数百 MB 无换行数据会导致进程 OOM。`read_bounded_line(reader, max_message_bytes)` 借助 `reader.peek()` 增量扫描 `\n`，累计超限后进入丢弃排空状态直至遇到下一个 `\n` 并回发 `-32600 Invalid Request`，同时剥离可选末尾 `\r`（兼容 Windows CRLF）并忽略纯空行。
+- **单写协程与出站紧凑编码铁律**：
+  - 即便是标准库 `@stdio.Output`，大帧写入也会被底层拆片导致并发交错；由独占 Writer 协程从 `outbox : @aqueue.Queue[Bytes]` 顺序取出并 `writer.write(frame)`，保证任意帧原子完整输出；
+  - 出站统一采用 `@utf8.encode(resp_json.stringify() + "\n")`（`Json::stringify()` 不传 `indent` 时天然将字符串内部换行转义为字面量 `\n`，保证每条 MCP 消息严格占一行）。
+
+### 6.2 `notifications/cancelled` 取消传播与脏连接驱逐
+
+1. **规范化请求键**：`normalize_request_id(id : Json) -> String?` 将 `String(s)` 规范为 `"s:\{s}"`、`Number(n, ..)` 规范为 `"n:\{n.to_string()}"`，拒绝 `Null`/`Object`/`Array`；
+2. **在途任务登记与非阻塞 Reader 铁律**：Reader 严禁在读循环中调用 `sem.acquire()`——若并发槽全部被慢查询占满，阻塞 Reader 会导致后续 `notifications/cancelled` 被堵在 `stdin` 中无法进入。正确做法为：Reader 仅检查 `in_flight.length() >= options.max_pending`（超限立即回发 `-32000 Server overloaded` 防内存无界膨胀），通过后直接 `worker_group.spawn(allow_failure=true, ...)` 并将 `@async.Task[Unit]` 写入 `in_flight[key]`；Worker 内部先 `defer in_flight.remove(key)`，再调用 `sem.acquire()` 并紧跟 `defer sem.release()`（如此即便仍在等待信号量排队的请求也能立即响应取消，且不误释放未获取的许可）；`ping` 等轻量控制请求可绕过业务信号量直接响应；
+3. **粘性取消穿透与静默丢弃响应**：收到 `notifications/cancelled` 时提取 `params.requestId` 查表调用 `task.cancel()`。依托 MoonBit `v1.0.0-rc1` 粘性取消语义（`try ... catch` 不可误吞），取消立即沿请求级 `TaskGroup` 透传至 `ciallo-orm` / `ciallo-data` `Pool::with_conn` 触发 `Lease::mark_tainted()` 销毁脏连接；Worker 执行完 `defer` 清理后直接退出，**绝不向 `outbox` 写入已取消请求的响应**。
+
+### 6.3 双触发优雅停机（对齐 `ciallo-native` 非屏蔽子协程铁律）
+
+MCP 宿主关闭本地 Stdio Server 的标准序列为：**关闭子进程 `stdin`（EOF）→ 等待退出 → 超时发 `SIGTERM` → 再超时发 `SIGKILL`**。`serve_io` / `serve_stdio` 严格复刻第 5.1 节的非屏蔽子协程有界排空法则：
+
+1. **启动阶段**：依次执行 `ignore(server.app().freeze())` 与 `server.app().start_lifecycles()`；`serve_stdio` 在 `native` 目标且 `options.install_signal_handlers == true` 时注册 `@signal.set_global_cancellation_signals([SIGINT, SIGTERM])`；
+2. **停机与排空阶段**：
+   - 收到 `stdin` EOF 或终止信号后跳出 Reader 循环；
+   - 在顶层 `defer @async.protect_from_cancel(...)` 内，**严禁在当前 `shielded = true` 协程直接调 `with_timeout_opt`**，必须分别 `spawn` 全新非屏蔽子协程（`shielded = false`）：
+     1. 先在独立 `with_timeout_opt(options.shutdown_timeout_ms, ...)` 子协程中等待在途 Worker 与 `wait_until` 排空（超时则取消残余 Worker）；
+     2. 调用 `outbox.close()` 并等待 Writer 协程将队列中已生成的最后响应帧全部刷入 `stdout`；
+     3. 最后在独立 `with_timeout_opt(options.shutdown_timeout_ms, ...)` 非屏蔽子协程中逆序执行 `server.app().stop_lifecycles()`（确保数据库连接池、Redis、OTel Exporter 优雅刷盘关闭）。
+
+### 6.4 `stdout` 零污染防线、本地鉴权桥接与流式路由防挂死
+
+- **`stdout` 零污染铁律**：MCP `stdout` 仅允许 `Writer` 协程输出 JSON-RPC 2.0 帧。`ciallo-log` 默认 `ConsoleSink` 调用 `println` 写向 `fd 1`（`stdout`），在 Stdio 模式下会导致客户端立刻断连。因此 Stdio 进程必须改用同步 **`StderrSink`**（`native` C FFI `fwrite`+`fflush(stderr)` / `js` `console.error` / `wasm` WASI `fd_write(2)`）或 **`McpLogSink`**（同步非阻塞 `outbox.try_put(...)` 投递 MCP `notifications/message` 日志帧）。
+- **本地凭证与传输标识注入**：`serve_io` 将 `mcp_transport_key` 绑定为 `McpTransport::Stdio` 写入只读 `Env`，并在配置 `bearer_token_env` 且 `base_headers` 未显式设置 `authorization` 时，从 `env.get_var(key)` 自动装配 `Authorization: Bearer <token>`，使开启 `bearer_auth` / `ciallo-security` 的业务路由零修改复用。
+- **流式路由防挂死与 `notifications/progress` 桥接**：
+  - `export_mcp_tools` 默认跳过 `OperationSpec.responses` 为 `ResponseKind::Sse` / `Ndjson` 的 `GET` 无终止订阅路由（`McpFilter::include_streaming = false`）；
+  - `handle_jsonrpc` 始终向 `resp.body.read_all_text(max_bytes=self.max_response_bytes)` 传入有界上限（默认 `4 MiB`）；
+  - 当 `tools/call` 携带 `params._meta.progressToken` 且路由返回 `@http.Body::Stream` 时，通过可选 `on_notification` 回调复用 `@http.SseDecoder` / `@http.NdjsonDecoder` 逐块消费、自动剥离 `: ping` 心跳并实时向客户端发射 `notifications/progress` 帧。
