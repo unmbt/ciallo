@@ -1,6 +1,7 @@
 ///|
 /// Opaque error raised by `RequestStateCodec::verify` (never leaks decoded payload or binding values).
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) suberror RequestStateError {
   InvalidKeyLength(Int32)
   Malformed

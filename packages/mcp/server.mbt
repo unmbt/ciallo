@@ -464,6 +464,36 @@ pub fn McpServer::open_subscription_count(self : McpServer) -> Int32 {
 }
 
 ///|
+/// Returns the server's configured default protocol revision string.
+pub fn McpServer::protocol_version(self : McpServer) -> String {
+  self.protocol_version
+}
+
+///|
+/// Registers a transport subscription closer up to `max_subscriptions`.
+/// Returns `false` if the subscription capacity limit has been reached.
+pub fn McpServer::try_register_subscription_closer(
+  self : McpServer,
+  key : Int32,
+  closer : () -> Unit,
+) -> Bool {
+  if self.active_subscription_closers.length() >= self.max_subscriptions {
+    return false
+  }
+  self.active_subscription_closers[key] = closer
+  true
+}
+
+///|
+/// Unregisters a transport subscription closer by key.
+pub fn McpServer::unregister_subscription_closer(
+  self : McpServer,
+  key : Int32,
+) -> Unit {
+  self.active_subscription_closers.remove(key)
+}
+
+///|
 pub fn McpServer::enable_logging(
   self : McpServer,
   min_level~ : McpLogLevel = McpLogLevel::Info,
@@ -858,25 +888,6 @@ pub fn McpServer::remove_prompt(self : McpServer, name : String) -> Bool {
 }
 
 ///|
-fn json_scalar_to_string(v : Json) -> String {
-  match v {
-    String(s) => s
-    Number(n, ..) => {
-      let i = n.to_int64()
-      if i.to_double() == n {
-        i.to_string()
-      } else {
-        n.to_string()
-      }
-    }
-    True => "true"
-    False => "false"
-    Null => ""
-    other => other.stringify()
-  }
-}
-
-///|
 fn jsonrpc_ok(id : Json, result : Json) -> Json {
   Json::object(
     Map([("jsonrpc", Json::string("2.0")), ("id", id), ("result", result)]),
@@ -914,6 +925,8 @@ fn jsonrpc_from_protocol_error(id : Json, err : McpProtocolError) -> Json {
       }
       jsonrpc_err(id, wire_code, message, data?)
     }
+    McpProtocolError::.. =>
+      jsonrpc_err(id, err_internal_error, "Protocol error")
   }
 }
 
@@ -1252,15 +1265,6 @@ fn build_request_for_tool(
     @http.Body::Empty
   }
   @http.Request::Request(meth=tool.meth, url=url_str, headers~, body~)
-}
-
-///|
-fn extract_mime_base(content_type : String) -> String {
-  let trimmed = content_type.trim()
-  match trimmed.find(";") {
-    Some(idx) => trimmed[:idx].trim().to_lower().to_owned()
-    None => trimmed.to_lower().to_owned()
-  }
 }
 
 ///|
@@ -1603,6 +1607,10 @@ async fn execute_legacy_input_requests_shim(
       InputRequest::CreateMessage(p) =>
         req_fn("sampling/createMessage", Some(p.to_json()))
       InputRequest::ListRoots => req_fn("roots/list", None)
+      InputRequest::.. =>
+        raise McpProtocolError::internal_error(
+          "Unsupported InputRequest variant for legacy shim",
+        )
     }
     responses[key] = reply
   }
@@ -1832,7 +1840,8 @@ pub async fn McpServer::handle_jsonrpc_detailed(
           era: McpEra::Modern,
         }
       }
-    Some((McpEra::Legacy, legacy_ver)) => (McpEra::Legacy, legacy_ver)
+    Some((McpEra::Legacy | McpEra::.., legacy_ver)) =>
+      (McpEra::Legacy, legacy_ver)
     None =>
       if has_envelope_claim(params_opt) {
         let pmeta = params_meta_opt.unwrap_or(Map([]))

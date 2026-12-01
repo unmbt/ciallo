@@ -30,14 +30,14 @@ fn post_mcp_http(
   body : String,
   headers~ : Array[(String, String)] = [("content-type", "application/json")],
   exec_ctx~ : @runtime.ExecutionContext = @runtime.ExecutionContext::ExecutionContext(),
-) -> async () -> @http.Response {
+) -> async () -> @whttp.Response {
   async fn() {
     app.fetch(
-      @http.Request::Request(
-        meth=@http.Method::Post,
+      @whttp.Request::Request(
+        meth=@whttp.Method::Post,
         url="http://localhost/mcp",
-        headers=@http.Headers::Headers(entries=headers),
-        body=@http.Body::Text(body),
+        headers=@whttp.Headers::Headers(entries=headers),
+        body=@whttp.Body::Text(body),
       ),
       exec_ctx~,
     )
@@ -203,7 +203,7 @@ async test "Priority 1: initialize legacy-only, concurrent 2025/2026 isolation, 
   assert_true(bad_args.unwrap().stringify().contains("-32602"))
 
   // 1c. Concurrent 2025 & 2026 requests on a single `mount_http` server + SEP-2106 projection + CacheHints
-  let http_app = server.mount_http(@core.App::App())
+  let http_app = @mcp_http.mount_http(server, @core.App::App())
 
   // Modern 2026 tools/list -> public cache 5000ms + raw array outputSchema
   let mod_tlist = post_mcp_http(
@@ -376,7 +376,7 @@ async test "Priority 2 & 3: HTTP 405/415/413/403/400 envelopes, SEP-2243 validat
     },
   )
 
-  let http_app = server.mount_http(
+  let http_app = @mcp_http.mount_http(server, 
     @core.App::App(),
     options=@ciallo_mcp.McpHttpOptions::McpHttpOptions(
       max_request_body_size=512L,
@@ -387,10 +387,10 @@ async test "Priority 2 & 3: HTTP 405/415/413/403/400 envelopes, SEP-2243 validat
 
   // 1. GET & DELETE -> 405 with Allow: POST and JSON-RPC -32000
   let get_resp = http_app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Get,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Get,
       url="http://localhost/mcp",
-      headers=@http.Headers::Headers(entries=[("host", "localhost:8080")]),
+      headers=@whttp.Headers::Headers(entries=[("host", "localhost:8080")]),
     ),
   )
   assert_eq(get_resp.status, 405)
@@ -399,28 +399,28 @@ async test "Priority 2 & 3: HTTP 405/415/413/403/400 envelopes, SEP-2243 validat
 
   // 2. Disallowed Host / Origin -> 403
   let bad_host = http_app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Post,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Post,
       url="http://evil.example/mcp",
-      headers=@http.Headers::Headers(entries=[
+      headers=@whttp.Headers::Headers(entries=[
         ("host", "evil.example"),
         ("content-type", "application/json"),
       ]),
-      body=@http.Body::Text("{}"),
+      body=@whttp.Body::Text("{}"),
     ),
   )
   assert_eq(bad_host.status, 403)
 
   let bad_origin = http_app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Post,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Post,
       url="http://localhost/mcp",
-      headers=@http.Headers::Headers(entries=[
+      headers=@whttp.Headers::Headers(entries=[
         ("host", "localhost"),
         ("origin", "https://attacker.example"),
         ("content-type", "application/json"),
       ]),
-      body=@http.Body::Text("{}"),
+      body=@whttp.Body::Text("{}"),
     ),
   )
   assert_eq(bad_origin.status, 403)
@@ -575,7 +575,7 @@ async test "Priority 2 & 3: HTTP 405/415/413/403/400 envelopes, SEP-2243 validat
   )
 
   // 10. `LegacyHttpMode::Reject` rejects legacy requests with 400 -32022, accepts legacy notifications with 202
-  let reject_app = server.mount_http(
+  let reject_app = @mcp_http.mount_http(server, 
     @core.App::App(),
     options=@ciallo_mcp.McpHttpOptions::McpHttpOptions(
       legacy_mode=@ciallo_mcp.LegacyHttpMode::Reject,
@@ -706,7 +706,7 @@ async test "Priority 2 & 3: Real-time concurrent SSE upgrade, HTTP subscriptions
       },
     )
 
-  let http_app = server.mount_http(@core.App::App())
+  let http_app = @mcp_http.mount_http(server, @core.App::App())
 
   // 1. Real-time concurrent SSE upgrade: receive `notifications/progress` chunk BEFORE `finish_gate` releases!
   @async.with_task_group(g => {
@@ -763,7 +763,7 @@ async test "Priority 2 & 3: Real-time concurrent SSE upgrade, HTTP subscriptions
       .contains("text/event-stream"),
     )
     match sse_resp.body {
-      @http.Body::Stream(stream) => {
+      @whttp.Body::Stream(stream) => {
         // First chunk arrives while `live_job` is STILL blocked on `finish_gate`!
         let chunk1 = (stream.next_chunk)().unwrap()
         let text1 = @utf8.decode(chunk1)
@@ -820,7 +820,7 @@ async test "Priority 2 & 3: Real-time concurrent SSE upgrade, HTTP subscriptions
   assert_eq(sub_resp.status, 200)
   assert_eq(server.open_subscription_count(), 1)
   match sub_resp.body {
-    @http.Body::Stream(stream) => {
+    @whttp.Body::Stream(stream) => {
       // Frame 1: notifications/subscriptions/acknowledged
       let c1 = @utf8.decode((stream.next_chunk)().unwrap())
       assert_true(c1.contains("notifications/subscriptions/acknowledged"))

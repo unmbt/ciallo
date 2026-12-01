@@ -1,25 +1,23 @@
 ---
 name: ciallo-mcp
-description: Use when building an MCP 2025-11-25 Server (Stdio or Streamable HTTP across Native, Node.js, Bun, Cloudflare Workers, Wasm), exposing ciallo App routes as MCP tools, or exporting OpenAI/Anthropic Function Calling schemas.
+description: Use when building an MCP 2026-07-28 / 2025-11-25 Server (Stdio or Streamable HTTP across Native, Node.js, Bun, Cloudflare Workers, Wasm), using 4-target wasm-gc MCP protocol/schema primitives, exposing ciallo App routes as MCP tools, or exporting OpenAI/Anthropic Function Calling schemas.
 ---
 
-# unmbt/ciallo-mcp & unmbt/ciallo-mcp/stdio
+# unmbt/ciallo-mcp (`protocol` / root / `http` / `stdio`)
+
+## Package Selection
+- **`unmbt/ciallo-mcp/protocol`** (`native`, `js`, `wasm`, **`wasm-gc`**): Pure protocol types, RFC 6570 `UriTemplate`, `RequestStateCodec`, `SubscriptionFilter`, `validate_origin_header`/`validate_host_header`, SEP-2106/2243 validation, and LLM Schema exporters (`export_mcp_tools`, `export_openai_tools`, `export_anthropic_tools`, `validate_tool_name`). Zero `core/async` or `ciallo/core` dependencies.
+- **`unmbt/ciallo-mcp`** (`native`, `js`, `wasm`): `McpServer::McpServer` / `McpServer::from_app`, `McpRequestContext`, `handle_jsonrpc` / `handle_jsonrpc_detailed`, plus `pub using` re-exports of `protocol`. Zero production `core/async`/`aqueue`/`stdio`/`signal`/`ciallo-log` dependencies.
+- **`unmbt/ciallo-mcp/http`** (`native`, `js`, `wasm`): `@mcp_http.mount_http(server, target_app, path="/mcp", options?)` for Streamable HTTP + live SSE upgrade + SEP-1865 `subscriptions/listen`. Pair with `@ciallo_native.serve`, `@ciallo_js.serve`, or `@ciallo_js.to_fetch_handler`.
+- **`unmbt/ciallo-mcp/stdio`** (`native`, `js`, `wasm`): `@mcp_stdio.serve_stdio(server, options?, env?)`, `@mcp_stdio.serve_io(server, reader, writer, options?, env?)`, and `@mcp_stdio.McpLogSink`.
 
 ## Key APIs
-- **Server construction**:
-  - `McpServer::from_app(app, info~, filter?, protocol_version?, instructions?, max_response_bytes?, page_size?)`
-  - `McpServer::McpServer(info~, protocol_version?, instructions?, max_response_bytes?, page_size?)` (standalone, no HTTP `App` required)
-  - `McpServer::app(self) -> @core.App?`
-- **Primitives**: `register_tool`, `register_resource`, `register_resource_template` (RFC 6570 `UriTemplate`), `register_prompt`, `enable_logging`, `enable_resource_subscriptions`, `on_initialized`, `notify_resource_updated`, `send_log`, plus `set_*_enabled` / `remove_*`.
-- **Handlers & Transports**:
-  - Protocol dispatch: `handle_jsonrpc(msg, env?, exec_ctx?, headers?, transport?, on_notification?, request_client?)`
-  - Streamable HTTP: `mount_http(target_app, path="/mcp")` (supports `MCP-Protocol-Version`, `202 Accepted`, and `Accept: text/event-stream` SSE). Serve on Node.js/Bun via `@ciallo_js.serve(http_app, port=...)` or on Cloudflare Workers via `@ciallo_js.to_fetch_handler(http_app)`.
-  - Stdio (Native / Wasm / Node.js / Bun): import `unmbt/ciallo-mcp/stdio` `@mcp_stdio` and call `@mcp_stdio.serve_stdio(server, options?, env?)` or `@mcp_stdio.serve_io(server, reader, writer, options?, env?)`.
-  - Bidirectional client RPC inside custom handlers: `ctx.list_roots()`, `ctx.create_message(...)`, `ctx.elicit_form(...)`, `ctx.elicit_url(...)`.
-- **LLM Schema Exporters**: `export_mcp_tools(doc)`, `export_openai_tools(doc)`, `export_anthropic_tools(doc)`, `validate_tool_name(name)`.
+- **Server construction**: `McpServer::from_app(app, info~, ...)` or standalone `McpServer::McpServer(info~, ...)`.
+- **Primitives**: `register_tool`, `register_resource`, `register_resource_template`, `register_prompt`, `enable_logging`, `enable_resource_subscriptions`, `set_max_subscriptions`, `set_cache_hint`, `set_request_state_verifier`, `notify_resource_updated`, `send_log`, `set_*_enabled`, `remove_*`.
+- **Multi-round-trip & Client RPC**: `ctx.require_input(input_requests~, request_state?, meta?)` (2026 `InputRequired` + automatic 2025 legacy shim), `RequestStateCodec::from_secret(...).mint(..., now_seconds=...)` / `.verify(..., now_seconds=...)`, and 2025 bidirectional `ctx.{list_roots, create_message, elicit_form, elicit_url}`.
 
-## Critical Pitfalls & Architecture Boundaries (ADR-014 & ADR-015)
-- **Keep root `unmbt/ciallo-mcp` free of `stdio`/`signal`/`ciallo-log`**: Never import `core/async/stdio`, `signal`, or `ciallo-log` in `packages/mcp/moon.pkg`; process-level Stdio belongs in `unmbt/ciallo-mcp/stdio`.
-- **Zero `stdout` pollution in Stdio mode**: NEVER use `@ciallo_log.ConsoleSink` (which writes to `stdout` via `println`) when serving MCP over `stdio`. Always use `@ciallo_log.Logger::stderr()` (`StderrSink`) or `@mcp_stdio.McpLogSink` (bound via `sink.bind(server)`).
-- **JS target (`--target js`) packaging for Node.js & Bun**: Compile an executable package (`pkgtype(kind: "executable")`, `link: { "js": { "format": "esm" } }`) calling `@mcp_stdio.serve_stdio(server)` for Stdio or `@ciallo_js.serve(http_app)` for Streamable HTTP, then run directly with `node app.js` or `bun app.js`.
-- **Missing resources error code**: Per MCP `2025-11-25`, `resources/read` misses emit `-32602` with `data: { "uri": uri }` (`McpProtocolError::resource_not_found(uri)`).
+## Critical Pitfalls & Architecture Boundaries (ADR-014, ADR-015 & ADR-016)
+- **Keep `protocol` 4-target (`wasm-gc`) and root `ciallo-mcp` free of `core/async`/`stdio`/`signal`/`ciallo-log`**: Never import async queues or transport code into `protocol` or root `packages/mcp/moon.pkg`; HTTP transport lives in `packages/mcp/http` and Stdio transport lives in `packages/mcp/stdio`.
+- **Zero `stdout` pollution in Stdio mode**: NEVER use `@ciallo_log.ConsoleSink` when serving MCP over `stdio`. Always use `@ciallo_log.Logger::stderr()` (`StderrSink`) or `@mcp_stdio.McpLogSink`.
+- **`#non_exhaustive` matching**: All public MCP enums and suberrors are `#non_exhaustive`; always include a `TypeName::..` wildcard arm when matching across package boundaries.
+- **`RequestStateCodec` timestamps**: Always pass explicit real Unix timestamps to `now_seconds~` in `mint()` and `verify()` so TTL expiration is enforced.

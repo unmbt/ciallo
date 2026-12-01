@@ -65,6 +65,8 @@ fn make_jsonrpc_from_protocol_error(
       }
       make_jsonrpc_err(id, wire_code, message, data?)
     }
+    @ciallo_mcp.McpProtocolError::.. =>
+      make_jsonrpc_err(id, @ciallo_mcp.err_internal_error, "Protocol error")
   }
 }
 

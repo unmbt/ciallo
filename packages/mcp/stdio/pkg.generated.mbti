@@ -25,6 +25,7 @@ pub async fn serve_stdio(@ciallo-mcp.McpServer, options? : StdioServerOptions, e
 // Errors
 
 // Types and methods
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum LegacyStdioMode {
   Serve

@@ -232,7 +232,7 @@ pub fn carries_valid_modern_envelope_claim(
 
 ///|
 /// Strips HTTP optional whitespace (SP / HTAB) from both ends of a header value.
-fn strip_http_ows(s : String) -> String {
+pub fn strip_http_ows(s : String) -> String {
   let chars = s.to_array()
   let mut start = 0
   let mut end = chars.length()
@@ -613,9 +613,37 @@ fn parse_decimal_double(s : String) -> Double? {
 }
 
 ///|
+pub fn json_scalar_to_string(v : Json) -> String {
+  match v {
+    String(s) => s
+    Number(n, ..) => {
+      let i = n.to_int64()
+      if i.to_double() == n {
+        i.to_string()
+      } else {
+        n.to_string()
+      }
+    }
+    True => "true"
+    False => "false"
+    Null => ""
+    other => other.stringify()
+  }
+}
+
+///|
+pub fn extract_mime_base(content_type : String) -> String {
+  let trimmed = content_type.trim()
+  match trimmed.find(";") {
+    Some(idx) => trimmed[:idx].trim().to_lower().to_owned()
+    None => trimmed.to_lower().to_owned()
+  }
+}
+
+///|
 /// Validates SEP-2243 `Mcp-Param-*` headers against a tool's `inputSchema` and
 /// request `arguments`. Returns `Some(McpProtocolError)` (`-32020`) on mismatch.
-fn validate_mcp_param_headers(
+pub fn validate_mcp_param_headers(
   input_schema : Json,
   args : Map[String, Json],
   headers : @http.Headers,
@@ -722,7 +750,7 @@ fn mcp_name_source(
 ///|
 /// Validates SEP-2243 standard headers (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`)
 /// on a modern-era HTTP request POST.
-fn validate_standard_headers_2026(
+pub fn validate_standard_headers_2026(
   meth : String,
   params_opt : Map[String, Json]?,
   claimed_version : String,
@@ -835,7 +863,7 @@ fn validate_standard_headers_2026(
 /// Computes the missing subset of required client capabilities for embedded `InputRequest`s
 /// (2026-07-28 SEP-2322 + `-32021 MissingRequiredClientCapability`).
 /// A bare `elicitation: {}` declaration satisfies `elicitation.form` per spec.
-fn missing_capabilities_for_input_requests(
+pub fn missing_capabilities_for_input_requests(
   input_requests : Map[String, InputRequest],
   declared_opt : Json?,
 ) -> Json? {
@@ -913,7 +941,7 @@ fn missing_capabilities_for_input_requests(
 
 ///|
 /// Maps a JSON-RPC error code to the spec-mandated HTTP status code on the modern (2026-07-28) path.
-fn http_status_for_modern_error(code : Int32, is_ladder : Bool) -> Int32 {
+pub fn http_status_for_modern_error(code : Int32, is_ladder : Bool) -> Int32 {
   if !is_ladder {
     return if code == err_missing_required_client_capability {
       400
@@ -939,7 +967,7 @@ fn http_status_for_modern_error(code : Int32, is_ladder : Bool) -> Int32 {
 /// Lightweight runtime JSON Schema validator for programmatic `register_tool` `input_schema`.
 /// Checks `required`, property `type` (`string`, `number`, `integer`, `boolean`, `array`, `object`, `null`),
 /// `enum`, and `additionalProperties: false`. Returns `Some(reason)` on first violation.
-fn validate_value_against_schema(
+pub fn validate_value_against_schema(
   path : String,
   value : Json,
   schema : Json,
@@ -1096,7 +1124,7 @@ fn validate_value_against_schema(
 }
 
 ///|
-fn validate_tool_arguments(
+pub fn validate_tool_arguments(
   args : Map[String, Json],
   input_schema : Json,
 ) -> String? {
@@ -1104,7 +1132,7 @@ fn validate_tool_arguments(
 }
 
 ///|
-fn is_json_content_type_header(ct : String?) -> Bool {
+pub fn is_json_content_type_header(ct : String?) -> Bool {
   match ct {
     Some(raw) =>
       !raw.contains(",") && extract_mime_base(raw) == "application/json"

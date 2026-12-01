@@ -1,4 +1,31 @@
 ///|
+fn rpc_req(id : Int32, meth : String, params? : Json) -> Json {
+  let m : Map[String, Json] = Map([
+    ("jsonrpc", Json::string("2.0")),
+    ("id", Json::number(id.to_double())),
+    ("method", Json::string(meth)),
+  ])
+  match params {
+    Some(p) => m["params"] = p
+    None => ()
+  }
+  Json::object(m)
+}
+
+///|
+fn rpc_notif(meth : String, params? : Json) -> Json {
+  let m : Map[String, Json] = Map([
+    ("jsonrpc", Json::string("2.0")),
+    ("method", Json::string(meth)),
+  ])
+  match params {
+    Some(p) => m["params"] = p
+    None => ()
+  }
+  Json::object(m)
+}
+
+///|
 fn modern_envelope(
   version~ : String = "2026-07-28",
   capabilities~ : Json = Json::object(Map([])),
@@ -54,7 +81,7 @@ fn modern_http_headers(
   version~ : String = "2026-07-28",
   mcp_name? : String,
   extra~ : Array[(String, String)] = [],
-) -> @http.Headers {
+) -> @whttp.Headers {
   let entries : Array[(String, String)] = [
     ("content-type", "application/json"),
     ("mcp-protocol-version", version),
@@ -67,7 +94,7 @@ fn modern_http_headers(
   for kv in extra {
     entries.push(kv)
   }
-  @http.Headers::Headers(entries~)
+  @whttp.Headers::Headers(entries~)
 }
 
 ///|
@@ -174,7 +201,7 @@ async test "MCP 2026-07-28 HTTP validation ladder, SEP-2243 standard & Mcp-Param
       },
     )
 
-  let app = server.mount_http(
+  let app = @mcp_http.mount_http(server, 
     @core.App::App(),
     options=@ciallo_mcp.McpHttpOptions::McpHttpOptions(
       max_request_body_size=512L,
@@ -185,28 +212,28 @@ async test "MCP 2026-07-28 HTTP validation ladder, SEP-2243 standard & Mcp-Param
 
   // 1. Host & Origin validation (403)
   let bad_host = app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Post,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Post,
       url="http://localhost/mcp",
-      headers=@http.Headers::Headers(entries=[
+      headers=@whttp.Headers::Headers(entries=[
         ("host", "evil.example.com"),
         ("content-type", "application/json"),
       ]),
-      body=@http.Body::Text("{}"),
+      body=@whttp.Body::Text("{}"),
     ),
   )
   assert_eq(bad_host.status, 403)
 
   let bad_origin = app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Post,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Post,
       url="http://localhost/mcp",
-      headers=@http.Headers::Headers(entries=[
+      headers=@whttp.Headers::Headers(entries=[
         ("host", "localhost:3000"),
         ("origin", "null"),
         ("content-type", "application/json"),
       ]),
-      body=@http.Body::Text("{}"),
+      body=@whttp.Body::Text("{}"),
     ),
   )
   assert_eq(bad_origin.status, 403)
@@ -231,10 +258,10 @@ async test "MCP 2026-07-28 HTTP validation ladder, SEP-2243 standard & Mcp-Param
 
   // 2. GET / DELETE -> 405 with Allow: POST
   let get_resp = app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Get,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Get,
       url="http://localhost/mcp",
-      headers=@http.Headers::Headers(entries=[("host", "localhost")]),
+      headers=@whttp.Headers::Headers(entries=[("host", "localhost")]),
     ),
   )
   assert_eq(get_resp.status, 405)
@@ -242,14 +269,14 @@ async test "MCP 2026-07-28 HTTP validation ladder, SEP-2243 standard & Mcp-Param
 
   // 3. Non-JSON Content-Type -> 415
   let bad_ct = app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Post,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Post,
       url="http://localhost/mcp",
-      headers=@http.Headers::Headers(entries=[
+      headers=@whttp.Headers::Headers(entries=[
         ("host", "localhost"),
         ("content-type", "text/plain"),
       ]),
-      body=@http.Body::Text("{}"),
+      body=@whttp.Body::Text("{}"),
     ),
   )
   assert_eq(bad_ct.status, 415)
@@ -257,28 +284,28 @@ async test "MCP 2026-07-28 HTTP validation ladder, SEP-2243 standard & Mcp-Param
   // 4. Oversized body -> 413
   let huge = String::make(600, 'x')
   let too_big = app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Post,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Post,
       url="http://localhost/mcp",
-      headers=@http.Headers::Headers(entries=[
+      headers=@whttp.Headers::Headers(entries=[
         ("host", "localhost"),
         ("content-type", "application/json"),
       ]),
-      body=@http.Body::Text("{\"pad\":\"\{huge}\"}"),
+      body=@whttp.Body::Text("{\"pad\":\"\{huge}\"}"),
     ),
   )
   assert_eq(too_big.status, 413)
 
   // 5. Batch containing modern element -> 400 -32600
   let bad_batch = app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Post,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Post,
       url="http://localhost/mcp",
-      headers=@http.Headers::Headers(entries=[
+      headers=@whttp.Headers::Headers(entries=[
         ("host", "localhost"),
         ("content-type", "application/json"),
       ]),
-      body=@http.Body::Text(
+      body=@whttp.Body::Text(
         Json::array([modern_req(1, "tools/list")]).stringify(),
       ),
     ),
@@ -288,16 +315,16 @@ async test "MCP 2026-07-28 HTTP validation ladder, SEP-2243 standard & Mcp-Param
 
   // 6. Modern header without envelope claim -> 400 -32602 (never falls back to legacy)
   let no_env = app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Post,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Post,
       url="http://localhost/mcp",
-      headers=@http.Headers::Headers(entries=[
+      headers=@whttp.Headers::Headers(entries=[
         ("host", "localhost"),
         ("content-type", "application/json"),
         ("mcp-protocol-version", "2026-07-28"),
         ("mcp-method", "tools/list"),
       ]),
-      body=@http.Body::Text(rpc_req(10, "tools/list").stringify()),
+      body=@whttp.Body::Text(rpc_req(10, "tools/list").stringify()),
     ),
   )
   assert_eq(no_env.status, 400)
@@ -305,13 +332,13 @@ async test "MCP 2026-07-28 HTTP validation ladder, SEP-2243 standard & Mcp-Param
 
   // 7. Unsupported modern revision -> 400 -32022 with supported list
   let bad_ver = app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Post,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Post,
       url="http://localhost/mcp",
       headers=modern_http_headers("tools/list", version="2099-01-01", extra=[
         ("host", "localhost"),
       ]),
-      body=@http.Body::Text(
+      body=@whttp.Body::Text(
         modern_req(11, "tools/list", version="2099-01-01").stringify(),
       ),
     ),
@@ -323,11 +350,11 @@ async test "MCP 2026-07-28 HTTP validation ladder, SEP-2243 standard & Mcp-Param
 
   // 8. Removed method `ping` on modern era -> 404 -32601
   let modern_ping = app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Post,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Post,
       url="http://localhost/mcp",
       headers=modern_http_headers("ping", extra=[("host", "localhost")]),
-      body=@http.Body::Text(modern_req(12, "ping").stringify()),
+      body=@whttp.Body::Text(modern_req(12, "ping").stringify()),
     ),
   )
   assert_eq(modern_ping.status, 404)
@@ -335,15 +362,15 @@ async test "MCP 2026-07-28 HTTP validation ladder, SEP-2243 standard & Mcp-Param
 
   // 9. Missing Mcp-Method header -> 400 -32020
   let miss_meth = app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Post,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Post,
       url="http://localhost/mcp",
-      headers=@http.Headers::Headers(entries=[
+      headers=@whttp.Headers::Headers(entries=[
         ("host", "localhost"),
         ("content-type", "application/json"),
         ("mcp-protocol-version", "2026-07-28"),
       ]),
-      body=@http.Body::Text(modern_req(13, "tools/list").stringify()),
+      body=@whttp.Body::Text(modern_req(13, "tools/list").stringify()),
     ),
   )
   assert_eq(miss_meth.status, 400)
@@ -351,11 +378,11 @@ async test "MCP 2026-07-28 HTTP validation ladder, SEP-2243 standard & Mcp-Param
 
   // 10. Valid modern tools/list reflects CacheHint (ttlMs=30000, cacheScope="public") & serverInfo
   let ok_list = app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Post,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Post,
       url="http://localhost/mcp",
       headers=modern_http_headers("tools/list", extra=[("host", "localhost")]),
-      body=@http.Body::Text(modern_req(14, "tools/list").stringify()),
+      body=@whttp.Body::Text(modern_req(14, "tools/list").stringify()),
     ),
   )
   assert_eq(ok_list.status, 200)
@@ -390,13 +417,13 @@ async test "MCP 2026-07-28 HTTP validation ladder, SEP-2243 standard & Mcp-Param
   )
   // Missing Mcp-Param-Tenant-Id -> 400 -32020
   let miss_param = app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Post,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Post,
       url="http://localhost/mcp",
       headers=modern_http_headers("tools/call", mcp_name="tenant_op", extra=[
         ("host", "localhost"),
       ]),
-      body=@http.Body::Text(call_body.stringify()),
+      body=@whttp.Body::Text(call_body.stringify()),
     ),
   )
   assert_eq(miss_param.status, 400)
@@ -404,8 +431,8 @@ async test "MCP 2026-07-28 HTTP validation ladder, SEP-2243 standard & Mcp-Param
 
   // Matching Mcp-Param-Tenant-Id (Base64) & Mcp-Param-Count ("42.0" == 42) & baggage -> 200
   let ok_call = app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Post,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Post,
       url="http://localhost/mcp",
       headers=modern_http_headers("tools/call", mcp_name="tenant_op", extra=[
         ("host", "localhost"),
@@ -413,7 +440,7 @@ async test "MCP 2026-07-28 HTTP validation ladder, SEP-2243 standard & Mcp-Param
         ("mcp-param-count", "42.0"),
         ("baggage", "userId=alice"),
       ]),
-      body=@http.Body::Text(call_body.stringify()),
+      body=@whttp.Body::Text(call_body.stringify()),
     ),
   )
   assert_eq(ok_call.status, 200)
@@ -421,20 +448,20 @@ async test "MCP 2026-07-28 HTTP validation ladder, SEP-2243 standard & Mcp-Param
   assert_true(ok_call_txt.contains("tenant=租户-α|bag=userId=alice"))
 
   // 12. Strict mode (`LegacyHttpMode::Reject`) rejects legacy initialize with 400 -32022, accepts legacy notif with 202
-  let strict_app = server.mount_http(
+  let strict_app = @mcp_http.mount_http(server, 
     @core.App::App(),
     options=@ciallo_mcp.McpHttpOptions::McpHttpOptions(
       legacy_mode=@ciallo_mcp.LegacyHttpMode::Reject,
     ),
   )
   let strict_init = strict_app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Post,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Post,
       url="http://localhost/mcp",
-      headers=@http.Headers::Headers(entries=[
+      headers=@whttp.Headers::Headers(entries=[
         ("content-type", "application/json"),
       ]),
-      body=@http.Body::Text(
+      body=@whttp.Body::Text(
         rpc_req(
           16,
           "initialize",
@@ -451,13 +478,13 @@ async test "MCP 2026-07-28 HTTP validation ladder, SEP-2243 standard & Mcp-Param
   assert_true(strict_init_txt.contains("\"requested\":\"2025-11-25\""))
 
   let strict_notif = strict_app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Post,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Post,
       url="http://localhost/mcp",
-      headers=@http.Headers::Headers(entries=[
+      headers=@whttp.Headers::Headers(entries=[
         ("content-type", "application/json"),
       ]),
-      body=@http.Body::Text(rpc_notif("notifications/initialized").stringify()),
+      body=@whttp.Body::Text(rpc_notif("notifications/initialized").stringify()),
     ),
   )
   assert_eq(strict_notif.status, 202)
@@ -801,7 +828,7 @@ async test "MCP 2026-07-28 SEP-1865 HTTP subscriptions/listen ack-first, filtere
       @ciallo_mcp.CallToolResult::text("ok")
     })
 
-  let app = server.mount_http(
+  let app = @mcp_http.mount_http(server, 
     @core.App::App(),
     options=@ciallo_mcp.McpHttpOptions::McpHttpOptions(keep_alive_ms=0),
   )
@@ -824,11 +851,11 @@ async test "MCP 2026-07-28 SEP-1865 HTTP subscriptions/listen ack-first, filtere
     ]),
   )
   let sse_resp = app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Post,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Post,
       url="http://localhost/mcp",
       headers=modern_http_headers("subscriptions/listen"),
-      body=@http.Body::Text(sub_req.stringify()),
+      body=@whttp.Body::Text(sub_req.stringify()),
     ),
   )
   assert_eq(sse_resp.status, 200)
@@ -836,11 +863,11 @@ async test "MCP 2026-07-28 SEP-1865 HTTP subscriptions/listen ack-first, filtere
 
   // Second subscription hits capacity guard (HTTP 200, -32603)
   let over_cap = app.fetch(
-    @http.Request::Request(
-      meth=@http.Method::Post,
+    @whttp.Request::Request(
+      meth=@whttp.Method::Post,
       url="http://localhost/mcp",
       headers=modern_http_headers("subscriptions/listen"),
-      body=@http.Body::Text(sub_req.stringify()),
+      body=@whttp.Body::Text(sub_req.stringify()),
     ),
   )
   assert_eq(over_cap.status, 200)
@@ -1071,13 +1098,13 @@ async test "MCP audit security & protocol regressions: cursor overflow, origin s
 
   // 6. Real async scheduler: `HttpResponseMode::Sse` still returns HTTP 404 JSON on `ping` (not premature 200 SSE),
   //    and `HttpResponseMode::Auto` without `Accept: text/event-stream` upgrades on mid-call notification!
-  let app_sse = srv.mount_http(
+  let app_sse = @mcp_http.mount_http(srv, 
     @core.App::App(),
     options=@ciallo_mcp.McpHttpOptions::McpHttpOptions(
       response_mode=@ciallo_mcp.HttpResponseMode::Sse,
     ),
   )
-  let app_auto = srv.mount_http(
+  let app_auto = @mcp_http.mount_http(srv, 
     @core.App::App(),
     options=@ciallo_mcp.McpHttpOptions::McpHttpOptions(
       response_mode=@ciallo_mcp.HttpResponseMode::Auto,
@@ -1088,11 +1115,11 @@ async test "MCP audit security & protocol regressions: cursor overflow, origin s
       tg.spawn_bg(allow_failure=true, task)
     })
     let ping_sse = app_sse.fetch(
-      @http.Request::Request(
-        meth=@http.Method::Post,
+      @whttp.Request::Request(
+        meth=@whttp.Method::Post,
         url="http://localhost/mcp",
         headers=modern_http_headers("ping"),
-        body=@http.Body::Text(modern_req(9, "ping").stringify()),
+        body=@whttp.Body::Text(modern_req(9, "ping").stringify()),
       ),
       exec_ctx~,
     )
@@ -1105,18 +1132,18 @@ async test "MCP audit security & protocol regressions: cursor overflow, origin s
     )
 
     // Auto mode with NO `Accept: text/event-stream` still upgrades when handler emits progress!
-    let auto_headers = @http.Headers::Headers(entries=[
+    let auto_headers = @whttp.Headers::Headers(entries=[
       ("content-type", "application/json"),
       ("mcp-protocol-version", "2026-07-28"),
       ("mcp-method", "tools/call"),
       ("mcp-name", "noisy_tool"),
     ])
     let auto_resp = app_auto.fetch(
-      @http.Request::Request(
-        meth=@http.Method::Post,
+      @whttp.Request::Request(
+        meth=@whttp.Method::Post,
         url="http://localhost/mcp",
         headers=auto_headers,
-        body=@http.Body::Text(
+        body=@whttp.Body::Text(
           modern_req(
             10,
             "tools/call",
@@ -1140,20 +1167,20 @@ async test "MCP audit security & protocol regressions: cursor overflow, origin s
 
     // 7. PUT / PATCH / HEAD return 405 with Allow: POST; +json Content-Type rejected with 415
     let put_resp = app_auto.fetch(
-      @http.Request::Request(meth=@http.Method::Put, url="http://localhost/mcp"),
+      @whttp.Request::Request(meth=@whttp.Method::Put, url="http://localhost/mcp"),
       exec_ctx~,
     )
     assert_eq(put_resp.status, 405)
     assert_eq(put_resp.headers.get("allow"), Some("POST"))
 
     let vnd_resp = app_auto.fetch(
-      @http.Request::Request(
-        meth=@http.Method::Post,
+      @whttp.Request::Request(
+        meth=@whttp.Method::Post,
         url="http://localhost/mcp",
-        headers=@http.Headers::Headers(entries=[
+        headers=@whttp.Headers::Headers(entries=[
           ("content-type", "application/vnd.api+json"),
         ]),
-        body=@http.Body::Text("{}"),
+        body=@whttp.Body::Text("{}"),
       ),
       exec_ctx~,
     )

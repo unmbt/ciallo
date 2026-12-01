@@ -1,0 +1,26 @@
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/aqueue",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/json",
+  "unmbt/webstd/http" @whttp,
+  "unmbt/ciallo/core",
+  "unmbt/ciallo/runtime",
+  "unmbt/ciallo-mcp" @ciallo_mcp,
+  "unmbt/ciallo-mcp/protocol" @mcp_protocol,
+}
+
+import {
+  "moonbitlang/core/encoding/base64",
+  "unmbt/ciallo/openapi",
+  "unmbt/ciallo-mcp/http" @mcp_http,
+} for "test"
+
+supported_targets = "-all+native+js+wasm"
+
+options(
+  "allow-experimental-packages": [
+    "moonbitlang/core/async",
+    "moonbitlang/core/async/aqueue",
+  ],
+)

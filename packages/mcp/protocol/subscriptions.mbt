@@ -55,6 +55,7 @@ pub fn SubscriptionFilter::to_json(self : SubscriptionFilter) -> Json {
 /// Change event published onto `McpServer`'s internal event bus for
 /// `subscriptions/listen` delivery (SEP-1865).
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum ServerEvent {
   ToolsListChanged
   PromptsListChanged

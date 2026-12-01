@@ -2,6 +2,7 @@
 /// How `serve_io` / `serve_stdio` handles a 2025-era (envelope-less) opening exchange
 /// (matches `@modelcontextprotocol/server/stdio` `ServeStdioOptions.legacy`).
 #derive(Debug, Eq)
+#non_exhaustive
 pub(all) enum LegacyStdioMode {
   Serve
   Reject

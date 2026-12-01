@@ -14,7 +14,7 @@ description = "Zero-extra-code Model Context Protocol (MCP) Server and LLM Funct
 
 preferred_target = "native"
 
-supported_targets = "-all+native+js+wasm"
+supported_targets = "+native+js+wasm+wasm-gc"
 
 import {
   "unmbt/webstd@0.1.1",

@@ -1,4 +1,90 @@
 ///|
+pub using @mcp_protocol {
+  type HttpResponseMode,
+  type LegacyHttpMode,
+  type McpHttpOptions,
+}
+
+///|
+using @mcp_protocol {
+  type McpEra,
+  type McpProtocolError,
+  type McpTransport,
+  carries_valid_modern_envelope_claim,
+  envelope_claim_version,
+  err_internal_error,
+  err_invalid_params,
+  err_invalid_request,
+  err_parse_error,
+  err_resource_not_found,
+  err_server_overloaded,
+  extract_params_meta,
+  has_envelope_claim,
+  honored_subscription_filter,
+  is_json_content_type_header,
+  is_modern_protocol_version,
+  is_supported_legacy_version,
+  is_supported_modern_version,
+  make_subscription_ack,
+  make_subscription_close_result,
+  make_subscription_event_notification,
+  meta_key_client_capabilities,
+  meta_key_protocol_version,
+  modern_protocol_versions,
+  parse_subscription_filter,
+  strip_http_ows,
+  subscription_filter_accepts,
+  supported_protocol_versions,
+  validate_envelope_meta,
+  validate_host_header,
+  validate_mcp_param_headers,
+  validate_origin_header,
+  validate_standard_headers_2026,
+}
+
+///|
+using @ciallo_mcp {type McpDispatchResult, type McpServer}
+
+///|
+fn jsonrpc_err(
+  id : Json,
+  code : Int32,
+  message : String,
+  data? : Json,
+) -> Json {
+  let err_obj : Map[String, Json] = Map([
+    ("code", Json::number(code.to_double())),
+    ("message", Json::string(message)),
+  ])
+  match data {
+    Some(d) => err_obj["data"] = d
+    None => ()
+  }
+  Json::object(
+    Map([
+      ("jsonrpc", Json::string("2.0")),
+      ("id", id),
+      ("error", Json::object(err_obj)),
+    ]),
+  )
+}
+
+///|
+fn jsonrpc_from_protocol_error(id : Json, err : McpProtocolError) -> Json {
+  match err {
+    ProtocolError(code~, message~, data~) => {
+      let wire_code = if code == err_resource_not_found {
+        err_invalid_params
+      } else {
+        code
+      }
+      jsonrpc_err(id, wire_code, message, data?)
+    }
+    McpProtocolError::.. => jsonrpc_err(id, err_internal_error, "Protocol error")
+  }
+}
+
+///|
 fn is_valid_jsonrpc_id(v : Json) -> Bool {
   match v {
     String(_) => true
@@ -71,12 +157,12 @@ fn jsonrpc_http_error_response(
   message : String,
   data? : Json,
   id~ : Json = Json::null(),
-) -> @http.Response {
-  let headers = @http.Headers::Headers()
+) -> @whttp.Response {
+  let headers = @whttp.Headers::Headers()
   if http_status == 405 {
     headers.set("allow", "POST")
   }
-  @http.Response::json(
+  @whttp.Response::json(
     jsonrpc_err(id, code, message, data?),
     status=http_status,
     headers~,
@@ -88,8 +174,8 @@ fn protocol_error_http_response(
   http_status : Int32,
   err : McpProtocolError,
   id~ : Json = Json::null(),
-) -> @http.Response {
-  @http.Response::json(jsonrpc_from_protocol_error(id, err), status=http_status)
+) -> @whttp.Response {
+  @whttp.Response::json(jsonrpc_from_protocol_error(id, err), status=http_status)
 }
 
 ///|
@@ -127,7 +213,7 @@ fn extract_msg_params(msg : Json) -> Map[String, Json]? {
 /// `initialize` precedence, and header/body cross-checks).
 fn classify_inbound_http_post(
   body : Json,
-  headers : @http.Headers,
+  headers : @whttp.Headers,
 ) -> InboundHttpOutcome {
   let header_ver = headers.get("mcp-protocol-version").map(strip_http_ows)
   let header_meth = headers.get("mcp-method").map(strip_http_ows)
@@ -444,7 +530,7 @@ fn classify_inbound_http_post(
 
 ///|
 fn encode_sse_json_frame(msg : Json) -> Bytes {
-  @http.SseEvent::SseEvent(event="message", data=msg.stringify()).encode()
+  @whttp.SseEvent::SseEvent(event="message", data=msg.stringify()).encode()
 }
 
 ///|
@@ -456,18 +542,18 @@ priv enum SubStreamItem {
 ///|
 /// Opens an SEP-1865 HTTP SSE stream for a modern `subscriptions/listen` request
 /// (matching `@modelcontextprotocol/server` `createListenRouter`).
-fn McpServer::serve_http_subscription(
-  self : McpServer,
+fn serve_http_subscription(
+  server : McpServer,
   id : Json,
   params_opt : Map[String, Json]?,
   protocol_version : String,
   keep_alive_ms : Int32,
-) -> @http.Response {
-  let base_headers = @http.Headers::Headers(entries=[
+) -> @whttp.Response {
+  let base_headers = @whttp.Headers::Headers(entries=[
     ("mcp-protocol-version", protocol_version),
   ])
-  if self.active_subscription_closers.length() >= self.max_subscriptions {
-    return @http.Response::json(
+  if server.open_subscription_count() >= server.max_subscriptions() {
+    return @whttp.Response::json(
       jsonrpc_err(id, err_internal_error, "Subscription limit reached"),
       status=200,
       headers=base_headers,
@@ -475,7 +561,7 @@ fn McpServer::serve_http_subscription(
   }
   let requested = parse_subscription_filter(params_opt) catch {
     perr =>
-      return @http.Response::json(
+      return @whttp.Response::json(
         jsonrpc_from_protocol_error(id, perr),
         status=200,
         headers=base_headers,
@@ -483,10 +569,10 @@ fn McpServer::serve_http_subscription(
   }
   let honored = honored_subscription_filter(
     requested,
-    self.build_capabilities(),
+    server.capabilities_json(),
   )
 
-  let sse_headers = @http.Headers::Headers(entries=[
+  let sse_headers = @whttp.Headers::Headers(entries=[
     ("mcp-protocol-version", protocol_version),
     ("cache-control", "no-cache, no-transform"),
     ("connection", "keep-alive"),
@@ -513,7 +599,7 @@ fn McpServer::serve_http_subscription(
       queue.try_put(
         SubStreamItem::Chunk(
           encode_sse_json_frame(
-            make_subscription_close_result(id, self.server_info),
+            make_subscription_close_result(id, server.server_info()),
           ),
         ),
       ) catch {
@@ -522,7 +608,7 @@ fn McpServer::serve_http_subscription(
     )
     ignore(queue.try_put(SubStreamItem::End) catch { _ => false })
     let finished = Ref(false)
-    let stream = @http.ByteStream::ByteStream(
+    let stream = @whttp.ByteStream::ByteStream(
       next_chunk=() => {
         if finished.val {
           return None
@@ -546,11 +632,11 @@ fn McpServer::serve_http_subscription(
         queue.close(clear=true)
       },
     )
-    return @http.Response::sse(stream, status=200, headers=sse_headers)
+    return @whttp.Response::sse(stream, status=200, headers=sse_headers)
   }
 
   let closed = Ref(false)
-  let bus_id = self.subscribe_events(ev => {
+  let bus_id = server.subscribe_events(ev => {
     if !closed.val && subscription_filter_accepts(honored, ev) {
       let notif = make_subscription_event_notification(id, ev)
       ignore(
@@ -566,7 +652,7 @@ fn McpServer::serve_http_subscription(
       return
     }
     if graceful {
-      let close_frame = make_subscription_close_result(id, self.server_info)
+      let close_frame = make_subscription_close_result(id, server.server_info())
       ignore(
         queue.try_put(SubStreamItem::Chunk(encode_sse_json_frame(close_frame))) catch {
           _ => false
@@ -577,13 +663,20 @@ fn McpServer::serve_http_subscription(
       queue.close(clear=true)
     }
     closed.val = true
-    self.unsubscribe_events(bus_id)
-    self.active_subscription_closers.remove(bus_id)
+    server.unsubscribe_events(bus_id)
+    server.unregister_subscription_closer(bus_id)
   }
-  self.active_subscription_closers[bus_id] = () => teardown(true)
+  if !server.try_register_subscription_closer(bus_id, () => teardown(true)) {
+    server.unsubscribe_events(bus_id)
+    return @whttp.Response::json(
+      jsonrpc_err(id, err_internal_error, "Subscription limit reached"),
+      status=200,
+      headers=base_headers,
+    )
+  }
 
   let stream_done = Ref(false)
-  let stream = @http.ByteStream::ByteStream(
+  let stream = @whttp.ByteStream::ByteStream(
     next_chunk=() => {
       if stream_done.val {
         return None
@@ -635,27 +728,27 @@ fn McpServer::serve_http_subscription(
       teardown(false)
     },
   )
-  @http.Response::sse(stream, status=200, headers=sse_headers)
+  @whttp.Response::sse(stream, status=200, headers=sse_headers)
 }
 
 ///|
 fn make_sse_response_for_messages(
   notifications : Array[Json],
   terminal : Json,
-  resp_headers : @http.Headers,
-) -> @http.Response {
-  let events : Array[@http.SseEvent] = []
+  resp_headers : @whttp.Headers,
+) -> @whttp.Response {
+  let events : Array[@whttp.SseEvent] = []
   for n in notifications {
-    events.push(@http.SseEvent::SseEvent(event="message", data=n.stringify()))
+    events.push(@whttp.SseEvent::SseEvent(event="message", data=n.stringify()))
   }
   events.push(
-    @http.SseEvent::SseEvent(event="message", data=terminal.stringify()),
+    @whttp.SseEvent::SseEvent(event="message", data=terminal.stringify()),
   )
   let h = resp_headers.clone()
   h.set("cache-control", "no-cache, no-transform")
   h.set("x-accel-buffering", "no")
   let idx = Ref(0)
-  @http.Response::sse_events(
+  @whttp.Response::sse_events(
     () => {
       if idx.val < events.length() {
         let ev = events[idx.val]
@@ -696,8 +789,8 @@ fn extract_init_negotiated_ver(resp_opt : Json?, fallback : String) -> String {
 /// is active (fast-path JSON when no mid-call notifications are emitted; immediate SSE stream
 /// upgrade on the first mid-call notification with `: keepalive\n\n` heartbeats), falling back
 /// to deterministic buffered execution when invoked without a background scheduler.
-async fn McpServer::dispatch_with_live_sse_or_json(
-  self : McpServer,
+async fn dispatch_with_live_sse_or_json(
+  server : McpServer,
   payload : Json,
   meth : String,
   era_override : (McpEra, String),
@@ -706,8 +799,8 @@ async fn McpServer::dispatch_with_live_sse_or_json(
   keep_alive_ms : Int32,
   env : @runtime.Env,
   exec_ctx : @runtime.ExecutionContext,
-  fwd_headers : @http.Headers,
-) -> @http.Response {
+  fwd_headers : @whttp.Headers,
+) -> @whttp.Response {
   let effective_version = era_override.1
   if allow_sse && exec_ctx.has_scheduler() {
     let sse_q : @aqueue.Queue[SubStreamItem] = @aqueue.Queue::Queue(
@@ -734,7 +827,7 @@ async fn McpServer::dispatch_with_live_sse_or_json(
       }
       @async.with_task_group(bg_group => {
         let task = bg_group.spawn(allow_failure=true, () => {
-          let res = self.handle_jsonrpc_detailed(
+          let res = server.handle_jsonrpc_detailed(
             payload,
             env~,
             exec_ctx~,
@@ -801,14 +894,14 @@ async fn McpServer::dispatch_with_live_sse_or_json(
         } else {
           res.protocol_version
         }
-        let resp_headers = @http.Headers::Headers(entries=[
+        let resp_headers = @whttp.Headers::Headers(entries=[
           ("mcp-protocol-version", out_ver),
         ])
         match res.response {
-          None => @http.Response::empty(status=202, headers=resp_headers)
+          None => @whttp.Response::empty(status=202, headers=resp_headers)
           Some(rj) =>
             if res.http_status != 200 {
-              @http.Response::json(
+              @whttp.Response::json(
                 rj,
                 status=res.http_status,
                 headers=resp_headers,
@@ -816,19 +909,19 @@ async fn McpServer::dispatch_with_live_sse_or_json(
             } else if allow_sse && !allow_json {
               make_sse_response_for_messages([], rj, resp_headers)
             } else {
-              @http.Response::json(rj, status=200, headers=resp_headers)
+              @whttp.Response::json(rj, status=200, headers=resp_headers)
             }
         }
       }
       UpgradedToSse => {
-        let sse_headers = @http.Headers::Headers(entries=[
+        let sse_headers = @whttp.Headers::Headers(entries=[
           ("mcp-protocol-version", effective_version),
           ("cache-control", "no-cache, no-transform"),
           ("connection", "keep-alive"),
           ("x-accel-buffering", "no"),
         ])
         let done = Ref(false)
-        let stream = @http.ByteStream::ByteStream(
+        let stream = @whttp.ByteStream::ByteStream(
           next_chunk=() => {
             if done.val {
               return None
@@ -876,13 +969,13 @@ async fn McpServer::dispatch_with_live_sse_or_json(
             sse_q.close(clear=true)
           },
         )
-        @http.Response::sse(stream, status=200, headers=sse_headers)
+        @whttp.Response::sse(stream, status=200, headers=sse_headers)
       }
     }
   } else {
     let emitted_notifications : Array[Json] = []
     let detailed = if allow_sse {
-      self.handle_jsonrpc_detailed(
+      server.handle_jsonrpc_detailed(
         payload,
         env~,
         exec_ctx~,
@@ -892,7 +985,7 @@ async fn McpServer::dispatch_with_live_sse_or_json(
         on_notification=n => emitted_notifications.push(n),
       )
     } else {
-      self.handle_jsonrpc_detailed(
+      server.handle_jsonrpc_detailed(
         payload,
         env~,
         exec_ctx~,
@@ -906,14 +999,14 @@ async fn McpServer::dispatch_with_live_sse_or_json(
     } else {
       detailed.protocol_version
     }
-    let resp_headers = @http.Headers::Headers(entries=[
+    let resp_headers = @whttp.Headers::Headers(entries=[
       ("mcp-protocol-version", out_ver),
     ])
     match detailed.response {
-      None => @http.Response::empty(status=202, headers=resp_headers)
+      None => @whttp.Response::empty(status=202, headers=resp_headers)
       Some(resp_json) =>
         if detailed.http_status != 200 {
-          @http.Response::json(
+          @whttp.Response::json(
             resp_json,
             status=detailed.http_status,
             headers=resp_headers,
@@ -924,7 +1017,7 @@ async fn McpServer::dispatch_with_live_sse_or_json(
             emitted_notifications, resp_json, resp_headers,
           )
         } else {
-          @http.Response::json(resp_json, status=200, headers=resp_headers)
+          @whttp.Response::json(resp_json, status=200, headers=resp_headers)
         }
     }
   }
@@ -932,9 +1025,9 @@ async fn McpServer::dispatch_with_live_sse_or_json(
 
 ///|
 fn check_origin_and_host(
-  req_headers : @http.Headers,
+  req_headers : @whttp.Headers,
   options : McpHttpOptions,
-) -> @http.Response? {
+) -> @whttp.Response? {
   match options.allowed_hosts {
     Some(hosts) =>
       match validate_host_header(req_headers.get("host"), hosts) {
@@ -972,13 +1065,13 @@ fn check_origin_and_host(
 /// - Supports both `LegacyHttpMode::Stateless` (default 2025-11-25 fallback) and `LegacyHttpMode::Reject`
 ///   (modern-only strict).
 fn method_not_allowed_mcp_response(
-  req_headers : @http.Headers,
+  req_headers : @whttp.Headers,
   options : McpHttpOptions,
-) -> @http.Response {
+) -> @whttp.Response {
   match check_origin_and_host(req_headers, options) {
     Some(rej) => rej
     None => {
-      let resp_headers = @http.Headers::Headers(entries=[("allow", "POST")])
+      let resp_headers = @whttp.Headers::Headers(entries=[("allow", "POST")])
       let body = Json::object(
         Map([
           ("jsonrpc", Json::string("2.0")),
@@ -994,14 +1087,16 @@ fn method_not_allowed_mcp_response(
           ("id", Json::null()),
         ]),
       )
-      @http.Response::json(body, status=405, headers=resp_headers)
+      @whttp.Response::json(body, status=405, headers=resp_headers)
     }
   }
 }
 
 ///|
-pub fn McpServer::mount_http(
-  self : McpServer,
+/// Mounts an `McpServer` onto a `@core.App` as a production Streamable HTTP + SSE endpoint
+/// supporting both MCP `2025-11-25` and `2026-07-28` eras (symmetric with `unmbt/ciallo-mcp/stdio`).
+pub fn mount_http(
+  server : McpServer,
   target_app : @core.App,
   path~ : String = "/mcp",
   options~ : McpHttpOptions = McpHttpOptions::McpHttpOptions(),
@@ -1019,7 +1114,7 @@ pub fn McpServer::mount_http(
   .patch(path, ctx => {
     method_not_allowed_mcp_response(ctx.request().headers, options)
   })
-  .route(@http.Method::Head, path, ctx => {
+  .route(@whttp.Method::Head, path, ctx => {
     method_not_allowed_mcp_response(ctx.request().headers, options)
   })
   .post(path, ctx => {
@@ -1044,7 +1139,7 @@ pub fn McpServer::mount_http(
     }
     let body_text = match body_text_res {
       Ok(t) => t
-      Err(@http.StreamError::PayloadTooLarge(_)) =>
+      Err(@whttp.StreamError::PayloadTooLarge(_)) =>
         return jsonrpc_http_error_response(
           413,
           err_server_overloaded,
@@ -1091,7 +1186,7 @@ pub fn McpServer::mount_http(
           )
         }
         ignore(
-          self.handle_jsonrpc_detailed(
+          server.handle_jsonrpc_detailed(
             message,
             env=ctx.env(),
             exec_ctx=ctx.exec_ctx(),
@@ -1100,10 +1195,10 @@ pub fn McpServer::mount_http(
             era_override=(McpEra::Modern, claimed_version),
           ),
         )
-        let resp_headers = @http.Headers::Headers(entries=[
+        let resp_headers = @whttp.Headers::Headers(entries=[
           ("mcp-protocol-version", claimed_version),
         ])
-        @http.Response::empty(status=202, headers=resp_headers)
+        @whttp.Response::empty(status=202, headers=resp_headers)
       }
       ModernRequest(message~, claimed_version~) => {
         let req_id = echoable_request_id(message)
@@ -1140,7 +1235,7 @@ pub fn McpServer::mount_http(
 
         // Gate C: entry-handled `subscriptions/listen` SSE stream (SEP-1865)
         if meth == "subscriptions/listen" {
-          return self.serve_http_subscription(
+          return serve_http_subscription(server, 
             req_id,
             params_opt,
             claimed_version,
@@ -1154,7 +1249,7 @@ pub fn McpServer::mount_http(
             Some(p) =>
               match p.get("name") {
                 Some(String(tool_name)) =>
-                  match self.tool_input_schema_json(tool_name) {
+                  match server.tool_input_schema_json(tool_name) {
                     Some(input_schema) => {
                       let args_map : Map[String, Json] = match
                         p.get("arguments") {
@@ -1187,14 +1282,15 @@ pub fn McpServer::mount_http(
         // always upgrades on the first mid-call notification regardless of `Accept`.
         let allow_sse = match options.response_mode {
           HttpResponseMode::Json => false
-          HttpResponseMode::Sse | HttpResponseMode::Auto => true
+          HttpResponseMode::Sse | HttpResponseMode::Auto | HttpResponseMode::.. =>
+            true
         }
         let allow_json = match options.response_mode {
           HttpResponseMode::Sse => false
           HttpResponseMode::Json => true
-          HttpResponseMode::Auto => accepts_json
+          HttpResponseMode::Auto | HttpResponseMode::.. => accepts_json
         }
-        self.dispatch_with_live_sse_or_json(
+        dispatch_with_live_sse_or_json(server, 
           message,
           meth,
           (McpEra::Modern, claimed_version),
@@ -1210,7 +1306,7 @@ pub fn McpServer::mount_http(
         if options.legacy_mode == LegacyHttpMode::Reject {
           match reason {
             LegacyRouteReason::Notification =>
-              return @http.Response::empty(status=202)
+              return @whttp.Response::empty(status=202)
             LegacyRouteReason::Batch =>
               return jsonrpc_http_error_response(
                 400, err_invalid_request, "Bad Request: JSON-RPC batches are not supported by this endpoint",
@@ -1235,7 +1331,7 @@ pub fn McpServer::mount_http(
           Some(hv) => {
             let trimmed = strip_http_ows(hv)
             if trimmed.is_empty() {
-              self.protocol_version
+              server.protocol_version()
             } else if is_supported_legacy_version(trimmed) {
               trimmed
             } else {
@@ -1249,16 +1345,16 @@ pub fn McpServer::mount_http(
               )
             }
           }
-          None => self.protocol_version
+          None => server.protocol_version()
         }
 
         // Legacy stateless serving
         match reason {
           LegacyRouteReason::ResponseMsg => {
-            let resp_headers = @http.Headers::Headers(entries=[
+            let resp_headers = @whttp.Headers::Headers(entries=[
               ("mcp-protocol-version", header_leg_ver),
             ])
-            @http.Response::empty(status=202, headers=resp_headers)
+            @whttp.Response::empty(status=202, headers=resp_headers)
           }
           LegacyRouteReason::Batch => {
             let items = match payload {
@@ -1288,7 +1384,7 @@ pub fn McpServer::mount_http(
               if is_jsonrpc_response_msg(item) {
                 continue
               }
-              let res = self.handle_jsonrpc_detailed(
+              let res = server.handle_jsonrpc_detailed(
                 item,
                 env=ctx.env(),
                 exec_ctx=ctx.exec_ctx(),
@@ -1301,13 +1397,13 @@ pub fn McpServer::mount_http(
                 None => ()
               }
             }
-            let resp_headers = @http.Headers::Headers(entries=[
+            let resp_headers = @whttp.Headers::Headers(entries=[
               ("mcp-protocol-version", header_leg_ver),
             ])
             if responses.is_empty() {
-              @http.Response::empty(status=202, headers=resp_headers)
+              @whttp.Response::empty(status=202, headers=resp_headers)
             } else {
-              @http.Response::json(
+              @whttp.Response::json(
                 Json::array(responses),
                 status=200,
                 headers=resp_headers,
@@ -1326,14 +1422,14 @@ pub fn McpServer::mount_http(
             let leg_allow_sse = match options.response_mode {
               HttpResponseMode::Json => false
               HttpResponseMode::Sse => true
-              HttpResponseMode::Auto => accepts_sse
+              HttpResponseMode::Auto | HttpResponseMode::.. => accepts_sse
             }
             let leg_allow_json = match options.response_mode {
               HttpResponseMode::Sse => false
               HttpResponseMode::Json => true
-              HttpResponseMode::Auto => accepts_json
+              HttpResponseMode::Auto | HttpResponseMode::.. => accepts_json
             }
-            self.dispatch_with_live_sse_or_json(
+            dispatch_with_live_sse_or_json(server, 
               payload,
               leg_meth,
               (McpEra::Legacy, header_leg_ver),

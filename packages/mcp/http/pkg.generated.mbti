@@ -1,0 +1,24 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-mcp/http"
+
+import {
+  "unmbt/ciallo-mcp",
+  "unmbt/ciallo-mcp/protocol",
+  "unmbt/ciallo/core",
+}
+
+// Values
+pub fn mount_http(@ciallo-mcp.McpServer, @core.App, path? : String, options? : @protocol.McpHttpOptions) -> @core.App raise @core.AppBuildError
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+pub using @protocol {type HttpResponseMode}
+
+pub using @protocol {type LegacyHttpMode}
+
+pub using @protocol {type McpHttpOptions}
+
+// Traits

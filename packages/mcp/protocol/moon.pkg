@@ -1,0 +1,14 @@
+import {
+  "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/json",
+  "unmbt/webstd/crypto",
+  "unmbt/webstd/http",
+  "unmbt/webstd/url",
+  "unmbt/ciallo/openapi",
+  "unmbt/ciallo/schema",
+}
+
+import {
+  "unmbt/ciallo-mcp/protocol" @mcp_protocol,
+} for "test"

@@ -19,3 +19,4 @@ ADR 文件记录影响多个模块或开发阶段的关键架构决策。修改�
 | [ADR-013](013-canonical-spelling-only-and-http-error-helpers.md) | 严格统一规范类型拼写（废除 `Int`/`UInt`/`Option[T]` 旧拼写双拼写兼容）与补齐 `HttpError` 11 个 `#callsite` 构造辅助函数 | Accepted |
 | [ADR-014](014-mcp-stdio-server-and-stderr-logging.md) | 生产级 MCP Stdio Server 子包分层（`unmbt/ciallo-mcp/stdio`）、三段式并发取消传播与 `ciallo-log` `StderrSink` `stdout` 零污染防线 | Accepted |
 | [ADR-015](015-full-mcp-2025-protocol-primitives.md) | 完整 MCP `2025-11-25` + `server/discover` 协议原语、纯独立 `McpServer` 与 Node.js / Bun `--target js` 全端 Stdio & HTTP 交付 | Accepted |
+| [ADR-016](016-mcp-2026-protocol-layering-and-four-target-core.md) | MCP `2026-07-28` 双纪元协议栈、四目标纯协议核分层（`protocol` 含 `wasm-gc` + 根包引擎 + `http`/`stdio` 对称子包）与多端运行时加固 | Accepted |
