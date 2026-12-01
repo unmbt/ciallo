@@ -28,11 +28,12 @@ extern "js" fn js_start_http_server(
   #|     },
   #|   });
   #|
-  #|   // 1. Bun runtime fast path (native Bun.serve)
+  #|   // 1. Bun runtime fast path (native Bun.serve; idleTimeout=255 prevents 10s default from killing SSE streams)
   #|   if (typeof globalThis.Bun !== "undefined" && typeof globalThis.Bun.serve === "function") {
   #|     const srv = globalThis.Bun.serve({
   #|       hostname: host,
   #|       port,
+  #|       idleTimeout: 255,
   #|       fetch(req) {
   #|         return handler(req, getEnv(), makeExecCtx());
   #|       },
@@ -53,7 +54,8 @@ extern "js" fn js_start_http_server(
   #|   const server = http.createServer(async (nodeReq, nodeRes) => {
   #|     try {
   #|       const method = (nodeReq.method || "GET").toUpperCase();
-  #|       const reqHost = nodeReq.headers.host || `${host}:${actualPort}`;
+  #|       const formattedHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  #|       const reqHost = nodeReq.headers.host || `${formattedHost}:${actualPort}`;
   #|       const url = `http://${reqHost}${nodeReq.url || "/"}`;
   #|       const headers = new Headers();
   #|       for (const [k, v] of Object.entries(nodeReq.headers)) {
@@ -100,21 +102,45 @@ extern "js" fn js_start_http_server(
   #|       nodeRes.writeHead(webResp.status, outHeaders);
   #|       if (webResp.body) {
   #|         const reader = webResp.body.getReader();
+  #|         let clientClosed = false;
+  #|         let resolveDrain = null;
+  #|         const onClose = () => {
+  #|           if (!nodeRes.writableEnded && !clientClosed) {
+  #|             clientClosed = true;
+  #|             reader.cancel("client_disconnected").catch(() => {});
+  #|             if (resolveDrain) {
+  #|               const fn = resolveDrain;
+  #|               resolveDrain = null;
+  #|               fn();
+  #|             }
+  #|           }
+  #|         };
+  #|         nodeReq.on("close", onClose);
+  #|         nodeRes.on("close", onClose);
   #|         try {
-  #|           while (true) {
+  #|           while (!clientClosed) {
   #|             const { done, value } = await reader.read();
-  #|             if (done) break;
+  #|             if (done || clientClosed) break;
   #|             if (value && value.byteLength > 0) {
   #|               if (!nodeRes.write(value)) {
-  #|                 await new Promise((r) => nodeRes.once("drain", r));
+  #|                 await new Promise((r) => {
+  #|                   if (clientClosed) { r(); return; }
+  #|                   resolveDrain = r;
+  #|                   nodeRes.once("drain", () => {
+  #|                     if (resolveDrain === r) resolveDrain = null;
+  #|                     r();
+  #|                   });
+  #|                 });
   #|               }
   #|             }
   #|           }
   #|         } finally {
+  #|           nodeReq.off("close", onClose);
+  #|           nodeRes.off("close", onClose);
   #|           try { reader.releaseLock(); } catch (_) {}
   #|         }
   #|       }
-  #|       nodeRes.end();
+  #|       if (!nodeRes.writableEnded) nodeRes.end();
   #|     } catch (err) {
   #|       if (!nodeRes.headersSent) {
   #|         nodeRes.writeHead(500, { "content-type": "text/plain" });
@@ -183,6 +209,7 @@ pub async fn serve(
 ) -> JsHttpServer {
   ignore(app.freeze())
   app.start_lifecycles()
+  errdefer @async.protect_from_cancel(() => app.stop_lifecycles())
   let handler = to_fetch_handler(app, env_mapper?)
   let handle = js_start_http_server(host, port, handler).wait()
   let actual_port = js_server_port(handle)

@@ -635,8 +635,11 @@ pub fn McpServer::remove_tool(self : McpServer, name : String) -> Bool {
   let mut removed = false
   match self.custom_tool_index.get(name) {
     Some(idx) => {
-      self.custom_tools[idx].enabled = false
-      self.custom_tool_index.remove(name)
+      ignore(self.custom_tools.remove(idx))
+      self.custom_tool_index.clear()
+      for i = 0; i < self.custom_tools.length(); i = i + 1 {
+        self.custom_tool_index[self.custom_tools[i].name] = i
+      }
       removed = true
     }
     None => ()
@@ -644,6 +647,11 @@ pub fn McpServer::remove_tool(self : McpServer, name : String) -> Bool {
   if self.tool_index.contains(name) {
     self.tool_index.remove(name)
     self.app_tool_enabled.remove(name)
+    for i = self.tools.length() - 1; i >= 0; i = i - 1 {
+      if self.tools[i].name == name {
+        ignore(self.tools.remove(i))
+      }
+    }
     removed = true
   }
   if removed {
@@ -695,8 +703,11 @@ pub fn McpServer::set_resource_enabled(
 pub fn McpServer::remove_resource(self : McpServer, uri : String) -> Bool {
   match self.resource_index.get(uri) {
     Some(idx) => {
-      self.resources[idx].enabled = false
-      self.resource_index.remove(uri)
+      ignore(self.resources.remove(idx))
+      self.resource_index.clear()
+      for i = 0; i < self.resources.length(); i = i + 1 {
+        self.resource_index[self.resources[i].info.uri] = i
+      }
       self.emit_notification("notifications/resources/list_changed")
       self.publish_event(ServerEvent::ResourcesListChanged)
       true
@@ -761,8 +772,11 @@ pub fn McpServer::remove_resource_template(
 ) -> Bool {
   match self.template_index.get(uri_template) {
     Some(idx) => {
-      self.resource_templates[idx].enabled = false
-      self.template_index.remove(uri_template)
+      ignore(self.resource_templates.remove(idx))
+      self.template_index.clear()
+      for i = 0; i < self.resource_templates.length(); i = i + 1 {
+        self.template_index[self.resource_templates[i].info.uri_template] = i
+      }
       self.emit_notification("notifications/resources/list_changed")
       self.publish_event(ServerEvent::ResourcesListChanged)
       true
@@ -830,8 +844,11 @@ pub fn McpServer::set_prompt_enabled(
 pub fn McpServer::remove_prompt(self : McpServer, name : String) -> Bool {
   match self.prompt_index.get(name) {
     Some(idx) => {
-      self.prompts[idx].enabled = false
-      self.prompt_index.remove(name)
+      ignore(self.prompts.remove(idx))
+      self.prompt_index.clear()
+      for i = 0; i < self.prompts.length(); i = i + 1 {
+        self.prompt_index[self.prompts[i].name] = i
+      }
       self.emit_notification("notifications/prompts/list_changed")
       self.publish_event(ServerEvent::PromptsListChanged)
       true
@@ -907,7 +924,10 @@ fn parse_cursor(
   match params_opt {
     Some(p) =>
       match p.get("cursor") {
-        Some(String(c)) if !c.is_empty() => {
+        Some(String(c)) => {
+          if c.is_empty() {
+            raise McpProtocolError::invalid_params("Invalid pagination cursor")
+          }
           let raw = @base64.decode(c) catch {
             _ =>
               raise McpProtocolError::invalid_params(
@@ -920,7 +940,7 @@ fn parse_cursor(
                 "Invalid pagination cursor",
               )
           }
-          let mut n = 0
+          let mut n : Int32 = 0
           if txt.is_empty() {
             raise McpProtocolError::invalid_params("Invalid pagination cursor")
           }
@@ -930,7 +950,13 @@ fn parse_cursor(
                 "Invalid pagination cursor",
               )
             }
-            n = n * 10 + (ch.to_int() - '0'.to_int())
+            let digit = ch.to_int() - '0'.to_int()
+            if n > 214748364 || (n == 214748364 && digit > 7) {
+              raise McpProtocolError::invalid_params(
+                "Invalid pagination cursor",
+              )
+            }
+            n = n * 10 + digit
           }
           n
         }
@@ -953,10 +979,15 @@ fn paginate_json_array(
   page_size : Int32,
 ) -> (Array[Json], String?) {
   let total = items.length()
-  if offset >= total {
+  if offset < 0 || offset >= total {
     return ([], None)
   }
-  let end = if offset + page_size < total { offset + page_size } else { total }
+  let safe_page_size = if page_size > 0 { page_size } else { 1 }
+  let end = if total - offset > safe_page_size {
+    offset + safe_page_size
+  } else {
+    total
+  }
   let page : Array[Json] = []
   for i = offset; i < end; i = i + 1 {
     page.push(items[i])
@@ -1139,7 +1170,14 @@ fn build_request_for_tool(
     } else if s.has_prefix("*") && s.length() > 1 {
       let key = s[1:].to_owned()
       let val = match args.get(key) {
-        Some(v) => json_scalar_to_string(v)
+        Some(v) => {
+          let raw_wild = json_scalar_to_string(v)
+          let enc_parts : Array[String] = []
+          for part in raw_wild.split("/") {
+            enc_parts.push(@url.percent_encode(part.to_owned()))
+          }
+          enc_parts.join("/")
+        }
         None => ""
       }
       path_segs.push(val)
@@ -1174,8 +1212,24 @@ fn build_request_for_tool(
     "http://mcp.local\{resolved_path}?\{q_parts.join("&")}"
   }
 
-  // 3. Build JSON body
-  let headers = base_headers.clone()
+  // 3. Build JSON body (strip outer `/mcp` HTTP transport headers to prevent leaking POST headers into inner routes)
+  let clean_entries : Array[(String, String)] = []
+  for pair in base_headers.entries() {
+    let lk = pair.0.to_lower()
+    if lk == "content-length" ||
+      lk == "content-type" ||
+      lk == "transfer-encoding" ||
+      lk == "host" ||
+      lk == "accept" ||
+      lk == "mcp-protocol-version" ||
+      lk == "mcp-method" ||
+      lk == "mcp-name" ||
+      lk.has_prefix("mcp-param-") {
+      continue
+    }
+    clean_entries.push((pair.0, pair.1))
+  }
+  let headers = @http.Headers::Headers(entries=clean_entries)
   let body : @http.Body = if tool.body_is_wrapped {
     match args.get("body") {
       Some(b) => {
@@ -1256,17 +1310,26 @@ async fn consume_streaming_response(
   }
 
   let mut exceeded = false
+  let mut stream_err : String? = None
   match resp.body {
     @http.Body::Stream(bs) =>
       while true {
-        match (bs.next_chunk)() {
-          Some(chunk) =>
+        let next_res : Result[Bytes?, Error] = Ok((bs.next_chunk)()) catch {
+          err => Err(err)
+        }
+        match next_res {
+          Ok(Some(chunk)) =>
             if !process_chunk(chunk) {
               (bs.cancel)("max_response_bytes exceeded")
               exceeded = true
               break
             }
-          None => break
+          Ok(None) => break
+          Err(err) => {
+            (bs.cancel)("stream error")
+            stream_err = Some("\{Repr(err)}")
+            break
+          }
         }
       }
     @http.Body::Bytes(b) => if !process_chunk(b) { exceeded = true }
@@ -1275,6 +1338,14 @@ async fn consume_streaming_response(
         exceeded = true
       }
     @http.Body::Empty => ()
+  }
+  match stream_err {
+    Some(msg) =>
+      return CallToolResult::text(
+        "Tool streaming response error: \{msg}",
+        is_error=true,
+      )
+    None => ()
   }
   if exceeded {
     return CallToolResult::text(
@@ -1630,17 +1701,26 @@ pub async fn McpServer::handle_jsonrpc_detailed(
   let id_opt = obj.get("id")
   let params_opt : Map[String, Json]? = match obj.get("params") {
     Some(Object(p)) => Some(p)
-    _ => None
-  }
-  let params_meta_opt = extract_params_meta(params_opt)
-  let meta_opt : Map[String, Json]? = match params_meta_opt {
-    Some(m) => Some(m)
-    None =>
-      match obj.get("_meta") {
-        Some(Object(m)) => Some(m)
-        _ => None
+    Some(Null) | None => None
+    Some(_) =>
+      return {
+        response: Some(
+          jsonrpc_err(
+            id_opt.unwrap_or(Json::null()),
+            err_invalid_params,
+            "Invalid params: params must be an object",
+          ),
+        ),
+        http_status: 400,
+        protocol_version: self.negotiated_version,
+        era: match era_override {
+          Some((e, _)) => e
+          None => McpEra::Legacy
+        },
       }
   }
+  let params_meta_opt = extract_params_meta(params_opt)
+  let meta_opt = params_meta_opt
 
   // Notifications have no `id`
   if id_opt is None {
@@ -1855,7 +1935,11 @@ async fn McpServer::dispatch_request_method(
   request_client? : async (String, Json?) -> Json raise McpProtocolError,
 ) -> (Json?, Int32, CacheHint?) {
   let progress_token : Json? = match meta_opt {
-    Some(m) => m.get("progressToken")
+    Some(m) =>
+      match m.get("progressToken") {
+        Some(String(_) as pt) | Some(Number(_, ..) as pt) => Some(pt)
+        _ => None
+      }
     None => None
   }
   let client_info : Json? = match meta_opt {
@@ -1874,21 +1958,66 @@ async fn McpServer::dispatch_request_method(
       }
     None => None
   }
-  let input_responses : Map[String, Json]? = match params_opt {
-    Some(p) =>
-      match p.get("inputResponses") {
-        Some(Object(ir)) => Some(ir)
-        _ => None
-      }
-    None => None
+  let is_modern = era == McpEra::Modern
+  // Only Modern (2026-07-28+) requests may carry MRTR `inputResponses` / `requestState`;
+  // reject malformed types on Modern and ignore forged fields on Legacy.
+  let input_responses : Map[String, Json]? = if is_modern {
+    match params_opt {
+      Some(p) =>
+        match p.get("inputResponses") {
+          Some(Object(ir)) => {
+            let clean : Map[String, Json] = Map([])
+            ir.each((k, v) => {
+              match v {
+                Object(_) => clean[k] = v
+                _ => ()
+              }
+            })
+            Some(clean)
+          }
+          Some(Null) | None => None
+          Some(_) =>
+            return (
+              Some(
+                jsonrpc_err(
+                  id, err_invalid_params, "Invalid params: inputResponses must be an object",
+                ),
+              ),
+              200,
+              None,
+            )
+        }
+      None => None
+    }
+  } else {
+    None
   }
-  let request_state : String? = match params_opt {
-    Some(p) =>
-      match p.get("requestState") {
-        Some(String(rs)) => Some(rs)
-        _ => None
-      }
-    None => None
+  let request_state : String? = if is_modern {
+    match params_opt {
+      Some(p) =>
+        match p.get("requestState") {
+          Some(String(rs)) => Some(rs)
+          Some(Null) | None => None
+          Some(_) =>
+            return (
+              Some(
+                jsonrpc_err(
+                  id,
+                  err_invalid_params,
+                  "Invalid or expired requestState",
+                  data=Json::object(
+                    Map([("reason", Json::string("invalid_request_state"))]),
+                  ),
+                ),
+              ),
+              200,
+              None,
+            )
+        }
+      None => None
+    }
+  } else {
+    None
   }
   let effective_headers = headers.clone()
   match meta_opt {
@@ -1938,7 +2067,6 @@ async fn McpServer::dispatch_request_method(
     get_min_log_level: () => self.min_log_level,
   }
   let op_hint = self.cache_hints.get(meth)
-  let is_modern = era == McpEra::Modern
   let max_input_rounds = 10
 
   // Verify echoed `params.requestState` if a verifier is configured (MRTR security MUST)
@@ -1989,6 +2117,15 @@ async fn McpServer::dispatch_request_method(
       (Some(jsonrpc_ok(id, Json::object(res))), 200, None)
     }
     "server/discover" => {
+      if !is_modern {
+        return (
+          Some(
+            jsonrpc_err(id, err_method_not_found, "Method not found: \{meth}"),
+          ),
+          200,
+          None,
+        )
+      }
       // Exact MCP 2026-07-28 PR #3002 `DiscoverResult` shape:
       // `supportedVersions`, `capabilities`, `instructions?`
       // (`resultType`, `ttlMs`, `cacheScope`, and `_meta["io.modelcontextprotocol/serverInfo"]`
@@ -2138,7 +2275,15 @@ async fn McpServer::dispatch_request_method(
                   }
                 }
                 return (
-                  Some(jsonrpc_ok(id, result.to_json_for_era(is_modern~))),
+                  Some(
+                    jsonrpc_ok(
+                      id,
+                      result.to_json_for_era(
+                        is_modern~,
+                        output_schema?=ct.output_schema,
+                      ),
+                    ),
+                  ),
                   200,
                   None,
                 )
@@ -2205,6 +2350,17 @@ async fn McpServer::dispatch_request_method(
                 }
                 ignore(message)
                 ignore(data)
+                if is_modern && code == err_url_elicitation_required {
+                  return (
+                    Some(
+                      jsonrpc_err(
+                        id, err_internal_error, "UrlElicitationRequired (-32042) is not available on protocol revision 2026-07-28; raise InputRequired with InputRequest::UrlElicitation instead",
+                      ),
+                    ),
+                    500,
+                    None,
+                  )
+                }
                 let st = http_status_for_modern_error(code, false)
                 return (
                   Some(jsonrpc_from_protocol_error(id, perr)),
@@ -2281,7 +2437,26 @@ async fn McpServer::dispatch_request_method(
             None,
           )
       }
-      let resp = app.fetch(req, env=bound_env, exec_ctx~)
+      let resp = app.fetch(req, env=bound_env, exec_ctx~) catch {
+        err => {
+          if !exec_ctx.has_scheduler() {
+            exec_ctx.drain_background()
+          }
+          return (
+            Some(
+              jsonrpc_ok(
+                id,
+                CallToolResult::text(
+                  "Tool execution error: \{Repr(err)}",
+                  is_error=true,
+                ).to_json_for_era(is_modern~),
+              ),
+            ),
+            200,
+            None,
+          )
+        }
+      }
       let ct_mime = extract_mime_base(
         resp.headers.get("content-type").unwrap_or(""),
       )
@@ -2351,7 +2526,19 @@ async fn McpServer::dispatch_request_method(
       if !exec_ctx.has_scheduler() {
         exec_ctx.drain_background()
       }
-      (Some(jsonrpc_ok(id, tool_result.to_json_for_era(is_modern~))), 200, None)
+      (
+        Some(
+          jsonrpc_ok(
+            id,
+            tool_result.to_json_for_era(
+              is_modern~,
+              output_schema?=tool.output_schema,
+            ),
+          ),
+        ),
+        200,
+        None,
+      )
     }
     "resources/list" => {
       let offset = parse_cursor(params_opt) catch {
@@ -2502,6 +2689,17 @@ async fn McpServer::dispatch_request_method(
                 if !exec_ctx.has_scheduler() {
                   exec_ctx.drain_background()
                 }
+                if is_modern && code == err_url_elicitation_required {
+                  return (
+                    Some(
+                      jsonrpc_err(
+                        id, err_internal_error, "UrlElicitationRequired (-32042) is not available on protocol revision 2026-07-28; raise InputRequired with InputRequest::UrlElicitation instead",
+                      ),
+                    ),
+                    500,
+                    None,
+                  )
+                }
                 let st = http_status_for_modern_error(code, false)
                 return (
                   Some(jsonrpc_from_protocol_error(id, perr)),
@@ -2603,6 +2801,17 @@ async fn McpServer::dispatch_request_method(
                   Err(McpProtocolError::ProtocolError(code~, ..) as perr) => {
                     if !exec_ctx.has_scheduler() {
                       exec_ctx.drain_background()
+                    }
+                    if is_modern && code == err_url_elicitation_required {
+                      return (
+                        Some(
+                          jsonrpc_err(
+                            id, err_internal_error, "UrlElicitationRequired (-32042) is not available on protocol revision 2026-07-28; raise InputRequired with InputRequest::UrlElicitation instead",
+                          ),
+                        ),
+                        500,
+                        None,
+                      )
                     }
                     let st = http_status_for_modern_error(code, false)
                     return (
@@ -2864,6 +3073,17 @@ async fn McpServer::dispatch_request_method(
           Err(McpProtocolError::ProtocolError(code~, ..) as perr) => {
             if !exec_ctx.has_scheduler() {
               exec_ctx.drain_background()
+            }
+            if is_modern && code == err_url_elicitation_required {
+              return (
+                Some(
+                  jsonrpc_err(
+                    id, err_internal_error, "UrlElicitationRequired (-32042) is not available on protocol revision 2026-07-28; raise InputRequired with InputRequest::UrlElicitation instead",
+                  ),
+                ),
+                500,
+                None,
+              )
             }
             let st = http_status_for_modern_error(code, false)
             return (
@@ -3131,17 +3351,27 @@ async fn McpServer::dispatch_request_method(
       }
     }
     "subscriptions/listen" =>
-      // Direct `handle_jsonrpc` calls without a streaming transport cannot open a persistent subscription stream.
-      // Streamable HTTP (`mount_http`) and Stdio (`serve_io`) intercept `subscriptions/listen` before reaching here.
-      (
-        Some(
-          jsonrpc_err(
-            id, err_internal_error, "subscriptions/listen requires a streaming transport (mount_http or serve_io)",
+      if !is_modern {
+        (
+          Some(
+            jsonrpc_err(id, err_method_not_found, "Method not found: \{meth}"),
           ),
-        ),
-        200,
-        None,
-      )
+          200,
+          None,
+        )
+      } else {
+        // Direct `handle_jsonrpc` calls without a streaming transport cannot open a persistent subscription stream.
+        // Streamable HTTP (`mount_http`) and Stdio (`serve_io`) intercept `subscriptions/listen` before reaching here.
+        (
+          Some(
+            jsonrpc_err(
+              id, err_internal_error, "subscriptions/listen requires a streaming transport (mount_http or serve_io)",
+            ),
+          ),
+          200,
+          None,
+        )
+      }
     _ =>
       (
         Some(jsonrpc_err(id, err_method_not_found, "Method not found: \{meth}")),

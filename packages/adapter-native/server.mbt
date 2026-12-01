@@ -44,6 +44,7 @@ priv struct ServerState {
   mut shutting_down : Bool
   mut in_flight : Int32
   drain_cond : @async.Cond
+  shutdown_cond : @async.Cond
   idle_conns : Map[Int32, @std_http.ServerConnection]
   mut next_conn_id : Int32
 }
@@ -485,7 +486,10 @@ async fn handle_connection(
         None => ()
       }
     }
-    // Stage B: in-flight shielded execution
+    // Stage B: in-flight shielded execution (ADR-012 Iron Rule ③: spawn a NON-SHIELDED
+    // child coroutine for `handle_single_request` so `request_timeout_ms` and SSE
+    // `: keepalive` `with_timeout_opt` are never suppressed, and enforce `shutdown_timeout_ms`
+    // deadline on infinite streaming responses during SIGINT/SIGTERM shutdown).
     state.in_flight = state.in_flight + 1
     let should_close = @async.protect_from_cancel(() => {
       defer {
@@ -494,9 +498,28 @@ async fn handle_connection(
           state.drain_cond.broadcast()
         }
       }
-      handle_single_request(
-        app, conn, req_hdr, base_env, options, listen_addr, state,
-      )
+      let mut res = true
+      @async.with_task_group(shield_group => {
+        let req_task = shield_group.spawn(allow_failure=true, () => {
+          handle_single_request(
+            app, conn, req_hdr, base_env, options, listen_addr, state,
+          )
+        })
+        shield_group.spawn_bg(no_wait=true, allow_failure=true, () => {
+          while !state.shutting_down {
+            state.shutdown_cond.wait()
+          }
+          if options.shutdown_timeout_ms > 0 {
+            @async.sleep(options.shutdown_timeout_ms)
+          }
+          req_task.cancel()
+          conn.close()
+        })
+        res = req_task.wait() catch { _ => true }
+      }) catch {
+        _ => res = true
+      }
+      res
     })
     if should_close || state.shutting_down {
       break
@@ -547,6 +570,7 @@ pub async fn serve_with_ws(
     shutting_down: false,
     in_flight: 0,
     drain_cond: @async.Cond::Cond(),
+    shutdown_cond: @async.Cond::Cond(),
     idle_conns: Map([]),
     next_conn_id: 1,
   }
@@ -556,6 +580,7 @@ pub async fn serve_with_ws(
   // for independent bounded drain and bounded reverse stop_lifecycles (breaking protect_from_cancel shield!)
   defer @async.protect_from_cancel(() => {
     state.shutting_down = true
+    state.shutdown_cond.broadcast()
     server.close()
     let to_close : Array[@std_http.ServerConnection] = []
     state.idle_conns.each((_id, c) => to_close.push(c))
@@ -592,6 +617,16 @@ pub async fn serve_with_ws(
   })
 
   @async.with_task_group(conn_group => {
+    defer {
+      state.shutting_down = true
+      state.shutdown_cond.broadcast()
+      let to_close : Array[@std_http.ServerConnection] = []
+      state.idle_conns.each((_id, c) => to_close.push(c))
+      state.idle_conns.clear()
+      for c in to_close {
+        c.close()
+      }
+    }
     for ;; {
       if state.shutting_down {
         break

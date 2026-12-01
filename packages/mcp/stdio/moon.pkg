@@ -17,7 +17,7 @@ import {
   "moonbitlang/core/async/stdio" @async_stdio,
 }
 
-#cfg(target = "native")
+#cfg(any(target = "native", target = "wasm"))
 import {
   "moonbitlang/core/async/signal",
 }
@@ -48,7 +48,6 @@ options(
   targets: {
     "stdio_native.mbt": [ "native", "wasm" ],
     "stdio_js.mbt": [ "js" ],
-    "signals_native.mbt": [ "native" ],
-    "signals_stub.mbt": [ "wasm" ],
+    "signals_native.mbt": [ "native", "wasm" ],
   },
 )

@@ -110,6 +110,33 @@ extern "js" fn js_make_stream_response(
   #| }
 
 ///|
+extern "js" fn js_wrap_cancellable_stream(
+  inner : @js_async.JsReadableStream,
+  on_cancel : () -> Unit,
+) -> @js_async.JsReadableStream =
+  #| (inner, onCancel) => {
+  #|   const reader = inner.getReader();
+  #|   return new ReadableStream({
+  #|     async pull(controller) {
+  #|       try {
+  #|         const { done, value } = await reader.read();
+  #|         if (done) {
+  #|           controller.close();
+  #|         } else {
+  #|           controller.enqueue(value);
+  #|         }
+  #|       } catch (err) {
+  #|         try { controller.error(err); } catch (_) {}
+  #|       }
+  #|     },
+  #|     async cancel(reason) {
+  #|       try { onCancel(); } catch (_) {}
+  #|       try { await reader.cancel(reason); } catch (_) {}
+  #|     },
+  #|   });
+  #| }
+
+///|
 fn flatten_response_headers(resp : @http.Response) -> FixedArray[String] {
   let pairs : Array[String] = []
   for pair in resp.headers.entries() {
@@ -188,12 +215,25 @@ pub fn to_fetch_handler(
         @http.Body::Bytes(b) => js_make_bytes_response(resp.status, flat, b)
         @http.Body::Stream(stream) => {
           let (js_stream, writer) = @js_async.JsReadableStream::new_pipe()
+          let cancelled = Ref(false)
+          let cancel_once = () => {
+            if !cancelled.val {
+              cancelled.val = true
+              (stream.cancel)("stream_closed")
+            }
+          }
+          let wrapped_stream = js_wrap_cancellable_stream(js_stream, () => {
+            cancel_once()
+          })
           let pump = @js_async.Promise::from_async(() => {
             defer {
               writer.close()
-              (stream.cancel)("stream_closed")
+              cancel_once()
             }
             for ;; {
+              if cancelled.val {
+                break
+              }
               match (stream.next_chunk)() {
                 Some(chunk) =>
                   if !chunk.is_empty() {
@@ -204,7 +244,7 @@ pub fn to_fetch_handler(
             }
           })
           js_wait_until(js_ctx, pump)
-          js_make_stream_response(resp.status, flat, js_stream)
+          js_make_stream_response(resp.status, flat, wrapped_stream)
         }
       }
     })

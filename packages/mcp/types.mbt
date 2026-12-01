@@ -1045,6 +1045,7 @@ pub fn CallToolResult::to_json(self : CallToolResult) -> Json {
 pub fn CallToolResult::to_json_for_era(
   self : CallToolResult,
   is_modern~ : Bool,
+  output_schema? : Json,
 ) -> Json {
   let content_blocks = self.content.copy()
   match self.structured_content {
@@ -1080,10 +1081,18 @@ pub fn CallToolResult::to_json_for_era(
       if is_modern {
         m["structuredContent"] = sc
       } else {
-        match sc {
-          Object(_) => m["structuredContent"] = sc
-          other =>
-            m["structuredContent"] = Json::object(Map([("result", other)]))
+        let value_is_non_object = match sc {
+          Object(_) => false
+          _ => true
+        }
+        let schema_wrapped = match output_schema {
+          Some(s) => is_non_object_json_schema_root(s)
+          None => false
+        }
+        if value_is_non_object || schema_wrapped {
+          m["structuredContent"] = Json::object(Map([("result", sc)]))
+        } else {
+          m["structuredContent"] = sc
         }
       }
     None => ()

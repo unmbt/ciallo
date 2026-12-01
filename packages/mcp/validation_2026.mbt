@@ -32,9 +32,38 @@ pub let meta_key_baggage : String = "baggage"
 pub let first_modern_protocol_version : String = "2026-07-28"
 
 ///|
+fn is_valid_protocol_date(ver : String) -> Bool {
+  if ver.length() != 10 {
+    return false
+  }
+  let mut idx = 0
+  let mut month = 0
+  let mut day = 0
+  for ch in ver {
+    if idx == 4 || idx == 7 {
+      if ch != '-' {
+        return false
+      }
+    } else {
+      if ch < '0' || ch > '9' {
+        return false
+      }
+      let d = ch.to_int() - '0'.to_int()
+      if idx == 5 || idx == 6 {
+        month = month * 10 + d
+      } else if idx == 8 || idx == 9 {
+        day = day * 10 + d
+      }
+    }
+    idx = idx + 1
+  }
+  month >= 1 && month <= 12 && day >= 1 && day <= 31
+}
+
+///|
 /// Returns true if `ver` belongs to the modern (2026-07-28+) protocol era.
 pub fn is_modern_protocol_version(ver : String) -> Bool {
-  ver >= first_modern_protocol_version
+  is_valid_protocol_date(ver) && ver >= first_modern_protocol_version
 }
 
 ///|
@@ -596,7 +625,18 @@ fn validate_mcp_param_headers(
     let header_key = "Mcp-Param-\{decl.header_name}"
     let header_val_opt = headers.get(header_key.to_lower()).map(strip_http_ows)
     match json_value_at_path(args, decl.path) {
-      None | Some(Null) => continue
+      None | Some(Null) =>
+        match header_val_opt {
+          Some(hv) =>
+            return Some(
+              McpProtocolError::header_mismatch(
+                "the \{header_key} header is present ('\{hv}') but \{decl.path.join(".")} is absent or null in the body",
+                header=header_key,
+                body="",
+              ),
+            )
+          None => continue
+        }
       Some(Object(_)) | Some(Array(_)) =>
         return Some(
           McpProtocolError::header_mismatch(
@@ -761,7 +801,32 @@ fn validate_standard_headers_2026(
               }
           }
       }
-    _ => ()
+    Some((field, None)) =>
+      match headers.get("mcp-name").map(strip_http_ows) {
+        Some(raw_name) =>
+          return Some(
+            McpProtocolError::header_mismatch(
+              "the Mcp-Name header is present ('\{raw_name}') but the body lacks params.\{field}",
+              header=raw_name,
+              body="",
+            ),
+          )
+        None => ()
+      }
+    None =>
+      match headers.get("mcp-name").map(strip_http_ows) {
+        Some(raw_name) =>
+          if decode_mcp_param_value(raw_name) is None {
+            return Some(
+              McpProtocolError::header_mismatch(
+                "the Mcp-Name header carries an invalid Base64 sentinel value",
+                header=raw_name,
+                body="",
+              ),
+            )
+          }
+        None => ()
+      }
   }
   None
 }
@@ -1041,10 +1106,8 @@ fn validate_tool_arguments(
 ///|
 fn is_json_content_type_header(ct : String?) -> Bool {
   match ct {
-    Some(raw) => {
-      let base = extract_mime_base(raw)
-      base == "application/json" || base.has_suffix("+json")
-    }
+    Some(raw) =>
+      !raw.contains(",") && extract_mime_base(raw) == "application/json"
     None => false
   }
 }
@@ -1091,7 +1154,7 @@ fn rewrite_schema_refs_for_legacy(
       m.each((k, v) => {
         if parent_is_name_map {
           out[k] = rewrite_schema_refs_for_legacy(v, false)
-        } else if k == "$ref" || k == "$dynamicRef" {
+        } else if k == "$ref" || k == "$dynamicRef" || k == "$recursiveRef" {
           match v {
             String("#") => out[k] = Json::string("#/properties/result")
             String(s) if s.has_prefix("#/") =>
@@ -1113,16 +1176,26 @@ fn rewrite_schema_refs_for_legacy(
 }
 
 ///|
+/// Returns true if `schema` is a JSON Schema object whose root does NOT declare
+/// `"type": "object"` (matching SEP-2106 `isNonObjectJsonSchemaRoot`).
+pub fn is_non_object_json_schema_root(schema : Json) -> Bool {
+  match schema {
+    Object(m) => m.get("type") != Some(Json::string("object"))
+    _ => false
+  }
+}
+
+///|
 /// SEP-2106 legacy `outputSchema` projection for 2025-era (`2025-11-25`) clients:
 /// object-rooted schemas (`type: "object"`) pass through unchanged; non-object roots
 /// are wrapped in `{ "type": "object", "properties": { "result": <rewritten> }, "required": ["result"] }`
-/// with `$schema` hoisted and same-document `$ref`/`$dynamicRef` pointers rewritten.
+/// with `$schema` hoisted and same-document `$ref`/`$dynamicRef`/`$recursiveRef` pointers rewritten.
 pub fn wrap_output_schema_for_legacy(schema : Json) -> Json {
   let obj = match schema {
     Object(m) => m
     _ => return schema
   }
-  if obj.get("type") == Some(Json::string("object")) {
+  if !is_non_object_json_schema_root(schema) {
     return schema
   }
   let wrapped : Map[String, Json] = Map([])
@@ -1262,11 +1335,27 @@ pub fn validate_origin_header(
   allowed_origin_hostnames : Array[String],
 ) -> String? {
   let raw = match origin_header {
-    Some(s) if !s.is_empty() => strip_http_ows(s)
+    Some(s) if !s.is_empty() => {
+      let trimmed = strip_http_ows(s)
+      if trimmed.is_empty() {
+        return Some("Invalid Origin header: whitespace-only")
+      }
+      trimmed
+    }
     _ => return None
   }
-  if raw.is_empty() {
-    return None
+  // RFC 6454 serialized origins must be `<scheme>://<host>[:<port>]` with no path, query, or fragment
+  if raw.contains("?") || raw.contains("#") {
+    return Some("Invalid Origin header: \{raw}")
+  }
+  match raw.find("://") {
+    Some(sep_idx) => {
+      let after_scheme = raw[sep_idx + 3:].to_owned()
+      if after_scheme.is_empty() || after_scheme.contains("/") {
+        return Some("Invalid Origin header: \{raw}")
+      }
+    }
+    None => return Some("Invalid Origin header: \{raw}")
   }
   let parsed = @url.Url::parse(raw) catch {
     _ => return Some("Invalid Origin header: \{raw}")
@@ -1286,6 +1375,7 @@ pub fn validate_origin_header(
         return None
       }
     }
+    return Some("Invalid Origin scheme: \{scheme}")
   }
   for allowed in allowed_origin_hostnames {
     if allowed.to_lower() == hostname {

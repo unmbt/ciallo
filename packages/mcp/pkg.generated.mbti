@@ -57,6 +57,8 @@ pub fn honored_subscription_filter(SubscriptionFilter, @json.Json) -> Subscripti
 
 pub fn is_modern_protocol_version(String) -> Bool
 
+pub fn is_non_object_json_schema_root(@json.Json) -> Bool
+
 pub fn is_rev2026_notification_method(String) -> Bool
 
 pub fn is_rev2026_request_method(String) -> Bool
@@ -172,7 +174,7 @@ pub fn CallToolResult::CallToolResult(Array[ContentBlock], structured_content? :
 pub fn CallToolResult::json(@json.Json, is_error? : Bool) -> Self
 pub fn CallToolResult::text(String, is_error? : Bool, structured_content? : @json.Json) -> Self
 pub fn CallToolResult::to_json(Self) -> @json.Json
-pub fn CallToolResult::to_json_for_era(Self, is_modern~ : Bool) -> @json.Json
+pub fn CallToolResult::to_json_for_era(Self, is_modern~ : Bool, output_schema? : @json.Json) -> @json.Json
 
 #derive(Eq, @debug.Debug)
 pub(all) struct CompleteContext {
@@ -587,8 +589,8 @@ pub struct RequestStateCodec {
 }
 pub fn RequestStateCodec::RequestStateCodec(key~ : Bytes, ttl_seconds? : Int64, has_bind? : Bool) -> Self raise RequestStateError
 pub fn RequestStateCodec::from_secret(secret~ : String, ttl_seconds? : Int64, has_bind? : Bool) -> Self raise RequestStateError
-pub fn RequestStateCodec::mint(Self, @json.Json, now_seconds? : Int64, bind_value? : String) -> String raise RequestStateError
-pub fn RequestStateCodec::verify(Self, String, now_seconds? : Int64, bind_value? : String) -> @json.Json raise RequestStateError
+pub fn RequestStateCodec::mint(Self, @json.Json, now_seconds~ : Int64, bind_value? : String) -> String raise RequestStateError
+pub fn RequestStateCodec::verify(Self, String, now_seconds~ : Int64, bind_value? : String) -> @json.Json raise RequestStateError
 
 #derive(Eq, @debug.Debug)
 pub(all) enum ResourceContents {

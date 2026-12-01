@@ -36,11 +36,30 @@ pub fn StdioServerOptions::StdioServerOptions(
   max_subscriptions? : Int32,
 ) -> StdioServerOptions {
   {
-    max_concurrency,
-    max_pending,
-    max_message_bytes,
-    request_timeout_ms,
-    shutdown_timeout_ms,
+    max_concurrency: if max_concurrency > 0 {
+      max_concurrency
+    } else {
+      1
+    },
+    max_pending: if max_pending > 0 {
+      max_pending
+    } else {
+      1
+    },
+    max_message_bytes: if max_message_bytes > 0 {
+      max_message_bytes
+    } else {
+      1024
+    },
+    request_timeout_ms: match request_timeout_ms {
+      Some(ms) if ms > 0 => Some(ms)
+      _ => None
+    },
+    shutdown_timeout_ms: if shutdown_timeout_ms > 0 {
+      shutdown_timeout_ms
+    } else {
+      1
+    },
     install_signal_handlers,
     bearer_token_env,
     base_headers,

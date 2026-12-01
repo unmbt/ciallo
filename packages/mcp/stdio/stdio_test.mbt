@@ -733,3 +733,112 @@ async test "MCP 2026-07-28 Stdio: discover probe + fallback initialize, modern p
     assert_true(tail_str.contains("\"resultType\":\"complete\""))
   })
 }
+
+///|
+async test "Phase 10.5 Gate 5 & Audit: Stdio cancel drains in-flight + flushes close frames, enforces shutdown_timeout_ms, and validates jsonrpc 2.0" {
+  // Part A: `task.cancel()` (simulating Native SIGINT/SIGTERM) drains in-flight request,
+  // emits `SubscriptionsListenResult` close frame, and flushes outbox!
+  let entered_slow = Ref(false)
+  let finished_slow = Ref(false)
+  let entered_cond = @async.Cond::Cond()
+  let srv = @ciallo_mcp.McpServer::McpServer(
+      info=@ciallo_mcp.McpImplementation::McpImplementation(
+        name="cancel-drain-srv",
+        version="1.0.0",
+      ),
+    )
+    .enable_resource_subscriptions()
+    .register_tool(name="slow_ok", description="Finishes in 40ms", handler=(
+      _a,
+      ctx,
+    ) => {
+      entered_slow.val = true
+      entered_cond.broadcast()
+      // Modern Stdio must gate out unsolicited change notifications emitted via ctx.notify
+      ctx.notify("notifications/tools/list_changed")
+      @async.sleep(40)
+      finished_slow.val = true
+      @ciallo_mcp.CallToolResult::text("drained-ok")
+    })
+  let (in_r, in_w) = @io.memory_pipe()
+  let (out_r, out_w) = @io.memory_pipe()
+  @async.with_task_group(group => {
+    let srv_task = group.spawn(() => {
+      defer out_w.close()
+      @mcp_stdio.serve_io(
+        srv,
+        in_r,
+        out_w,
+        options=@mcp_stdio.StdioServerOptions::StdioServerOptions(
+          shutdown_timeout_ms=500,
+        ),
+      )
+    })
+    // Invalid jsonrpc version rejected
+    in_w.write(b"{\"jsonrpc\":\"1.0\",\"id\":99,\"method\":\"tools/list\"}\n")
+    let bad_ver = read_json_line(out_r).unwrap().stringify()
+    assert_true(bad_ver.contains("-32600"))
+
+    // Open 2026 subscription (pins connection to Modern)
+    in_w.write(
+      b"{\"jsonrpc\":\"2.0\",\"id\":\"sub-cancel\",\"method\":\"subscriptions/listen\",\"params\":{\"notifications\":{\"resourceSubscriptions\":[\"res://a\"]},\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}\n",
+    )
+    let ack = read_json_line(out_r).unwrap().stringify()
+    assert_true(ack.contains("notifications/subscriptions/acknowledged"))
+
+    // Start in-flight 40ms tool call, wait until handler is active, then cancel server task (simulating SIGTERM)
+    in_w.write(
+      b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"slow_ok\",\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}\n",
+    )
+    while !entered_slow.val {
+      entered_cond.wait()
+    }
+    // Cancel server task (simulating SIGTERM); read unbuffered out_r concurrently while serve_io drains!
+    srv_task.cancel()
+    let frames = read_all_json_lines(out_r)
+    ignore(srv_task.wait() catch { _ => () })
+    in_w.close()
+
+    assert_true(finished_slow.val)
+    let all_str = frames.map(f => f.stringify()).join("\n")
+    assert_true(all_str.contains("drained-ok"))
+    assert_true(all_str.contains("\"id\":\"sub-cancel\""))
+    assert_true(all_str.contains("\"resultType\":\"complete\""))
+    assert_false(all_str.contains("notifications/tools/list_changed"))
+  })
+
+  // Part B: `shutdown_timeout_ms` cancels straggler worker cleanly without hanging
+  let stuck_srv = @ciallo_mcp.McpServer::McpServer(
+    info=@ciallo_mcp.McpImplementation::McpImplementation(
+      name="timeout-srv",
+      version="1.0.0",
+    ),
+  ).register_tool(name="stuck", description="Sleeps 5s", handler=(_a, _c) => {
+    @async.sleep(5000)
+    @ciallo_mcp.CallToolResult::text("never")
+  })
+  let (in2_r, in2_w) = @io.memory_pipe()
+  let (out2_r, out2_w) = @io.memory_pipe()
+  @async.with_task_group(group => {
+    let srv_task = group.spawn(() => {
+      defer out2_w.close()
+      @mcp_stdio.serve_io(
+        stuck_srv,
+        in2_r,
+        out2_w,
+        options=@mcp_stdio.StdioServerOptions::StdioServerOptions(
+          shutdown_timeout_ms=60,
+        ),
+      )
+    })
+    in2_w.write(
+      b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"stuck\",\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}\n",
+    )
+    @async.sleep(15)
+    in2_w.close()
+    let finished_in_time = @async.with_timeout_opt(1000, () => srv_task.wait())
+    assert_true(finished_in_time is Some(_))
+    let frames = read_all_json_lines(out2_r)
+    assert_eq(frames.length(), 0)
+  })
+}

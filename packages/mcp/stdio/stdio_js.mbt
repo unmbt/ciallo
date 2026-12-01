@@ -73,10 +73,14 @@ extern "js" fn js_write_stdout_promise(
   bytes : Bytes,
   offset : Int32,
   len : Int32,
-  _signal : @js_async.AbortSignal,
+  signal : @js_async.AbortSignal,
 ) -> @js_async.Promise[Int32] =
-  #| (bytes, offset, len, _signal) => new Promise((resolve, reject) => {
+  #| (bytes, offset, len, signal) => new Promise((resolve, reject) => {
   #|   const stdout = globalThis.process.stdout;
+  #|   if (signal && signal.aborted) {
+  #|     reject(new Error("stdout write aborted"));
+  #|     return;
+  #|   }
   #|   const slice = bytes.subarray(offset, offset + len);
   #|   let settled = false;
   #|   let writeDone = false;
@@ -87,19 +91,21 @@ extern "js" fn js_write_stdout_promise(
   #|     settled = true;
   #|     stdout.off("error", onError);
   #|     stdout.off("drain", onDrain);
+  #|     stdout.off("close", onClose);
+  #|     if (signal) signal.removeEventListener("abort", onAbort);
   #|     if (err) {
-  #|       if (err.code === "EPIPE" || err.code === "ERR_STREAM_DESTROYED") {
-  #|         resolve(len);
-  #|       } else {
-  #|         reject(err);
-  #|       }
+  #|       reject(err);
   #|     } else {
   #|       resolve(len);
   #|     }
   #|   };
   #|   const onError = (err) => finish(err);
   #|   const onDrain = () => finish(null);
+  #|   const onClose = () => finish(new Error("stdout closed"));
+  #|   const onAbort = () => finish(new Error("stdout write aborted"));
   #|   stdout.once("error", onError);
+  #|   stdout.once("close", onClose);
+  #|   if (signal) signal.addEventListener("abort", onAbort, { once: true });
   #|   const ok = stdout.write(slice, (err) => {
   #|     if (err) {
   #|       finish(err);

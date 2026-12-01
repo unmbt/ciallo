@@ -1,7 +1,8 @@
 ///|
 fn is_valid_jsonrpc_id(v : Json) -> Bool {
   match v {
-    String(_) | Number(_, ..) => true
+    String(_) => true
+    Number(n, ..) => n.to_int64().to_double() == n
     _ => false
   }
 }
@@ -493,7 +494,7 @@ fn McpServer::serve_http_subscription(
   ])
 
   let queue : @aqueue.Queue[SubStreamItem] = @aqueue.Queue::Queue(
-    kind=@aqueue.Kind::Unbounded,
+    kind=@aqueue.Kind::Blocking(256),
   )
   // Ack-first MUST: first frame on the stream is `notifications/subscriptions/acknowledged`
   ignore(
@@ -710,48 +711,80 @@ async fn McpServer::dispatch_with_live_sse_or_json(
   let effective_version = era_override.1
   if allow_sse && exec_ctx.has_scheduler() {
     let sse_q : @aqueue.Queue[SubStreamItem] = @aqueue.Queue::Queue(
-      kind=@aqueue.Kind::Unbounded,
+      kind=@aqueue.Kind::Blocking(256),
     )
     let first_signal : @aqueue.Queue[AutoFirstOutcome] = @aqueue.Queue::Queue(
-      kind=@aqueue.Kind::Unbounded,
+      kind=@aqueue.Kind::Blocking(2),
     )
-    let upgraded = Ref(!allow_json)
-    if !allow_json {
-      ignore(first_signal.try_put(UpgradedToSse) catch { _ => false })
-    }
+    // Never commit 200 text/event-stream before pre-dispatch gates run; wait for either
+    // the first mid-call notification (after gates pass) or terminal `CompletedJson(res)`.
+    let upgraded = Ref(false)
+    let signaled = Ref(false)
+    let cancel_bg : Ref[(() -> Unit)?] = Ref(None)
+    let cancelled_early = Ref(false)
     exec_ctx.wait_until(() => {
-      let res = self.handle_jsonrpc_detailed(
-        payload,
-        env~,
-        exec_ctx~,
-        headers=fwd_headers,
-        transport=McpTransport::StreamableHttp,
-        era_override~,
-        on_notification=n => {
-          if !upgraded.val {
-            upgraded.val = true
-            ignore(first_signal.try_put(UpgradedToSse) catch { _ => false })
-          }
-          ignore(
-            sse_q.try_put(SubStreamItem::Chunk(encode_sse_json_frame(n))) catch {
-              _ => false
+      defer {
+        if !signaled.val {
+          first_signal.close()
+        }
+        if upgraded.val {
+          ignore(sse_q.try_put(SubStreamItem::End) catch { _ => false })
+        }
+        sse_q.close()
+      }
+      @async.with_task_group(bg_group => {
+        let task = bg_group.spawn(allow_failure=true, () => {
+          let res = self.handle_jsonrpc_detailed(
+            payload,
+            env~,
+            exec_ctx~,
+            headers=fwd_headers,
+            transport=McpTransport::StreamableHttp,
+            era_override~,
+            on_notification=n => {
+              if !upgraded.val {
+                upgraded.val = true
+                if !signaled.val {
+                  signaled.val = true
+                  ignore(
+                    first_signal.try_put(UpgradedToSse) catch {
+                      _ => false
+                    },
+                  )
+                }
+              }
+              ignore(
+                sse_q.try_put(SubStreamItem::Chunk(encode_sse_json_frame(n))) catch {
+                  _ => false
+                },
+              )
             },
           )
-        },
-      )
-      if upgraded.val {
-        match res.response {
-          Some(rj) =>
-            ignore(
-              sse_q.try_put(SubStreamItem::Chunk(encode_sse_json_frame(rj))) catch {
-                _ => false
-              },
-            )
-          None => ()
+          if upgraded.val {
+            match res.response {
+              Some(rj) =>
+                sse_q.put(SubStreamItem::Chunk(encode_sse_json_frame(rj))) catch {
+                  _ => ()
+                }
+              None => ()
+            }
+            sse_q.put(SubStreamItem::End) catch {
+              _ => ()
+            }
+          } else if !signaled.val {
+            signaled.val = true
+            first_signal.put(CompletedJson(res)) catch {
+              _ => ()
+            }
+          }
+        })
+        cancel_bg.val = Some(() => task.cancel())
+        if cancelled_early.val {
+          task.cancel()
         }
-        ignore(sse_q.try_put(SubStreamItem::End) catch { _ => false })
-      } else {
-        ignore(first_signal.try_put(CompletedJson(res)) catch { _ => false })
+        ignore(task.wait())
+      }) catch {
+        _ => ()
       }
     })
 
@@ -774,11 +807,17 @@ async fn McpServer::dispatch_with_live_sse_or_json(
         match res.response {
           None => @http.Response::empty(status=202, headers=resp_headers)
           Some(rj) =>
-            @http.Response::json(
-              rj,
-              status=res.http_status,
-              headers=resp_headers,
-            )
+            if res.http_status != 200 {
+              @http.Response::json(
+                rj,
+                status=res.http_status,
+                headers=resp_headers,
+              )
+            } else if allow_sse && !allow_json {
+              make_sse_response_for_messages([], rj, resp_headers)
+            } else {
+              @http.Response::json(rj, status=200, headers=resp_headers)
+            }
         }
       }
       UpgradedToSse => {
@@ -829,6 +868,11 @@ async fn McpServer::dispatch_with_live_sse_or_json(
           },
           cancel=_ => {
             done.val = true
+            cancelled_early.val = true
+            match cancel_bg.val {
+              Some(f) => f()
+              None => ()
+            }
             sse_q.close(clear=true)
           },
         )
@@ -927,6 +971,35 @@ fn check_origin_and_host(
 ///   keepalive, capacity guarding, and graceful shutdown (`close_subscriptions()`).
 /// - Supports both `LegacyHttpMode::Stateless` (default 2025-11-25 fallback) and `LegacyHttpMode::Reject`
 ///   (modern-only strict).
+fn method_not_allowed_mcp_response(
+  req_headers : @http.Headers,
+  options : McpHttpOptions,
+) -> @http.Response {
+  match check_origin_and_host(req_headers, options) {
+    Some(rej) => rej
+    None => {
+      let resp_headers = @http.Headers::Headers(entries=[("allow", "POST")])
+      let body = Json::object(
+        Map([
+          ("jsonrpc", Json::string("2.0")),
+          (
+            "error",
+            Json::object(
+              Map([
+                ("code", Json::number(err_server_overloaded.to_double())),
+                ("message", Json::string("Method not allowed.")),
+              ]),
+            ),
+          ),
+          ("id", Json::null()),
+        ]),
+      )
+      @http.Response::json(body, status=405, headers=resp_headers)
+    }
+  }
+}
+
+///|
 pub fn McpServer::mount_http(
   self : McpServer,
   target_app : @core.App,
@@ -935,22 +1008,19 @@ pub fn McpServer::mount_http(
 ) -> @core.App raise @core.AppBuildError {
   target_app
   .get(path, ctx => {
-    match check_origin_and_host(ctx.request().headers, options) {
-      Some(rej) => rej
-      None =>
-        jsonrpc_http_error_response(
-          405, err_server_overloaded, "Method not allowed.",
-        )
-    }
+    method_not_allowed_mcp_response(ctx.request().headers, options)
   })
   .delete(path, ctx => {
-    match check_origin_and_host(ctx.request().headers, options) {
-      Some(rej) => rej
-      None =>
-        jsonrpc_http_error_response(
-          405, err_server_overloaded, "Method not allowed.",
-        )
-    }
+    method_not_allowed_mcp_response(ctx.request().headers, options)
+  })
+  .put(path, ctx => {
+    method_not_allowed_mcp_response(ctx.request().headers, options)
+  })
+  .patch(path, ctx => {
+    method_not_allowed_mcp_response(ctx.request().headers, options)
+  })
+  .route(@http.Method::Head, path, ctx => {
+    method_not_allowed_mcp_response(ctx.request().headers, options)
   })
   .post(path, ctx => {
     let req_headers = ctx.request().headers
@@ -1002,7 +1072,9 @@ pub fn McpServer::mount_http(
     let fwd_headers = req_headers.clone()
     let accept = req_headers.get("accept").unwrap_or("").to_lower()
     let accepts_sse = accept.contains("text/event-stream")
-    let accepts_json = accept.contains("application/json") || accept.is_empty()
+    let accepts_json = accept.contains("application/json") ||
+      accept.contains("*/*") ||
+      accept.is_empty()
 
     match outcome {
       Reject(http_status~, err~, id~) =>
@@ -1111,10 +1183,11 @@ pub fn McpServer::mount_http(
         }
 
         // Dispatch on modern era with live concurrent SSE upgrade support
+        // Per MCP 2026-07-28 (`createMcpHandler` `responseMode: 'auto'`), modern Auto mode
+        // always upgrades on the first mid-call notification regardless of `Accept`.
         let allow_sse = match options.response_mode {
           HttpResponseMode::Json => false
-          HttpResponseMode::Sse => true
-          HttpResponseMode::Auto => accepts_sse
+          HttpResponseMode::Sse | HttpResponseMode::Auto => true
         }
         let allow_json = match options.response_mode {
           HttpResponseMode::Sse => false
@@ -1192,6 +1265,24 @@ pub fn McpServer::mount_http(
               Array(arr) => arr
               _ => []
             }
+            if items.length() > 100 {
+              return jsonrpc_http_error_response(
+                400, err_invalid_request, "Bad Request: JSON-RPC batch exceeds maximum size (100)",
+              )
+            }
+            let mut init_count = 0
+            for item in items {
+              match item {
+                Object(m) if m.get("method") == Some(Json::string("initialize")) =>
+                  init_count = init_count + 1
+                _ => ()
+              }
+            }
+            if init_count > 1 || (init_count == 1 && items.length() > 1) {
+              return jsonrpc_http_error_response(
+                400, err_invalid_request, "Bad Request: initialize request cannot be batched with other messages",
+              )
+            }
             let responses : Array[Json] = []
             for item in items {
               if is_jsonrpc_response_msg(item) {
@@ -1232,12 +1323,22 @@ pub fn McpServer::mount_http(
                 }
               _ => ""
             }
+            let leg_allow_sse = match options.response_mode {
+              HttpResponseMode::Json => false
+              HttpResponseMode::Sse => true
+              HttpResponseMode::Auto => accepts_sse
+            }
+            let leg_allow_json = match options.response_mode {
+              HttpResponseMode::Sse => false
+              HttpResponseMode::Json => true
+              HttpResponseMode::Auto => accepts_json
+            }
             self.dispatch_with_live_sse_or_json(
               payload,
               leg_meth,
               (McpEra::Legacy, header_leg_ver),
-              accepts_sse,
-              accepts_json,
+              leg_allow_sse,
+              leg_allow_json,
               options.keep_alive_ms,
               ctx.env(),
               ctx.exec_ctx(),

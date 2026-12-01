@@ -73,7 +73,7 @@ fn RequestStateCodec::compute_bind_tag(
 pub fn RequestStateCodec::mint(
   self : RequestStateCodec,
   payload : Json,
-  now_seconds~ : Int64 = 0L,
+  now_seconds~ : Int64,
   bind_value? : String,
 ) -> String raise RequestStateError {
   let env : Map[String, Json] = Map([
@@ -100,7 +100,7 @@ pub fn RequestStateCodec::mint(
 pub fn RequestStateCodec::verify(
   self : RequestStateCodec,
   state : String,
-  now_seconds~ : Int64 = 0L,
+  now_seconds~ : Int64,
   bind_value? : String,
 ) -> Json raise RequestStateError {
   if !state.has_prefix(request_state_prefix) {

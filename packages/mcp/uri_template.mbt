@@ -214,14 +214,36 @@ fn is_reserved_or_unreserved(ch : Char) -> Bool {
 }
 
 ///|
+fn is_hex_digit(ch : Char) -> Bool {
+  (ch >= '0' && ch <= '9') ||
+  (ch >= 'a' && ch <= 'f') ||
+  (ch >= 'A' && ch <= 'F')
+}
+
+///|
 fn encode_reserved(value : String) -> String {
+  let chars = value.to_array()
+  let len = chars.length()
   let sb = StringBuilder()
-  for ch in value {
+  let mut i = 0
+  while i < len {
+    let ch = chars[i]
+    if ch == '%' &&
+      i + 2 < len &&
+      is_hex_digit(chars[i + 1]) &&
+      is_hex_digit(chars[i + 2]) {
+      sb.write_char(ch)
+      sb.write_char(chars[i + 1])
+      sb.write_char(chars[i + 2])
+      i = i + 3
+      continue
+    }
     if is_reserved_or_unreserved(ch) {
       sb.write_char(ch)
     } else {
       sb.write_string(@url.percent_encode(ch.to_string()))
     }
+    i = i + 1
   }
   sb.to_string()
 }
@@ -363,10 +385,28 @@ pub fn UriTemplate::match_uri(
         pos = pos + needle.length()
       }
       Expr(operator~, vars~) => {
-        // Find end boundary of this expression by looking ahead to next Literal (if any)
+        // Find end boundary of this expression by looking ahead to next Literal or next
+        // prefix-delimited Expression (e.g. `{id}{?format}` or `{+path}{#frag}`).
         let next_lit : Array[Char]? = if idx + 1 < num_parts {
           match self.parts[idx + 1] {
             Literal(s) => Some(s.to_array())
+            _ => None
+          }
+        } else {
+          None
+        }
+        let next_expr_delim : Char? = if idx + 1 < num_parts {
+          match self.parts[idx + 1] {
+            Expr(operator=op, ..) =>
+              match op {
+                "?" => Some('?')
+                "&" => Some('&')
+                "#" => Some('#')
+                "/" => Some('/')
+                ";" => Some(';')
+                "." => Some('.')
+                _ => None
+              }
             _ => None
           }
         } else {
@@ -435,7 +475,15 @@ pub fn UriTemplate::match_uri(
               Some(found) => found
               None => return None
             }
-          None => len
+          None =>
+            match next_expr_delim {
+              Some(dch) =>
+                match find_subarray(chars, pos, [dch]) {
+                  Some(found) => found
+                  None => len
+                }
+              None => len
+            }
         }
         let captured = slice_chars_to_string(chars, pos, end_pos)
         if captured.is_empty() {

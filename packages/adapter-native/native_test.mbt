@@ -254,3 +254,77 @@ async test "Native server: fast <50ms idle Keep-Alive wake-up, non-shielded boun
     assert_eq(lc_events, ["start:db", "start:cache", "stop:cache", "stop:db"])
   })
 }
+
+///|
+async test "Native server: unshielded SSE keepalive ticks under active request and SIGTERM terminates infinite stream cleanly" {
+  let app = @core.App::App(
+    options=@core.AppOptions::AppOptions(default_sse_heartbeat_ms=Some(40)),
+  ).get("/events", ctx => {
+    let sent = Ref(false)
+    ctx.sse_events(() => {
+      if !sent.val {
+        sent.val = true
+        return Some(@http.SseEvent::SseEvent(data="hello"))
+      }
+      // Hold stream open indefinitely until cancelled by server shutdown
+      @async.sleep(30000)
+      None
+    })
+  })
+  @async.with_task_group(group => {
+    let port_ref : Ref[Int32] = { val: 0, }
+    let ready = @async.Cond::Cond()
+    let server_task = group.spawn(allow_failure=true, () => {
+      @ciallo_native.serve(
+        app,
+        options=@ciallo_native.NativeServerOptions::NativeServerOptions(
+          host="127.0.0.1",
+          port=0,
+          install_signal_handlers=false,
+          shutdown_timeout_ms=120,
+        ),
+        on_listen=p => {
+          port_ref.val = p
+          ready.broadcast()
+        },
+      )
+    })
+    while port_ref.val == 0 {
+      ready.wait()
+    }
+    let addr = @socket.Addr::parse("127.0.0.1:\{port_ref.val}")
+    let tcp = @socket.Tcp::connect(addr)
+    tcp.write(b"GET /events HTTP/1.1\r\nHost: localhost\r\n\r\n")
+
+    // Read initial chunks for ~220ms — MUST receive both "data: hello" AND ": ping"!
+    let buf = StringBuilder()
+    ignore(
+      @async.with_timeout_opt(220, () => {
+        for ;; {
+          match tcp.read() {
+            Some(chunk) => {
+              buf.write_string(@utf8.decode_lossy(chunk))
+              if buf.to_string().contains(": ping") {
+                break
+              }
+            }
+            None => break
+          }
+        }
+      }),
+    )
+    let seen = buf.to_string()
+    assert_true(seen.contains("data: hello"))
+    assert_true(seen.contains(": ping"))
+
+    // Now cancel server while infinite SSE stream is still open — MUST NOT deadlock!
+    server_task.cancel()
+    let exited = @async.with_timeout_opt(1000, () => {
+      ignore(server_task.wait()) catch {
+        _ => ()
+      }
+    })
+    tcp.close()
+    assert_true(exited is Some(_))
+  })
+}

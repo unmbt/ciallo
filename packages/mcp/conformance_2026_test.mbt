@@ -868,3 +868,302 @@ async test "MCP 2026-07-28 SEP-1865 HTTP subscriptions/listen ack-first, filtere
   assert_true(stream_txt.contains("\"resultType\":\"complete\""))
   assert_true(stream_txt.contains("sub-srv"))
 }
+
+///|
+async test "MCP audit security & protocol regressions: cursor overflow, origin scheme/path, era isolation, -32042 guard, SEP-2106 union wrap, HTTP SSE gates" {
+  // 1. `is_modern_protocol_version` rejects arbitrary non-date garbage strings
+  assert_true(@ciallo_mcp.is_modern_protocol_version("2026-07-28"))
+  assert_false(@ciallo_mcp.is_modern_protocol_version("2025-11-25"))
+  assert_false(@ciallo_mcp.is_modern_protocol_version("foo"))
+  assert_false(@ciallo_mcp.is_modern_protocol_version("invalid"))
+  assert_false(@ciallo_mcp.is_modern_protocol_version("9"))
+  assert_false(@ciallo_mcp.is_modern_protocol_version("2026-13-01"))
+
+  // 2. `validate_origin_header` blocks non-HTTP(S) scheme fallthrough, RFC 6454 paths/queries/fragments, and whitespace-only Origin
+  let localhost_origins = @ciallo_mcp.localhost_allowed_origins()
+  assert_eq(
+    @ciallo_mcp.validate_origin_header(
+      Some("http://localhost:3000"),
+      localhost_origins,
+    ),
+    None,
+  )
+  assert_true(
+    @ciallo_mcp.validate_origin_header(
+      Some("file://localhost"),
+      localhost_origins,
+    )
+    is Some(_),
+  )
+  assert_true(
+    @ciallo_mcp.validate_origin_header(
+      Some("javascript://localhost"),
+      localhost_origins,
+    )
+    is Some(_),
+  )
+  assert_true(
+    @ciallo_mcp.validate_origin_header(
+      Some("http://localhost/evil?x=1#y"),
+      localhost_origins,
+    )
+    is Some(_),
+  )
+  assert_true(
+    @ciallo_mcp.validate_origin_header(Some("   "), localhost_origins)
+    is Some(_),
+  )
+
+  // 3. `parse_cursor` Int32 overflow returns -32602 instead of panicking
+  let srv = @ciallo_mcp.McpServer::McpServer(
+      info=@ciallo_mcp.McpImplementation::McpImplementation(
+        name="audit-srv",
+        version="1.0.0",
+      ),
+    )
+    .register_tool(
+      name="union_out",
+      description="Tool with typeless/union output schema",
+      output_schema=Json::object(
+        Map([
+          (
+            "anyOf",
+            Json::array([
+              Json::object(Map([("type", Json::string("object"))])),
+              Json::object(Map([("type", Json::string("string"))])),
+            ]),
+          ),
+        ]),
+      ),
+      handler=(_a, ctx) => {
+        // Verify legacy clients cannot spoof inputResponses/requestState
+        let saw_spoof = ctx.input_responses is Some(_) ||
+          ctx.request_state is Some(_)
+        @ciallo_mcp.CallToolResult::CallToolResult(
+          [@ciallo_mcp.ContentBlock::text("ok")],
+          structured_content=Json::object(
+            Map([("spoofed", Json::boolean(saw_spoof))]),
+          ),
+        )
+      },
+    )
+    .register_tool(name="bad_32042", description="Raises legacy -32042", handler=(
+      _a,
+      _c,
+    ) => {
+      raise @ciallo_mcp.McpProtocolError::url_elicitation_required(
+        "Need OAuth",
+        [
+          @ciallo_mcp.ElicitUrlParams::ElicitUrlParams(
+            message="Authenticate",
+            elicitation_id="el-1",
+            url="https://auth.example.com/start",
+          ),
+        ],
+      )
+    })
+    .register_tool(
+      name="noisy_tool",
+      description="Emits progress notification before returning",
+      handler=(_a, ctx) => {
+        ctx.send_progress(1.0, total=2.0, message="working")
+        @ciallo_mcp.CallToolResult::text("done")
+      },
+    )
+
+  // Base64("2147483648") = "MjE0NzQ4MzY0OA=="
+  let overflow_res = srv.handle_jsonrpc(
+    modern_req(
+      1,
+      "tools/list",
+      extra_params=Map([("cursor", Json::string("MjE0NzQ4MzY0OA=="))]),
+    ),
+  )
+  assert_true(overflow_res.unwrap().stringify().contains("-32602"))
+
+  // 4. Legacy era rejects `server/discover` & `subscriptions/listen` and strips forged inputResponses/requestState
+  let leg_disc = srv.handle_jsonrpc_detailed(
+    rpc_req(2, "server/discover"),
+    era_override=(@ciallo_mcp.McpEra::Legacy, "2025-11-25"),
+  )
+  assert_true(leg_disc.response.unwrap().stringify().contains("-32601"))
+  let leg_sub = srv.handle_jsonrpc_detailed(
+    rpc_req(3, "subscriptions/listen"),
+    era_override=(@ciallo_mcp.McpEra::Legacy, "2025-11-25"),
+  )
+  assert_true(leg_sub.response.unwrap().stringify().contains("-32601"))
+
+  // SEP-2106 union schema wraps JSON object structuredContent as `{ "result": ... }` on Legacy,
+  // AND forged legacy `inputResponses`/`requestState` are ignored (`spoofed: false`)
+  let leg_call = srv.handle_jsonrpc_detailed(
+    rpc_req(
+      4,
+      "tools/call",
+      params=Json::object(
+        Map([
+          ("name", Json::string("union_out")),
+          (
+            "inputResponses",
+            Json::object(
+              Map([("k", Json::object(Map([("x", Json::number(1.0))])))]),
+            ),
+          ),
+          ("requestState", Json::string("forged-state")),
+        ]),
+      ),
+    ),
+    era_override=(@ciallo_mcp.McpEra::Legacy, "2025-11-25"),
+  )
+  let leg_call_str = leg_call.response.unwrap().stringify()
+  assert_true(leg_call_str.contains("\"result\":{\"spoofed\":false}"))
+
+  // 5. Modern era rejects non-object `inputResponses`, non-string `requestState`, non-object `params`, and `-32042`
+  let bad_ir = srv.handle_jsonrpc(
+    modern_req(
+      5,
+      "tools/call",
+      extra_params=Map([
+        ("name", Json::string("union_out")),
+        ("inputResponses", Json::number(123.0)),
+      ]),
+    ),
+  )
+  assert_true(bad_ir.unwrap().stringify().contains("-32602"))
+
+  let bad_rs = srv.handle_jsonrpc(
+    modern_req(
+      6,
+      "tools/call",
+      extra_params=Map([
+        ("name", Json::string("union_out")),
+        ("requestState", Json::number(99.0)),
+      ]),
+    ),
+  )
+  assert_true(bad_rs.unwrap().stringify().contains("invalid_request_state"))
+
+  let bad_params = srv.handle_jsonrpc(
+    Json::object(
+      Map([
+        ("jsonrpc", Json::string("2.0")),
+        ("id", Json::number(7.0)),
+        ("method", Json::string("tools/list")),
+        ("params", Json::array([Json::number(1.0)])),
+      ]),
+    ),
+  )
+  assert_true(bad_params.unwrap().stringify().contains("-32602"))
+
+  let mod_32042 = srv.handle_jsonrpc_detailed(
+    modern_req(
+      8,
+      "tools/call",
+      extra_params=Map([("name", Json::string("bad_32042"))]),
+    ),
+  )
+  assert_eq(mod_32042.http_status, 500)
+  assert_true(
+    mod_32042.response.unwrap().stringify().contains("\"code\":-32603"),
+  )
+  assert_false(
+    mod_32042.response.unwrap().stringify().contains("\"code\":-32042"),
+  )
+
+  // 6. Real async scheduler: `HttpResponseMode::Sse` still returns HTTP 404 JSON on `ping` (not premature 200 SSE),
+  //    and `HttpResponseMode::Auto` without `Accept: text/event-stream` upgrades on mid-call notification!
+  let app_sse = srv.mount_http(
+    @core.App::App(),
+    options=@ciallo_mcp.McpHttpOptions::McpHttpOptions(
+      response_mode=@ciallo_mcp.HttpResponseMode::Sse,
+    ),
+  )
+  let app_auto = srv.mount_http(
+    @core.App::App(),
+    options=@ciallo_mcp.McpHttpOptions::McpHttpOptions(
+      response_mode=@ciallo_mcp.HttpResponseMode::Auto,
+    ),
+  )
+  @async.with_task_group(tg => {
+    let exec_ctx = @runtime.ExecutionContext::ExecutionContext(schedule_fn=task => {
+      tg.spawn_bg(allow_failure=true, task)
+    })
+    let ping_sse = app_sse.fetch(
+      @http.Request::Request(
+        meth=@http.Method::Post,
+        url="http://localhost/mcp",
+        headers=modern_http_headers("ping"),
+        body=@http.Body::Text(modern_req(9, "ping").stringify()),
+      ),
+      exec_ctx~,
+    )
+    assert_eq(ping_sse.status, 404)
+    assert_true(
+      ping_sse.headers
+      .get("content-type")
+      .unwrap_or("")
+      .contains("application/json"),
+    )
+
+    // Auto mode with NO `Accept: text/event-stream` still upgrades when handler emits progress!
+    let auto_headers = @http.Headers::Headers(entries=[
+      ("content-type", "application/json"),
+      ("mcp-protocol-version", "2026-07-28"),
+      ("mcp-method", "tools/call"),
+      ("mcp-name", "noisy_tool"),
+    ])
+    let auto_resp = app_auto.fetch(
+      @http.Request::Request(
+        meth=@http.Method::Post,
+        url="http://localhost/mcp",
+        headers=auto_headers,
+        body=@http.Body::Text(
+          modern_req(
+            10,
+            "tools/call",
+            extra_params=Map([("name", Json::string("noisy_tool"))]),
+            progress_token=Json::string("pt-1"),
+          ).stringify(),
+        ),
+      ),
+      exec_ctx~,
+    )
+    assert_eq(auto_resp.status, 200)
+    assert_true(
+      auto_resp.headers
+      .get("content-type")
+      .unwrap_or("")
+      .contains("text/event-stream"),
+    )
+    let auto_body = auto_resp.body.read_all_text()
+    assert_true(auto_body.contains("notifications/progress"))
+    assert_true(auto_body.contains("done"))
+
+    // 7. PUT / PATCH / HEAD return 405 with Allow: POST; +json Content-Type rejected with 415
+    let put_resp = app_auto.fetch(
+      @http.Request::Request(meth=@http.Method::Put, url="http://localhost/mcp"),
+      exec_ctx~,
+    )
+    assert_eq(put_resp.status, 405)
+    assert_eq(put_resp.headers.get("allow"), Some("POST"))
+
+    let vnd_resp = app_auto.fetch(
+      @http.Request::Request(
+        meth=@http.Method::Post,
+        url="http://localhost/mcp",
+        headers=@http.Headers::Headers(entries=[
+          ("content-type", "application/vnd.api+json"),
+        ]),
+        body=@http.Body::Text("{}"),
+      ),
+      exec_ctx~,
+    )
+    assert_eq(vnd_resp.status, 415)
+  })
+
+  // 8. `remove_tool` compacts registry and clears tools capability when empty
+  assert_true(srv.remove_tool("union_out"))
+  assert_true(srv.remove_tool("bad_32042"))
+  assert_true(srv.remove_tool("noisy_tool"))
+  let disc_after = srv.handle_jsonrpc(modern_req(11, "server/discover"))
+  assert_false(disc_after.unwrap().stringify().contains("\"tools\""))
+}
