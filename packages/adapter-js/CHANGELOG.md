@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.0 - 2026-12-01
+
+### Minor Changes
+
+- [`1477b64`](https://github.com/unmbt/ciallo/commit/1477b64359dd80a71619569c5a71cae9f2b5f979) Thanks [@Wyatex](https://github.com/Wyatex)! - Add @ciallo_js.serve() and JsHttpServer with automatic Bun.serve / dynamic node:http detection, chunked SSE streaming, and Lifecycle start/stop while keeping Cloudflare Workers bundles free of static node:* imports.
+
+### Patch Changes
+
+- [`e7bda03`](https://github.com/unmbt/ciallo/commit/e7bda034eec235bc6ac3b5c4cf6bfed4f8819466) Thanks [@Wyatex](https://github.com/Wyatex)! - Add full MCP 2026-07-28 dual-era protocol stack (ADR-016), refactor `unmbt/ciallo-mcp` into a 4-target `wasm-gc` pure core (`unmbt/ciallo-mcp/protocol`) + zero-async root engine + symmetric `http` & `stdio` transport subpackages, annotate all public enums/suberrors with `#non_exhaustive`, and harden security/concurrency across Native, JS, Wasm, and Wasm-GC (cursor overflow DoS fix, Origin scheme/RFC 6454 fix, Native unshielded SSE keepalive & SIGTERM shutdown, Stdio signal-safe drain & reliable terminal frames, and JS all-runtime SSE disconnect cancellation).
+
+  **Breaking (0.1.x -> 0.2.0)**:
+  - `McpServer::mount_http(app, ...)` has moved to the dedicated `unmbt/ciallo-mcp/http` subpackage as `@mcp_http.mount_http(server, app, ...)` so root `unmbt/ciallo-mcp` remains free of `core/async` / `aqueue` production dependencies.
+  - All public MCP enums and suberrors are now `#non_exhaustive`; external pattern matches should include a `TypeName::..` wildcard arm.
+
 ## 0.1.1 - 2026-11-27
 
 ### Patch Changes

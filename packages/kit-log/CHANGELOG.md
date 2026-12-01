@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0 - 2026-12-01
+
+### Minor Changes
+
+- [`1477b64`](https://github.com/unmbt/ciallo/commit/1477b64359dd80a71619569c5a71cae9f2b5f979) Thanks [@Wyatex](https://github.com/Wyatex)! - Add synchronous cross-target StderrSink and Logger::stderr() (Native C fwrite+fflush(stderr), JS console.error, Wasm safe no-op) to guarantee zero stdout pollution in MCP Stdio servers.
+
 ## 0.1.1 - 2026-11-27
 
 ### Patch Changes

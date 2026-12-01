@@ -1,6 +1,6 @@
 name = "unmbt/ciallo-mcp"
 
-version = "0.1.1"
+version = "0.2.0"
 
 readme = "README.mbt.md"
 
@@ -19,5 +19,5 @@ supported_targets = "+native+js+wasm+wasm-gc"
 import {
   "unmbt/webstd@0.1.1",
   "unmbt/ciallo@0.1.1",
-  "unmbt/ciallo-log@0.1.1",
+  "unmbt/ciallo-log@0.2.0",
 }
