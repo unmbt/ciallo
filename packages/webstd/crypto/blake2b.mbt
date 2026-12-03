@@ -26,7 +26,19 @@ fn rotr64(x : UInt64, n : Int32) -> UInt64 {
 }
 
 ///|
-fn load_u64_le(buf : FixedArray[Byte], off : Int32) -> UInt64 {
+fn load_u64_le_fixed(buf : FixedArray[Byte], off : Int32) -> UInt64 {
+  buf[off].to_uint64() |
+  (buf[off + 1].to_uint64() << 8) |
+  (buf[off + 2].to_uint64() << 16) |
+  (buf[off + 3].to_uint64() << 24) |
+  (buf[off + 4].to_uint64() << 32) |
+  (buf[off + 5].to_uint64() << 40) |
+  (buf[off + 6].to_uint64() << 48) |
+  (buf[off + 7].to_uint64() << 56)
+}
+
+///|
+fn load_u64_le_view(buf : BytesView, off : Int32) -> UInt64 {
   buf[off].to_uint64() |
   (buf[off + 1].to_uint64() << 8) |
   (buf[off + 2].to_uint64() << 16) |
@@ -58,18 +70,15 @@ fn blake2b_g(
 }
 
 ///|
-fn blake2b_compress(
+/// In-place BLAKE2b compression using caller-provided `m[16]` and `v[16]` scratchpads (zero heap allocations).
+fn blake2b_compress_words(
   h : FixedArray[UInt64],
-  block : FixedArray[Byte],
+  m : FixedArray[UInt64],
+  v : FixedArray[UInt64],
   t0 : UInt64,
   t1 : UInt64,
   is_last : Bool,
 ) -> Unit {
-  let m : FixedArray[UInt64] = FixedArray::make(16, 0UL)
-  for i in 0..<16 {
-    m[i] = load_u64_le(block, i * 8)
-  }
-  let v : FixedArray[UInt64] = FixedArray::make(16, 0UL)
   for i in 0..<8 {
     v[i] = h[i]
     v[8 + i] = blake2b_iv[i]
@@ -96,7 +105,41 @@ fn blake2b_compress(
 }
 
 ///|
+fn blake2b_compress_fixed(
+  h : FixedArray[UInt64],
+  m : FixedArray[UInt64],
+  v : FixedArray[UInt64],
+  block : FixedArray[Byte],
+  t0 : UInt64,
+  t1 : UInt64,
+  is_last : Bool,
+) -> Unit {
+  for i in 0..<16 {
+    m[i] = load_u64_le_fixed(block, i * 8)
+  }
+  blake2b_compress_words(h, m, v, t0, t1, is_last)
+}
+
+///|
+fn blake2b_compress_view(
+  h : FixedArray[UInt64],
+  m : FixedArray[UInt64],
+  v : FixedArray[UInt64],
+  data : BytesView,
+  off : Int32,
+  t0 : UInt64,
+  t1 : UInt64,
+  is_last : Bool,
+) -> Unit {
+  for i in 0..<16 {
+    m[i] = load_u64_le_view(data, off + i * 8)
+  }
+  blake2b_compress_words(h, m, v, t0, t1, is_last)
+}
+
+///|
 /// RFC 7693 BLAKE2b hash/keyed-MAC (1..=64 bytes output, optional 0..=64 bytes key).
+/// Zero per-block allocations and zero-copy full-block streaming over input.
 pub fn blake2b(
   data : BytesView,
   out_len~ : Int32 = 64,
@@ -120,47 +163,61 @@ pub fn blake2b(
   }
   h[0] = h[0] ^
     (0x01010000UL ^ (key_len.to_uint64() << 8) ^ out_len.to_uint64())
+  let m : FixedArray[UInt64] = FixedArray::make(16, 0UL)
+  let v : FixedArray[UInt64] = FixedArray::make(16, 0UL)
   let block : FixedArray[Byte] = FixedArray::make(128, b'\x00')
-  let mut buf_len = 0
   let mut t0 : UInt64 = 0UL
   let mut t1 : UInt64 = 0UL
-  let push_byte = (byte : Byte) => {
-    if buf_len == 128 {
-      let prev = t0
-      t0 = t0 + 128UL
-      if t0 < prev {
-        t1 = t1 + 1UL
-      }
-      blake2b_compress(h, block, t0, t1, false)
-      buf_len = 0
-    }
-    block[buf_len] = byte
-    buf_len = buf_len + 1
-  }
+  let data_len = data.length()
+
   match key {
-    Some(k) =>
-      if k.length() > 0 {
-        for i in 0..<k.length() {
-          push_byte(k[i])
-        }
-        for _i in k.length()..<128 {
-          push_byte(b'\x00')
-        }
+    Some(k) if k.length() > 0 => {
+      for i in 0..<k.length() {
+        block[i] = k[i]
       }
-    None => ()
+      if data_len == 0 {
+        t0 = 128UL
+        blake2b_compress_fixed(h, m, v, block, t0, t1, true)
+        let out : FixedArray[Byte] = FixedArray::make(out_len, b'\x00')
+        for i in 0..<out_len {
+          let word = h[i / 8]
+          out[i] = ((word >> (i % 8 * 8)) & 0xFFUL).to_byte()
+        }
+        return Bytes::from_array(out)
+      }
+      t0 = 128UL
+      blake2b_compress_fixed(h, m, v, block, t0, t1, false)
+    }
+    _ => ()
   }
-  for i in 0..<data.length() {
-    push_byte(data[i])
+
+  let mut pos = 0
+  while pos + 128 < data_len {
+    let prev = t0
+    t0 = t0 + 128UL
+    if t0 < prev {
+      t1 = t1 + 1UL
+    }
+    blake2b_compress_view(h, m, v, data, pos, t0, t1, false)
+    pos = pos + 128
   }
+  let rem = data_len - pos
   let prev = t0
-  t0 = t0 + buf_len.to_uint64()
+  t0 = t0 + rem.to_uint64()
   if t0 < prev {
     t1 = t1 + 1UL
   }
-  for i in buf_len..<128 {
-    block[i] = b'\x00'
+  if rem == 128 {
+    blake2b_compress_view(h, m, v, data, pos, t0, t1, true)
+  } else {
+    for i in 0..<rem {
+      block[i] = data[pos + i]
+    }
+    for i in rem..<128 {
+      block[i] = b'\x00'
+    }
+    blake2b_compress_fixed(h, m, v, block, t0, t1, true)
   }
-  blake2b_compress(h, block, t0, t1, true)
   let out : FixedArray[Byte] = FixedArray::make(out_len, b'\x00')
   for i in 0..<out_len {
     let word = h[i / 8]

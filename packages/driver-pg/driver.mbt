@@ -329,6 +329,7 @@ pub async fn PgConnection::run_extended(
   let mut first_err : @codec.DataError? = None
   let mut saw_parse_complete = false
   let mut saw_row_desc = false
+  let mut active_col_index : @orm_schema.ColumnIndex? = None
   for ;; {
     match self.recv_message() {
       @proto.BackendMessage::ParseComplete => saw_parse_complete = true
@@ -338,14 +339,34 @@ pub async fn PgConnection::run_extended(
       @proto.BackendMessage::NoData => {
         saw_row_desc = true
         active_fields = []
+        active_col_index = None
       }
       @proto.BackendMessage::RowDescription(fields) => {
         saw_row_desc = true
         active_fields = fields
+        let cols : Array[String] = Array(capacity=fields.length())
+        for f in fields {
+          cols.push(f.name)
+        }
+        active_col_index = Some(@orm_schema.ColumnIndex::ColumnIndex(cols))
       }
       @proto.BackendMessage::DataRow(cells) =>
         if first_err is None {
-          let row = @proto.decode_sql_row(active_fields, cells) catch {
+          let col_index = match active_col_index {
+            Some(ci) => ci
+            None => {
+              let cols : Array[String] = Array(capacity=active_fields.length())
+              for f in active_fields {
+                cols.push(f.name)
+              }
+              let ci = @orm_schema.ColumnIndex::ColumnIndex(cols)
+              active_col_index = Some(ci)
+              ci
+            }
+          }
+          let row = @proto.decode_sql_row_indexed(
+            active_fields, col_index, cells,
+          ) catch {
             e => {
               first_err = Some(e)
               @orm_schema.SqlRow::SqlRow(columns=[], values=[])

@@ -45,13 +45,13 @@
 - [x] P1-4.3 补全 `orm_gen` 全套 CRUD/分页/自定义外键/`#orm.sql`、`packages/migrate` 索引/外键/SQLite 重建表/`rollback_migrations`/CLI、`kit-id` 全栈 Trait 对接
 
 ### P2 全链路高并发性能优化（Sprint 4）
-- [ ] P2-1 `App::fetch` 预编译管线计划（`CompiledRoutePlan`）、延迟路由构建与零观测开销短路
-- [ ] P2-2 Radix Router 零拷贝 `StringView` 游标匹配与静态子边首字节分发表
-- [ ] P2-3 `Schema` 预编译校验缓存（`CompiledSchema`）与 Track 2 JSON AST 原地脱敏
-- [ ] P2-4 `adapter-native` 单请求协程层级瘦身（从 3 协程降至 1 协程）
-- [ ] P2-5 ORM `SqlRow` $O(1)$ 列索引共享、`Headers` 原地操作与 `RespDecoder` 游标缓冲
-- [ ] P2-6 密码学热路径（SHA-256 / PBKDF2 Midstate / BLAKE2b / Argon2id Scratchpad）零分配重构
-- [ ] P2-7 MCP Server Schema/Header 预扫描缓存、工具列表预序列化缓存与 Legacy Batch 并发执行
+- [x] P2-1 `App::fetch` 预编译管线计划（`CompiledRoutePlan`）、延迟路由构建与零观测开销短路
+- [x] P2-2 Radix Router 零拷贝 `StringView` 游标匹配与静态子边首字节分发表
+- [x] P2-3 `Schema` 预编译校验缓存（`CompiledSchema`）与 Track 2 JSON AST 原地脱敏
+- [x] P2-4 `adapter-native` 单请求协程层级瘦身（从 3 协程降至 1 协程）
+- [x] P2-5 ORM `SqlRow` $O(1)$ 列索引共享、`Headers` 原地操作与 `RespDecoder` 游标缓冲
+- [x] P2-6 密码学热路径（SHA-256 / PBKDF2 Midstate / BLAKE2b / Argon2id Scratchpad）零分配重构
+- [x] P2-7 MCP Server Schema/Header 预扫描缓存、工具列表预序列化缓存与 Legacy Batch 并发执行
 
 ### P3 SDD 工程治理、文档同步与 CI 门禁（贯穿全周期）
 - [ ] P3-1 对齐 `.moonset/release-state.json` 与联动组版本号基线
@@ -359,7 +359,7 @@
 在功能和安全性收口后，针对压测火焰图中最核心的 CPU 与 GC 分配热点，制定以下七大确定性优化工程：
 
 ### 4.1 `App::fetch` 预编译管线计划（`CompiledRoutePlan`）与零分配快路径
-- [ ] **P2-1** 延迟单次构建路由树、路由级预合并 Hook 位图快照、零观测开销短路
+- [x] **P2-1** 延迟单次构建路由树、路由级预合并 Hook 位图快照、零观测开销短路
 - **现状瓶颈**：
   1. `packages/ciallo/core/pipeline.mbt:232-235` 每次请求即使在 `app.freeze()` 之后，仍会调用 4 次 `extract_hooks` 动态新建 4 个闭包 `Array`；即使没有任何 `trace_listeners`（未挂载 OTel / Metrics），每次请求仍分配 `events : Array[TraceStageEvent]` 并在每个阶段进出时调用共 ~10 次 `clock.now_micros()`。
   2. `packages/ciallo/core/app.mbt:657` 每次调用 `.get()`/`.post()` 注册路由都执行 `rebuild_router` 全量重插所有历史路由，应用启动期复杂度为 $O(R^2)$。
@@ -369,14 +369,14 @@
   3. **零观测开销短路**：当 `self.trace_listeners.is_empty()` 时，完全跳过 `events` 数组构造与阶段级 `clock.now_micros()` 系统调用，仅在需要生成响应 `traceparent` 头时按需生成 ID。
 
 ### 4.2 Radix Router 零拷贝 `StringView` 游标匹配与首字节分发表
-- [ ] **P2-2** Radix 路由匹配改用零拷贝游标推进并按首字节排序/二分查找静态子边
+- [x] **P2-2** Radix 路由匹配改用零拷贝游标推进并按首字节排序/二分查找静态子边
 - **现状瓶颈**：`packages/ciallo/router/router.mbt:146-165, 205-228, 393-419` 在每次 `match_route` 时会调用 `normalize_path` 构造新字符串、对通配段调用 `split("/")` 分配数组、并在每次 Radix 树边跳转时执行 `rem[common:].to_owned()` 产生多个短生命周期子串。
 - **优化实施**：
   1. 匹配全过程改用零分配 `(path : String, offset : Int)` 字节/字符游标或 `StringView` 切片推进，仅在最终命中含 `:param` / `*wildcard` 节点时才对捕获区间调用一次 `.to_string()`。
   2. 每个 Radix 节点的静态子边按首字节 `first_byte : Byte` 升序排列（子节点数 $> 4$ 时采用二分查找或紧凑小表查找），消除线性遍历静态兄弟分支的比较开销。
 
 ### 4.3 `Schema` 预编译校验器与 Track 2 AST 原地脱敏（消除双重 JSON 往返）
-- [ ] **P2-3** `SchemaRef` 惰性单次编译缓存 + Track 2 JSON AST 直通单次序列化
+- [x] **P2-3** `SchemaRef` 惰性单次编译缓存 + Track 2 JSON AST 直通单次序列化
 - **现状瓶颈**：
   1. `packages/ciallo/schema/schema.mbt:93` 与 `validate.mbt:303, 603` 中，`SchemaRef::resolve()` 每次调用都会重新执行构造函数生成整棵 `SchemaNode` 树；校验含 1,000 个元素的 `Array[UserDto]` 时会重复构造 1,000 次 `UserDto` 的 `SchemaNode` 与 `known : Map[String, Bool]` 哈希表！
   2. `packages/ciallo/core/pipeline.mbt:107-164` 与 `app.mbt:725-735` 中，命中 Track 2 脱敏或 `?fields=` 稀疏投影的强类型路由会经历：`DTO -> ToJson -> .stringify() 变字符串 -> @json.parse 重新解析回 Json -> normalize/project -> .stringify() 再变字符串`，多出整整一轮无谓的 JSON 序列化与反序列化！
@@ -385,18 +385,18 @@
   2. **JSON AST 直通管道**：在 `Response` 内部（或 `TypedHandler` 管道内）对 `needs_track2 || allow_sparse_fields` 的路由直接保留 `ToJson::to_json(dto)` 产出的 `Json` 值，在内存 AST 上一步完成 `normalize_json` 与 `FieldMask::project`，最后仅在写出响应体时执行**唯一一次** `.stringify()`，将大对象 JSON 响应延迟直接砍半。
 
 ### 4.4 `adapter-native` 单请求协程层级瘦身
-- [ ] **P2-4** 将 `adapter-native` 单请求协程数从 3 降至 1（改由 Server 级取消注册表驱动停机取消）
+- [x] **P2-4** 将 `adapter-native` 单请求协程数从 3 降至 1（改由 Server 级取消注册表驱动停机取消）
 - **现状瓶颈**：`packages/adapter-native/server.mbt:502-521` 每处理一个 HTTP 请求，都会额外嵌套创建 2 层 `@async.with_task_group` 并 `spawn_bg` 一个专门阻塞在 `shutdown_cond.wait()` 上的守护协程——即 10,000 QPS 下每秒要额外创建和销毁 20,000 个 TaskGroup 与 10,000 个空转监听协程。
 - **优化实施**：改由 Server 级维护一个轻量侵入式/紧凑 `active_request_cancels : Map[Int64, () -> Unit]` 注册表。正常请求执行路径仅保留单层 `TaskGroup`（用于承载 `exec_ctx.wait_until` 与超时控制），请求开始时 `O(1)` 注册取消闭包、结束时 `defer` 移除；仅当真正收到 `SIGTERM`/`SIGINT` 且排空超时到期时，由 Server 主停机协程统一遍历触发仍在途请求的取消函数。常态下每请求协程数从 **3 个降至 1 个**。
 
 ### 4.5 ORM `SqlRow` $O(1)$ 列索引共享、`Headers` 原地操作与 `RespDecoder` 游标缓冲
-- [ ] **P2-5** 优化 `SqlRow` 列索引共享、`Headers` 零分配快路径与原地修改、`RespDecoder` 游标缓冲
+- [x] **P2-5** 优化 `SqlRow` 列索引共享、`Headers` 零分配快路径与原地修改、`RespDecoder` 游标缓冲
 - **ORM `SqlRow` 解码加速**（`packages/orm/schema/schema.mbt:240-254`）：目前 `SqlRow` 每行独立持有 `columns : Array[String]`，每次取列执行线性扫描 + `to_owned()`，解码 $N$ 行 $\times$ $C$ 列复杂度为 $O(N \cdot C^2)$。改为同一批结果集所有行共享同一个只读 `ColumnIndex(Map[String, Int32])`，并在 `ciallo-gen orm` 生成的实体解码器中支持按确定性 SELECT 列序直接调用 `row.get_at(0)`、`row.get_at(1)` **$O(1)$ 下标直读**，消除全部字符串哈希查找！
 - **`Headers` 零分配快路径**（`packages/webstd/http/headers.mbt:9-20, 79-129`）：`ascii_lower` 先做一次无分配扫描，若全为小写 ASCII 直接原样返回原 `String`（HTTP/2、Fetch、Node.js 传入的请求头本身已是全小写，命中率 > 95%）；`Headers::set` / `remove` 改用原地双指针覆写 + `truncate` 替代新建 `kept` 数组。
 - **`RespDecoder` 消除 $O(N^2)$ 字节搬移**（`packages/redis/resp/resp.mbt:289-323`）：当前每次 `feed` 和每次 `next_frame` 都把剩余未消费字节全量拷贝到新 `Array[Byte]`（大 Pipeline 返回 1 MB 包含 10,000 条回复时产生数十 MB 重复拷贝）。改为维护 `(buf : Array[Byte], mut head : Int32)` 读游标：`next_frame` 仅推进 `head = next_pos`，当 `head == buf.length()` 时直接 `buf.clear(); head = 0` 归零复用底层容量，仅当 `head > 4096 && head * 2 >= buf.length()` 时才做一次原地前移压缩，复杂度严格降至均摊 **$O(N)$**。
 
 ### 4.6 密码学热路径（SHA-256 / PBKDF2 / BLAKE2b / Argon2id）零分配重构
-- [ ] **P2-6** 实现 SHA-256/PBKDF2 Midstate 复用、BLAKE2b 原地压缩与 Argon2id Scratchpad 零分配复用
+- [x] **P2-6** 实现 SHA-256/PBKDF2 Midstate 复用、BLAKE2b 原地压缩与 Argon2id Scratchpad 零分配复用
 - **现状瓶颈**：
   1. `packages/webstd/crypto/crypto.mbt:83-234`：`sha256` 每次将完整输入复制到新 `FixedArray[Byte]`；`pbkdf2_hmac_sha256` 在单次迭代中调用 `hmac_sha256`（每次重算 64 字节 key 异或、分配 3~4 个缓冲区与消息调度表 `w`），OWASP 推荐的 600,000 次迭代会产生**超过 700 万次临时数组堆分配**！
   2. `packages/webstd/crypto/blake2b.mbt:61-154`：逐字节闭包喂入且每 128 字节块重新分配 `m` / `v` 数组。
@@ -406,7 +406,7 @@
   2. **Argon2id Scratchpad 预分配复用**：为每个 Lane/Pass 预分配一套 `scratch_r : FixedArray[UInt64]`（128）与 `scratch_z : FixedArray[UInt64]`（128）作为可变工作缓冲传入 `argon2_compress_block_into(dst, x, y, xor_mode, scratch_r, scratch_z)`，实现压缩内循环 **0 字节堆分配**。
 
 ### 4.7 MCP Server Schema/Header 预扫描缓存与 Batch 并发执行
-- [ ] **P2-7** 注册期缓存 `x-mcp-header` 与工具列表 JSON，并发分发 Legacy JSON-RPC Batch
+- [x] **P2-7** 注册期缓存 `x-mcp-header` 与工具列表 JSON，并发分发 Legacy JSON-RPC Batch
 - **优化实施**：
   1. 在 `McpServer::register_tool` 与 `McpServer::from_app` 注册期一次性执行 `scan_x_mcp_headers_full(input_schema)` 并将 `Array[XMcpHeaderDecl]` 缓存在 `RegisteredTool` / `McpTool` 结构体上（同时若发现非法 `x-mcp-header` 声明可在注册期提前告警或拦截），消除每次 `POST /mcp` `tools/call` 递归遍历整棵 JSON Schema 树的开销。
   2. 在 `McpServer` 内部缓存 `cached_modern_tools_json : Array[Json]?` 与 `cached_legacy_tools_json : Array[Json]?`，仅当增删改启停工具时置空失效，`tools/list` 分页直接切片读取缓存。

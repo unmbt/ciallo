@@ -410,3 +410,69 @@ async test "Native server: trust_proxy extracts real client IP and 204/HEAD obey
     }
   })
 }
+
+///|
+async test "Native server: request_timeout_ms fires and server-level shutdown reaper aborts multiple concurrent streams" {
+  let app = @core.App::App()
+    .get("/hang", _ctx => {
+      @async.sleep(5000)
+      @http.Response::text("never")
+    })
+    .get("/stream", ctx => {
+      let sent = Ref(false)
+      ctx.sse_events(() => {
+        if !sent.val {
+          sent.val = true
+          return Some(@http.SseEvent::SseEvent(data="open"))
+        }
+        @async.sleep(30000)
+        None
+      })
+    })
+  @async.with_task_group(group => {
+    let port_ref : Ref[Int32] = { val: 0, }
+    let ready = @async.Cond::Cond()
+    let server_task = group.spawn(allow_failure=true, () => {
+      @ciallo_native.serve(
+        app,
+        options=@ciallo_native.NativeServerOptions::NativeServerOptions(
+          host="127.0.0.1",
+          port=0,
+          install_signal_handlers=false,
+          request_timeout_ms=80,
+          shutdown_timeout_ms=100,
+        ),
+        on_listen=p => {
+          port_ref.val = p
+          ready.broadcast()
+        },
+      )
+    })
+    while port_ref.val == 0 {
+      ready.wait()
+    }
+    let addr = @socket.Addr::parse("127.0.0.1:\{port_ref.val}")
+
+    // 1. Unshielded child request_timeout_ms returns 408
+    let (hdr, _body) = @std_http.get("http://127.0.0.1:\{port_ref.val}/hang")
+    assert_eq(hdr.code, 408)
+
+    // 2. Open two concurrent infinite SSE streams and trigger server shutdown
+    let t1 = @socket.Tcp::connect(addr)
+    let t2 = @socket.Tcp::connect(addr)
+    t1.write(b"GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    t2.write(b"GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    ignore(@async.with_timeout_opt(200, () => t1.read()))
+    ignore(@async.with_timeout_opt(200, () => t2.read()))
+
+    server_task.cancel()
+    let exited = @async.with_timeout_opt(1000, () => {
+      ignore(server_task.wait()) catch {
+        _ => ()
+      }
+    })
+    t1.close()
+    t2.close()
+    assert_true(exited is Some(_))
+  })
+}

@@ -66,6 +66,8 @@ pub using @ast {type BinaryOp}
 
 pub using @ast {type Col}
 
+pub using @schema {type ColumnIndex}
+
 pub using @dialect {type CompiledSql}
 
 pub using @ast {type ConflictAction}

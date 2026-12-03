@@ -22,9 +22,8 @@ pub fn RouteParams::RouteParams(
 
 ///|
 pub fn RouteParams::get(self : RouteParams, name : StringView) -> String? {
-  let target = name.to_owned()
   for pair in self.values {
-    if pair.0 == target {
+    if pair.0[:] == name {
       return Some(pair.1)
     }
   }
@@ -46,6 +45,7 @@ pub(all) struct RouteMatch[T] {
 
 ///|
 /// Compressed character-level Radix node for static segment lookup (splits shared prefixes like "users" / "user-groups")
+/// Children are kept sorted ascending by `first_cu` for O(log K) dispatch when fanout > 4.
 priv struct StaticRadixNode[V] {
   mut value : V?
   children : Array[StaticRadixEdge[V]]
@@ -53,6 +53,7 @@ priv struct StaticRadixNode[V] {
 
 ///|
 priv struct StaticRadixEdge[V] {
+  first_cu : UInt16
   mut prefix : String
   node : StaticRadixNode[V]
 }
@@ -60,6 +61,57 @@ priv struct StaticRadixEdge[V] {
 ///|
 fn[V] StaticRadixNode::new() -> StaticRadixNode[V] {
   { value: None, children: [], }
+}
+
+///|
+fn[V] insert_edge_sorted(
+  children : Array[StaticRadixEdge[V]],
+  edge : StaticRadixEdge[V],
+) -> Unit {
+  let target = edge.first_cu
+  let mut idx = children.length()
+  for i in 0..<children.length() {
+    if children[i].first_cu > target {
+      idx = i
+      break
+    }
+  }
+  children.insert(idx, edge)
+}
+
+///|
+fn[V] find_edge_by_first_cu(
+  children : Array[StaticRadixEdge[V]],
+  cu : UInt16,
+) -> StaticRadixEdge[V]? {
+  let len = children.length()
+  if len <= 4 {
+    for i in 0..<len {
+      let edge = children[i]
+      if edge.first_cu == cu {
+        return Some(edge)
+      }
+      if edge.first_cu > cu {
+        return None
+      }
+    }
+    None
+  } else {
+    let mut lo = 0
+    let mut hi = len - 1
+    while lo <= hi {
+      let mid = lo + (hi - lo) / 2
+      let edge = children[mid]
+      if edge.first_cu == cu {
+        return Some(edge)
+      } else if edge.first_cu < cu {
+        lo = mid + 1
+      } else {
+        hi = mid - 1
+      }
+    }
+    None
+  }
 }
 
 ///|
@@ -91,30 +143,26 @@ fn[V] StaticRadixNode::get_or_insert(
         }
       }
     }
-    let mut matched_edge : StaticRadixEdge[V]? = None
-    let mut lcp = 0
-    for edge in cur.children {
-      let n = common_prefix_len(edge.prefix, rem)
-      if n > 0 {
-        matched_edge = Some(edge)
-        lcp = n
-        break
-      }
-    }
-    match matched_edge {
+    let first = rem.code_unit_at(0)
+    match find_edge_by_first_cu(cur.children, first) {
       None => {
         let leaf : StaticRadixNode[V] = StaticRadixNode::new()
         let v = make_default()
         leaf.value = Some(v)
-        cur.children.push({ prefix: rem, node: leaf, })
+        insert_edge_sorted(cur.children, {
+          first_cu: first,
+          prefix: rem,
+          node: leaf,
+        })
         return v
       }
-      Some(edge) =>
+      Some(edge) => {
+        let lcp = common_prefix_len(edge.prefix, rem)
         if lcp == edge.prefix.length() {
           rem = rem[lcp:].to_owned()
           cur = edge.node
         } else {
-          // Split edge.prefix at lcp
+          // Split edge.prefix at lcp; edge.first_cu stays unchanged
           let shared = edge.prefix[:lcp].to_owned()
           let old_suffix = edge.prefix[lcp:].to_owned()
           let new_suffix = rem[lcp:].to_owned()
@@ -125,7 +173,11 @@ fn[V] StaticRadixNode::get_or_insert(
           edge.prefix = shared
           edge.node.value = None
           edge.node.children.clear()
-          edge.node.children.push({ prefix: old_suffix, node: moved_old, })
+          insert_edge_sorted(edge.node.children, {
+            first_cu: old_suffix.code_unit_at(0),
+            prefix: old_suffix,
+            node: moved_old,
+          })
           if new_suffix.is_empty() {
             let v = make_default()
             edge.node.value = Some(v)
@@ -134,35 +186,50 @@ fn[V] StaticRadixNode::get_or_insert(
             let new_leaf : StaticRadixNode[V] = StaticRadixNode::new()
             let v = make_default()
             new_leaf.value = Some(v)
-            edge.node.children.push({ prefix: new_suffix, node: new_leaf, })
+            insert_edge_sorted(edge.node.children, {
+              first_cu: new_suffix.code_unit_at(0),
+              prefix: new_suffix,
+              node: new_leaf,
+            })
             return v
           }
         }
+      }
     }
   }
 }
 
 ///|
-fn[V] StaticRadixNode::find(self : StaticRadixNode[V], key : String) -> V? {
+fn[V] StaticRadixNode::find_slice(
+  self : StaticRadixNode[V],
+  path : StringView,
+  seg_start : Int32,
+  seg_end : Int32,
+) -> V? {
   let mut cur = self
-  let mut rem = key
-  for ;; {
-    if rem.is_empty() {
-      return cur.value
-    }
-    let mut next : StaticRadixNode[V]? = None
-    for edge in cur.children {
-      if rem.has_prefix(edge.prefix) {
-        rem = rem[edge.prefix.length():].to_owned()
-        next = Some(edge.node)
-        break
+  let mut pos = seg_start
+  while pos < seg_end {
+    let cu = path.code_unit_at(pos)
+    match find_edge_by_first_cu(cur.children, cu) {
+      None => return None
+      Some(edge) => {
+        let plen = edge.prefix.length()
+        if pos + plen > seg_end {
+          return None
+        }
+        let mut i = 1
+        while i < plen {
+          if path.code_unit_at(pos + i) != edge.prefix.code_unit_at(i) {
+            return None
+          }
+          i = i + 1
+        }
+        pos = pos + plen
+        cur = edge.node
       }
     }
-    match next {
-      Some(n) => cur = n
-      None => return None
-    }
   }
+  cur.value
 }
 
 ///|
@@ -331,56 +398,82 @@ fn[T] lookup_handler(
 }
 
 ///|
-fn[T] match_node(
+/// Zero-copy path normalization end index: returns -1 if path does not start with '/',
+/// otherwise returns the exclusive end index after stripping trailing slashes (keeping root "/").
+fn effective_path_end(path : StringView) -> Int32 {
+  let len = path.length()
+  if len == 0 || path.code_unit_at(0) != '/' {
+    return -1
+  }
+  let mut end = len
+  while end > 1 && path.code_unit_at(end - 1) == '/' {
+    end = end - 1
+  }
+  end
+}
+
+///|
+fn[T] match_node_cursor(
   node : RouteNode[T],
   meth : @http.Method,
-  segs : Array[String],
-  idx : Int32,
-  raw_params : Array[(String, String)],
-) -> (RouteEntry[T], Array[(String, String)])? {
-  if idx == segs.length() {
-    match lookup_handler(node, meth) {
-      Some(entry) => return Some((entry, raw_params.copy()))
-      None => return None
-    }
+  path : StringView,
+  pos : Int32,
+  end : Int32,
+  raw_params : Ref[Array[(String, Int32, Int32)]?],
+) -> RouteEntry[T]? {
+  if pos > end {
+    return lookup_handler(node, meth)
   }
-  let seg = segs[idx]
+  let mut slash = pos
+  while slash < end && path.code_unit_at(slash) != '/' {
+    slash = slash + 1
+  }
+  let next_pos = if slash < end { slash + 1 } else { end + 1 }
   // 1. Static (highest priority)
-  match node.static_children.find(seg) {
+  match node.static_children.find_slice(path, pos, slash) {
     Some(child) =>
-      match match_node(child, meth, segs, idx + 1, raw_params) {
+      match match_node_cursor(child, meth, path, next_pos, end, raw_params) {
         Some(res) => return Some(res)
         None => ()
       }
     None => ()
   }
   // 2. Param (middle priority; single non-empty segment)
-  if !seg.is_empty() {
+  if slash > pos {
     match node.param_child {
       Some((pname, child)) => {
-        raw_params.push((pname, seg))
-        let res = match_node(child, meth, segs, idx + 1, raw_params)
-        ignore(raw_params.pop())
-        match res {
+        let arr = match raw_params.val {
+          Some(a) => a
+          None => {
+            let a : Array[(String, Int32, Int32)] = []
+            raw_params.val = Some(a)
+            a
+          }
+        }
+        arr.push((pname, pos, slash))
+        match match_node_cursor(child, meth, path, next_pos, end, raw_params) {
           Some(found) => return Some(found)
-          None => ()
+          None => ignore(arr.pop())
         }
       }
       None => ()
     }
   }
-  // 3. Wildcard (lowest priority; captures remaining segments)
+  // 3. Wildcard (lowest priority; captures remaining slice path[pos:end] without split/join)
   match node.wildcard_child {
     Some((wname, child)) =>
       match lookup_handler(child, meth) {
         Some(entry) => {
-          let rest_segs : Array[String] = []
-          for j in idx..<segs.length() {
-            rest_segs.push(segs[j])
+          let arr = match raw_params.val {
+            Some(a) => a
+            None => {
+              let a : Array[(String, Int32, Int32)] = []
+              raw_params.val = Some(a)
+              a
+            }
           }
-          let out_params = raw_params.copy()
-          out_params.push((wname, rest_segs.join("/")))
-          return Some((entry, out_params))
+          arr.push((wname, pos, end))
+          return Some(entry)
         }
         None => ()
       }
@@ -395,23 +488,29 @@ pub fn[T] Router::match_route(
   meth : @http.Method,
   path : StringView,
 ) -> RouteMatch[T]? raise @url.UrlError {
-  let norm = normalize_path(path)
-  if !norm.has_prefix("/") {
+  let end = effective_path_end(path)
+  if end < 0 {
     return None
   }
-  let segs = split_segments(norm)
-  let raw_params : Array[(String, String)] = []
-  match match_node(self.root, meth, segs, 0, raw_params) {
+  let start_pos = if end <= 1 { end + 1 } else { 1 }
+  let raw_params : Ref[Array[(String, Int32, Int32)]?] = { val: None, }
+  match match_node_cursor(self.root, meth, path, start_pos, end, raw_params) {
     None => None
-    Some((entry, captured)) => {
-      let decoded_params : Array[(String, String)] = []
-      for pair in captured {
-        let decoded = @url.percent_decode(pair.1)
-        decoded_params.push((pair.0, decoded))
+    Some(entry) => {
+      let decoded_params : Array[(String, String)] = match raw_params.val {
+        None => []
+        Some(captured) => {
+          let out : Array[(String, String)] = Array(capacity=captured.length())
+          for item in captured {
+            let decoded = @url.percent_decode(path[item.1:item.2])
+            out.push((item.0, decoded))
+          }
+          out
+        }
       }
       Some({
         value: entry.value,
-        params: RouteParams::RouteParams(values=decoded_params),
+        params: { values: decoded_params, },
         pattern: entry.pattern,
       })
     }
@@ -419,24 +518,30 @@ pub fn[T] Router::match_route(
 }
 
 ///|
-fn[T] collect_methods_for_path(
+fn[T] collect_methods_cursor(
   node : RouteNode[T],
-  segs : Array[String],
-  idx : Int32,
+  path : StringView,
+  pos : Int32,
+  end : Int32,
   out : Array[@http.Method],
 ) -> Unit {
-  if idx == segs.length() {
+  if pos > end {
     node.handlers.each((m, _) => if !out.contains(m) { out.push(m) })
     return
   }
-  let seg = segs[idx]
-  match node.static_children.find(seg) {
-    Some(child) => collect_methods_for_path(child, segs, idx + 1, out)
+  let mut slash = pos
+  while slash < end && path.code_unit_at(slash) != '/' {
+    slash = slash + 1
+  }
+  let next_pos = if slash < end { slash + 1 } else { end + 1 }
+  match node.static_children.find_slice(path, pos, slash) {
+    Some(child) => collect_methods_cursor(child, path, next_pos, end, out)
     None => ()
   }
-  if !seg.is_empty() {
+  if slash > pos {
     match node.param_child {
-      Some((_, child)) => collect_methods_for_path(child, segs, idx + 1, out)
+      Some((_, child)) =>
+        collect_methods_cursor(child, path, next_pos, end, out)
       None => ()
     }
   }
@@ -452,13 +557,13 @@ pub fn[T] Router::allowed_methods(
   self : Router[T],
   path : StringView,
 ) -> Array[@http.Method] {
-  let norm = normalize_path(path)
-  if !norm.has_prefix("/") {
+  let end = effective_path_end(path)
+  if end < 0 {
     return []
   }
-  let segs = split_segments(norm)
+  let start_pos = if end <= 1 { end + 1 } else { 1 }
   let out : Array[@http.Method] = []
-  collect_methods_for_path(self.root, segs, 0, out)
+  collect_methods_cursor(self.root, path, start_pos, end, out)
   if !out.is_empty() {
     if out.contains(@http.Method::Get) && !out.contains(@http.Method::Head) {
       out.push(@http.Method::Head)

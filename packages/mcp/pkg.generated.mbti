@@ -13,6 +13,8 @@ import {
 // Values
 pub fn carries_valid_modern_envelope_claim(Map[String, @json.Json]?) -> Bool
 
+pub fn compile_x_mcp_headers(@json.Json) -> @protocol.CompiledXMcpHeaders
+
 pub fn decode_mcp_param_value(String) -> String?
 
 pub fn encode_mcp_param_value(String) -> String
@@ -125,6 +127,8 @@ pub fn validate_envelope_meta(Map[String, @json.Json]) -> (String, String)?
 
 pub fn validate_host_header(String?, Array[String]) -> String?
 
+pub fn validate_mcp_param_headers_compiled(@protocol.CompiledXMcpHeaders, Map[String, @json.Json], @http.Headers) -> @protocol.McpProtocolError?
+
 pub fn validate_origin_header(String?, Array[String]) -> String?
 
 pub fn validate_tool_arguments(Map[String, @json.Json], @json.Json) -> String?
@@ -228,6 +232,7 @@ pub fn McpServer::set_tool_enabled(Self, String, Bool) -> Bool
 pub fn McpServer::set_validate_tool_inputs(Self, Bool) -> Self
 pub fn McpServer::set_validate_tool_outputs(Self, Bool) -> Self
 pub fn McpServer::subscribe_events(Self, (@protocol.ServerEvent) -> Unit) -> Int32
+pub fn McpServer::tool_compiled_x_mcp_headers(Self, String) -> @protocol.CompiledXMcpHeaders?
 pub fn McpServer::tool_input_schema_json(Self, String) -> @json.Json?
 pub fn McpServer::tools(Self) -> Array[@protocol.McpTool]
 pub fn McpServer::try_register_subscription_closer(Self, Int32, () -> Unit) -> Bool
@@ -251,6 +256,8 @@ pub using @protocol {type CacheHint}
 pub using @protocol {type CacheScope}
 
 pub using @protocol {type CallToolResult}
+
+pub using @protocol {type CompiledXMcpHeaders}
 
 pub using @protocol {type CompleteContext}
 

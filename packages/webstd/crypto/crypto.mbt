@@ -79,83 +79,163 @@ pub fn constant_time_equal(a : BytesView, b : BytesView) -> Bool {
 }
 
 ///|
-/// FIPS 180-4 SHA-256 returning 32-byte digest.
-pub fn sha256(data : BytesView) -> Bytes {
-  let orig_len = data.length()
-  let bit_len = orig_len.to_uint64() * 8UL
-  let rem = (orig_len + 1 + 8) % 64
-  let pad_zeros = if rem == 0 { 0 } else { 64 - rem }
-  let total_len = orig_len + 1 + pad_zeros + 8
-  let buf : FixedArray[Byte] = FixedArray::make(total_len, b'\x00')
-  for i in 0..<orig_len {
-    buf[i] = data[i]
+fn sha256_init_state(state : FixedArray[UInt32]) -> Unit {
+  state[0] = 0x6a09e667U
+  state[1] = 0xbb67ae85U
+  state[2] = 0x3c6ef372U
+  state[3] = 0xa54ff53aU
+  state[4] = 0x510e527fU
+  state[5] = 0x9b05688cU
+  state[6] = 0x1f83d9abU
+  state[7] = 0x5be0cd19U
+}
+
+///|
+/// Compresses the 16 big-endian words already loaded in `w[0..16]` into `state[0..8]` in-place.
+fn sha256_compress_words(
+  state : FixedArray[UInt32],
+  w : FixedArray[UInt32],
+) -> Unit {
+  for i in 16..<64 {
+    let w15 = w[i - 15]
+    let w2 = w[i - 2]
+    let s0 = rotr32(w15, 7) ^ rotr32(w15, 18) ^ (w15 >> 3)
+    let s1 = rotr32(w2, 17) ^ rotr32(w2, 19) ^ (w2 >> 10)
+    w[i] = w[i - 16] + s0 + w[i - 7] + s1
   }
-  buf[orig_len] = b'\x80'
-  for i in 0..<8 {
-    let shift = (7 - i) * 8
-    buf[total_len - 8 + i] = ((bit_len >> shift) & 0xFFUL).to_byte()
+  let mut a = state[0]
+  let mut b = state[1]
+  let mut c = state[2]
+  let mut d = state[3]
+  let mut e = state[4]
+  let mut f = state[5]
+  let mut g = state[6]
+  let mut h = state[7]
+  for i in 0..<64 {
+    let s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)
+    let ch = (e & f) ^ ((e ^ 0xFFFFFFFFU) & g)
+    let temp1 = h + s1 + ch + sha256_k[i] + w[i]
+    let s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)
+    let maj = (a & b) ^ (a & c) ^ (b & c)
+    let temp2 = s0 + maj
+    h = g
+    g = f
+    f = e
+    e = d + temp1
+    d = c
+    c = b
+    b = a
+    a = temp1 + temp2
   }
-  let mut h0 : UInt32 = 0x6a09e667U
-  let mut h1 : UInt32 = 0xbb67ae85U
-  let mut h2 : UInt32 = 0x3c6ef372U
-  let mut h3 : UInt32 = 0xa54ff53aU
-  let mut h4 : UInt32 = 0x510e527fU
-  let mut h5 : UInt32 = 0x9b05688cU
-  let mut h6 : UInt32 = 0x1f83d9abU
-  let mut h7 : UInt32 = 0x5be0cd19U
-  let w : FixedArray[UInt32] = FixedArray::make(64, 0U)
+  state[0] = state[0] + a
+  state[1] = state[1] + b
+  state[2] = state[2] + c
+  state[3] = state[3] + d
+  state[4] = state[4] + e
+  state[5] = state[5] + f
+  state[6] = state[6] + g
+  state[7] = state[7] + h
+}
+
+///|
+fn sha256_compress_fixed(
+  state : FixedArray[UInt32],
+  w : FixedArray[UInt32],
+  block : FixedArray[Byte],
+  offset : Int32,
+) -> Unit {
+  for i in 0..<16 {
+    let base = offset + i * 4
+    w[i] = (block[base].to_uint() << 24) |
+      (block[base + 1].to_uint() << 16) |
+      (block[base + 2].to_uint() << 8) |
+      block[base + 3].to_uint()
+  }
+  sha256_compress_words(state, w)
+}
+
+///|
+fn sha256_compress_view(
+  state : FixedArray[UInt32],
+  w : FixedArray[UInt32],
+  data : BytesView,
+  offset : Int32,
+) -> Unit {
+  for i in 0..<16 {
+    let base = offset + i * 4
+    w[i] = (data[base].to_uint() << 24) |
+      (data[base + 1].to_uint() << 16) |
+      (data[base + 2].to_uint() << 8) |
+      data[base + 3].to_uint()
+  }
+  sha256_compress_words(state, w)
+}
+
+///|
+/// Streams `data` (zero-copy) plus optional 4-byte suffix (`extra_u32`) into an initialized
+/// SHA-256 `state` and finalizes padding with total byte count `prefix_len + data.length() (+ 4)`.
+fn sha256_update_and_finalize(
+  state : FixedArray[UInt32],
+  w : FixedArray[UInt32],
+  tail : FixedArray[Byte],
+  prefix_bytes : UInt64,
+  data : BytesView,
+  extra_be32? : UInt32,
+) -> Unit {
+  let len = data.length()
   let mut offset = 0
-  while offset < total_len {
-    for i in 0..<16 {
-      let base = offset + i * 4
-      w[i] = (buf[base].to_uint() << 24) |
-        (buf[base + 1].to_uint() << 16) |
-        (buf[base + 2].to_uint() << 8) |
-        buf[base + 3].to_uint()
-    }
-    for i in 16..<64 {
-      let s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3)
-      let s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10)
-      w[i] = w[i - 16] + s0 + w[i - 7] + s1
-    }
-    let mut a = h0
-    let mut b = h1
-    let mut c = h2
-    let mut d = h3
-    let mut e = h4
-    let mut f = h5
-    let mut g = h6
-    let mut h = h7
-    for i in 0..<64 {
-      let s1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)
-      let ch = (e & f) ^ ((e ^ 0xFFFFFFFFU) & g)
-      let temp1 = h + s1 + ch + sha256_k[i] + w[i]
-      let s0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)
-      let maj = (a & b) ^ (a & c) ^ (b & c)
-      let temp2 = s0 + maj
-      h = g
-      g = f
-      f = e
-      e = d + temp1
-      d = c
-      c = b
-      b = a
-      a = temp1 + temp2
-    }
-    h0 = h0 + a
-    h1 = h1 + b
-    h2 = h2 + c
-    h3 = h3 + d
-    h4 = h4 + e
-    h5 = h5 + f
-    h6 = h6 + g
-    h7 = h7 + h
+  while offset + 64 <= len {
+    sha256_compress_view(state, w, data, offset)
     offset = offset + 64
   }
-  let out : FixedArray[Byte] = FixedArray::make(32, b'\x00')
-  let words : FixedArray[UInt32] = [h0, h1, h2, h3, h4, h5, h6, h7]
+  let mut rem = len - offset
+  for i in 0..<rem {
+    tail[i] = data[offset + i]
+  }
+  let extra_len : UInt64 = match extra_be32 {
+    None => 0UL
+    Some(bi) => {
+      let b0 = ((bi >> 24) & 0xFFU).to_byte()
+      let b1 = ((bi >> 16) & 0xFFU).to_byte()
+      let b2 = ((bi >> 8) & 0xFFU).to_byte()
+      let b3 = (bi & 0xFFU).to_byte()
+      let extra_bytes : FixedArray[Byte] = [b0, b1, b2, b3]
+      for i in 0..<4 {
+        tail[rem] = extra_bytes[i]
+        rem = rem + 1
+        if rem == 64 {
+          sha256_compress_fixed(state, w, tail, 0)
+          rem = 0
+        }
+      }
+      4UL
+    }
+  }
+  let total_bits = (prefix_bytes + len.to_uint64() + extra_len) * 8UL
+  tail[rem] = b'\x80'
+  rem = rem + 1
+  if rem > 56 {
+    for i in rem..<64 {
+      tail[i] = b'\x00'
+    }
+    sha256_compress_fixed(state, w, tail, 0)
+    rem = 0
+  }
+  for i in rem..<56 {
+    tail[i] = b'\x00'
+  }
   for i in 0..<8 {
-    let v = words[i]
+    let shift = (7 - i) * 8
+    tail[56 + i] = ((total_bits >> shift) & 0xFFUL).to_byte()
+  }
+  sha256_compress_fixed(state, w, tail, 0)
+}
+
+///|
+fn sha256_state_to_bytes(state : FixedArray[UInt32]) -> Bytes {
+  let out : FixedArray[Byte] = FixedArray::make(32, b'\x00')
+  for i in 0..<8 {
+    let v = state[i]
     out[i * 4] = ((v >> 24) & 0xFFU).to_byte()
     out[i * 4 + 1] = ((v >> 16) & 0xFFU).to_byte()
     out[i * 4 + 2] = ((v >> 8) & 0xFFU).to_byte()
@@ -165,39 +245,106 @@ pub fn sha256(data : BytesView) -> Bytes {
 }
 
 ///|
+/// FIPS 180-4 SHA-256 returning 32-byte digest (streaming zero-copy over input blocks).
+pub fn sha256(data : BytesView) -> Bytes {
+  let state : FixedArray[UInt32] = FixedArray::make(8, 0U)
+  let w : FixedArray[UInt32] = FixedArray::make(64, 0U)
+  let tail : FixedArray[Byte] = FixedArray::make(64, b'\x00')
+  sha256_init_state(state)
+  sha256_update_and_finalize(state, w, tail, 0UL, data)
+  sha256_state_to_bytes(state)
+}
+
+///|
 pub fn sha256_hex(data : BytesView) -> String {
   bytes_to_hex(sha256(data)[:])
 }
 
 ///|
-/// RFC 2104 / RFC 4231 HMAC-SHA256 returning 32-byte MAC.
-pub fn hmac_sha256(key~ : BytesView, data~ : BytesView) -> Bytes {
-  let block_size = 64
-  let key_block : FixedArray[Byte] = FixedArray::make(block_size, b'\x00')
-  if key.length() > block_size {
-    let hashed = sha256(key)
-    for i in 0..<hashed.length() {
-      key_block[i] = hashed[i]
+/// Precomputes HMAC-SHA256 ipad and opad 64-byte midstates once for a given key.
+fn hmac_sha256_precompute_midstates(
+  key : BytesView,
+  ipad_state : FixedArray[UInt32],
+  opad_state : FixedArray[UInt32],
+  w : FixedArray[UInt32],
+  key_block : FixedArray[Byte],
+) -> Unit {
+  for i in 0..<64 {
+    key_block[i] = b'\x00'
+  }
+  if key.length() > 64 {
+    let tmp_state : FixedArray[UInt32] = FixedArray::make(8, 0U)
+    let tmp_tail : FixedArray[Byte] = FixedArray::make(64, b'\x00')
+    sha256_init_state(tmp_state)
+    sha256_update_and_finalize(tmp_state, w, tmp_tail, 0UL, key)
+    for i in 0..<8 {
+      let v = tmp_state[i]
+      key_block[i * 4] = ((v >> 24) & 0xFFU).to_byte()
+      key_block[i * 4 + 1] = ((v >> 16) & 0xFFU).to_byte()
+      key_block[i * 4 + 2] = ((v >> 8) & 0xFFU).to_byte()
+      key_block[i * 4 + 3] = (v & 0xFFU).to_byte()
     }
   } else {
     for i in 0..<key.length() {
       key_block[i] = key[i]
     }
   }
-  let inner = Buffer(capacity=block_size + data.length())
-  let outer = Buffer(capacity=block_size + 32)
-  for i in 0..<block_size {
-    inner.write_byte((key_block[i].to_int() ^ 0x36).to_byte())
-    outer.write_byte((key_block[i].to_int() ^ 0x5c).to_byte())
+  // Compress ipad (key ^ 0x36)
+  for i in 0..<64 {
+    key_block[i] = (key_block[i].to_int() ^ 0x36).to_byte()
   }
-  inner.write_bytesview(data)
-  let inner_hash = sha256(inner.to_bytes()[:])
-  outer.write_bytesview(inner_hash[:])
-  sha256(outer.to_bytes()[:])
+  sha256_init_state(ipad_state)
+  sha256_compress_fixed(ipad_state, w, key_block, 0)
+  // Transform ipad -> opad in-place (0x36 ^ 0x5c == 0x6a) and compress
+  for i in 0..<64 {
+    key_block[i] = (key_block[i].to_int() ^ 0x6a).to_byte()
+  }
+  sha256_init_state(opad_state)
+  sha256_compress_fixed(opad_state, w, key_block, 0)
 }
 
 ///|
-/// RFC 2898 PBKDF2-HMAC-SHA256 key derivation.
+/// Finalizes the outer HMAC-SHA256 block from a 32-byte inner digest held in `inner_words[0..8]`
+/// into `state[0..8]` using precomputed `opad_state` (zero heap allocations).
+fn hmac_sha256_compress_32_from_midstate(
+  midstate : FixedArray[UInt32],
+  input_words : FixedArray[UInt32],
+  out_state : FixedArray[UInt32],
+  w : FixedArray[UInt32],
+) -> Unit {
+  for i in 0..<8 {
+    out_state[i] = midstate[i]
+    w[i] = input_words[i]
+  }
+  w[8] = 0x80000000U
+  w[9] = 0U
+  w[10] = 0U
+  w[11] = 0U
+  w[12] = 0U
+  w[13] = 0U
+  w[14] = 0U
+  // Total message length: 64-byte pad + 32-byte payload = 96 bytes = 768 bits
+  w[15] = 768U
+  sha256_compress_words(out_state, w)
+}
+
+///|
+/// RFC 2104 / RFC 4231 HMAC-SHA256 returning 32-byte MAC (zero-copy streaming over data).
+pub fn hmac_sha256(key~ : BytesView, data~ : BytesView) -> Bytes {
+  let ipad_state : FixedArray[UInt32] = FixedArray::make(8, 0U)
+  let opad_state : FixedArray[UInt32] = FixedArray::make(8, 0U)
+  let out_state : FixedArray[UInt32] = FixedArray::make(8, 0U)
+  let w : FixedArray[UInt32] = FixedArray::make(64, 0U)
+  let block : FixedArray[Byte] = FixedArray::make(64, b'\x00')
+  hmac_sha256_precompute_midstates(key, ipad_state, opad_state, w, block)
+  sha256_update_and_finalize(ipad_state, w, block, 64UL, data)
+  hmac_sha256_compress_32_from_midstate(opad_state, ipad_state, out_state, w)
+  sha256_state_to_bytes(out_state)
+}
+
+///|
+/// RFC 2898 PBKDF2-HMAC-SHA256 key derivation with precomputed ipad/opad midstates
+/// and zero heap allocations in the inner iteration loop.
 pub fn pbkdf2_hmac_sha256(
   password~ : BytesView,
   salt~ : BytesView,
@@ -207,30 +354,74 @@ pub fn pbkdf2_hmac_sha256(
   if iterations <= 0 || dk_len <= 0 {
     raise CryptoError::InvalidOutputLength(dk_len)
   }
+  let ipad_state : FixedArray[UInt32] = FixedArray::make(8, 0U)
+  let opad_state : FixedArray[UInt32] = FixedArray::make(8, 0U)
+  let inner_state : FixedArray[UInt32] = FixedArray::make(8, 0U)
+  let u_words : FixedArray[UInt32] = FixedArray::make(8, 0U)
+  let acc_words : FixedArray[UInt32] = FixedArray::make(8, 0U)
+  let w : FixedArray[UInt32] = FixedArray::make(64, 0U)
+  let scratch_block : FixedArray[Byte] = FixedArray::make(64, b'\x00')
+  hmac_sha256_precompute_midstates(
+    password, ipad_state, opad_state, w, scratch_block,
+  )
+
   let blocks = (dk_len + 31) / 32
-  let out = Buffer(capacity=blocks * 32)
+  let out : FixedArray[Byte] = FixedArray::make(dk_len, b'\x00')
+  let mut out_pos = 0
   for block_idx in 1..<=blocks {
-    let init_buf = Buffer(capacity=salt.length() + 4)
-    init_buf.write_bytesview(salt)
-    let bi = block_idx.reinterpret_as_uint()
-    init_buf.write_byte(((bi >> 24) & 0xFFU).to_byte())
-    init_buf.write_byte(((bi >> 16) & 0xFFU).to_byte())
-    init_buf.write_byte(((bi >> 8) & 0xFFU).to_byte())
-    init_buf.write_byte((bi & 0xFFU).to_byte())
-    let mut u = hmac_sha256(key=password, data=init_buf.to_bytes()[:])
-    let acc : FixedArray[Byte] = FixedArray::make(32, b'\x00')
-    for j in 0..<32 {
-      acc[j] = u[j]
+    // U_1 = HMAC(password, salt || INT_32_BE(block_idx))
+    for i in 0..<8 {
+      inner_state[i] = ipad_state[i]
     }
+    sha256_update_and_finalize(
+      inner_state,
+      w,
+      scratch_block,
+      64UL,
+      salt,
+      extra_be32=block_idx.reinterpret_as_uint(),
+    )
+    hmac_sha256_compress_32_from_midstate(opad_state, inner_state, u_words, w)
+    for i in 0..<8 {
+      acc_words[i] = u_words[i]
+    }
+    // U_2 .. U_iterations: zero-allocation in-place midstate iteration
     for _iter in 1..<iterations {
-      u = hmac_sha256(key=password, data=u[:])
-      for j in 0..<32 {
-        acc[j] = (acc[j].to_int() ^ u[j].to_int()).to_byte()
+      hmac_sha256_compress_32_from_midstate(ipad_state, u_words, inner_state, w)
+      hmac_sha256_compress_32_from_midstate(opad_state, inner_state, u_words, w)
+      for i in 0..<8 {
+        acc_words[i] = acc_words[i] ^ u_words[i]
       }
     }
-    out.write_bytesview(Bytes::from_array(acc)[:])
+    // Emit up to 32 bytes directly into output buffer
+    for i in 0..<8 {
+      if out_pos >= dk_len {
+        break
+      }
+      let word = acc_words[i]
+      let b0 = ((word >> 24) & 0xFFU).to_byte()
+      let b1 = ((word >> 16) & 0xFFU).to_byte()
+      let b2 = ((word >> 8) & 0xFFU).to_byte()
+      let b3 = (word & 0xFFU).to_byte()
+      if out_pos < dk_len {
+        out[out_pos] = b0
+        out_pos = out_pos + 1
+      }
+      if out_pos < dk_len {
+        out[out_pos] = b1
+        out_pos = out_pos + 1
+      }
+      if out_pos < dk_len {
+        out[out_pos] = b2
+        out_pos = out_pos + 1
+      }
+      if out_pos < dk_len {
+        out[out_pos] = b3
+        out_pos = out_pos + 1
+      }
+    }
   }
-  out.to_bytes()[:dk_len].to_owned()
+  Bytes::from_array(out)
 }
 
 ///|

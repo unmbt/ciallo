@@ -105,20 +105,24 @@ fn blamka_p(
 }
 
 ///|
-fn argon2_compress_block(
+/// Zero-allocation in-place Argon2 compression using caller-owned `scratch_r` and `scratch_z`.
+fn argon2_compress_block_into(
+  dst : FixedArray[UInt64],
   x : FixedArray[UInt64],
   y : FixedArray[UInt64],
-) -> FixedArray[UInt64] {
-  let r : FixedArray[UInt64] = FixedArray::make(128, 0UL)
-  let z : FixedArray[UInt64] = FixedArray::make(128, 0UL)
+  xor_mode : Bool,
+  scratch_r : FixedArray[UInt64],
+  scratch_z : FixedArray[UInt64],
+) -> Unit {
   for i in 0..<128 {
-    r[i] = x[i] ^ y[i]
-    z[i] = r[i]
+    let xr = x[i] ^ y[i]
+    scratch_r[i] = xr
+    scratch_z[i] = xr
   }
   for row in 0..<8 {
     let b = row * 16
     blamka_p(
-      z,
+      scratch_z,
       b,
       b + 1,
       b + 2,
@@ -140,7 +144,7 @@ fn argon2_compress_block(
   for col in 0..<8 {
     let b = col * 2
     blamka_p(
-      z,
+      scratch_z,
       b,
       b + 1,
       b + 16,
@@ -159,11 +163,15 @@ fn argon2_compress_block(
       b + 113,
     )
   }
-  let out : FixedArray[UInt64] = FixedArray::make(128, 0UL)
-  for i in 0..<128 {
-    out[i] = z[i] ^ r[i]
+  if xor_mode {
+    for i in 0..<128 {
+      dst[i] = dst[i] ^ scratch_z[i] ^ scratch_r[i]
+    }
+  } else {
+    for i in 0..<128 {
+      dst[i] = scratch_z[i] ^ scratch_r[i]
+    }
   }
-  out
 }
 
 ///|
@@ -197,14 +205,17 @@ fn block128_to_bytes(blk : FixedArray[UInt64]) -> Bytes {
 }
 
 ///|
+let phc_b64_alphabet : FixedArray[Char] = [
+  'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P',
+  'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'a', 'b', 'c', 'd', 'e', 'f',
+  'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v',
+  'w', 'x', 'y', 'z', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '+', '/',
+]
+
+///|
 /// RFC 4648 standard Base64 without `=` padding (required by PHC string format spec).
 fn phc_base64_encode(input : BytesView) -> String {
-  let alphabet : FixedArray[Char] = [
-    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P',
-    'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'a', 'b', 'c', 'd', 'e', 'f',
-    'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v',
-    'w', 'x', 'y', 'z', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '+', '/',
-  ]
+  let alphabet = phc_b64_alphabet
   let len = input.length()
   let sb = StringBuilder()
   let mut i = 0
@@ -366,29 +377,34 @@ fn argon2id_raw(
     }
   }
   let zero_blk : FixedArray[UInt64] = FixedArray::make(128, 0UL)
+  let scratch_r : FixedArray[UInt64] = FixedArray::make(128, 0UL)
+  let scratch_z : FixedArray[UInt64] = FixedArray::make(128, 0UL)
+  let addr_in : FixedArray[UInt64] = FixedArray::make(128, 0UL)
+  let addr_tmp : FixedArray[UInt64] = FixedArray::make(128, 0UL)
+  let addr_blk : FixedArray[UInt64] = FixedArray::make(128, 0UL)
   for pass in 0..<iterations {
     for slice in 0..<4 {
       let data_independent = pass == 0 && slice < 2
       for lane in 0..<lanes {
         let mut addr_ctr : UInt64 = 0UL
-        let mut addr_blk : FixedArray[UInt64] = FixedArray::make(128, 0UL)
         for idx_in_seg in 0..<seg_len {
           let cur_col = slice * seg_len + idx_in_seg
           // RFC 9106 §3.4.1.2: generate address block at idx_in_seg % 128 == 0 BEFORE
           // skipping blocks 0 and 1 in pass=0, slice=0, so addr_blk[2..127] is populated!
           if data_independent && idx_in_seg % 128 == 0 {
             addr_ctr = addr_ctr + 1UL
-            let in_blk : FixedArray[UInt64] = FixedArray::make(128, 0UL)
-            in_blk[0] = pass.to_uint64()
-            in_blk[1] = lane.to_uint64()
-            in_blk[2] = slice.to_uint64()
-            in_blk[3] = m_blocks.to_uint64()
-            in_blk[4] = iterations.to_uint64()
-            in_blk[5] = 2UL
-            in_blk[6] = addr_ctr
-            addr_blk = argon2_compress_block(
-              zero_blk,
-              argon2_compress_block(zero_blk, in_blk),
+            addr_in[0] = pass.to_uint64()
+            addr_in[1] = lane.to_uint64()
+            addr_in[2] = slice.to_uint64()
+            addr_in[3] = m_blocks.to_uint64()
+            addr_in[4] = iterations.to_uint64()
+            addr_in[5] = 2UL
+            addr_in[6] = addr_ctr
+            argon2_compress_block_into(
+              addr_tmp, zero_blk, addr_in, false, scratch_r, scratch_z,
+            )
+            argon2_compress_block_into(
+              addr_blk, zero_blk, addr_tmp, false, scratch_r, scratch_z,
             )
           }
           if pass == 0 && slice == 0 && idx_in_seg < 2 {
@@ -429,14 +445,14 @@ fn argon2id_raw(
           let start_pos = if pass == 0 { 0 } else { (slice + 1) % 4 * seg_len }
           let ref_col = (start_pos + rel) % lane_len
           let ref_pos = ref_lane * lane_len + ref_col
-          let next_blk = argon2_compress_block(mem[prev_pos], mem[ref_pos])
-          if pass == 0 {
-            mem[cur_pos] = next_blk
-          } else {
-            for k in 0..<128 {
-              mem[cur_pos][k] = mem[cur_pos][k] ^ next_blk[k]
-            }
-          }
+          argon2_compress_block_into(
+            mem[cur_pos],
+            mem[prev_pos],
+            mem[ref_pos],
+            pass > 0,
+            scratch_r,
+            scratch_z,
+          )
         }
       }
     }

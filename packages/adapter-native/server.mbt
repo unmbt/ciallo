@@ -42,11 +42,28 @@ pub fn NativeServerOptions::NativeServerOptions(
 ///|
 priv struct ServerState {
   mut shutting_down : Bool
+  mut force_cancelled : Bool
   mut in_flight : Int32
   drain_cond : @async.Cond
   shutdown_cond : @async.Cond
   idle_conns : Map[Int32, @std_http.ServerConnection]
   mut next_conn_id : Int32
+  active_request_cancels : Map[Int64, () -> Unit]
+  mut next_req_id : Int64
+}
+
+///|
+fn cancel_all_active_requests(state : ServerState) -> Unit {
+  state.force_cancelled = true
+  if state.active_request_cancels.is_empty() {
+    return
+  }
+  let cancels : Array[() -> Unit] = []
+  state.active_request_cancels.each((_id, cancel_fn) => cancels.push(cancel_fn))
+  state.active_request_cancels.clear()
+  for cancel_fn in cancels {
+    cancel_fn()
+  }
 }
 
 ///|
@@ -381,6 +398,7 @@ async fn handle_single_request(
   options : NativeServerOptions,
   listen_addr : String,
   state : ServerState,
+  req_group : @async.TaskGroup,
 ) -> Bool {
   let req_headers = @http.Headers::Headers()
   req_hdr.headers.each((k, v) => req_headers.append(k.0, v))
@@ -435,7 +453,7 @@ async fn handle_single_request(
   }
 
   let mut force_close = state.shutting_down
-  @async.with_task_group(req_group => {
+  try {
     let exec_ctx = @runtime.ExecutionContext::ExecutionContext(schedule_fn=task => {
       req_group.spawn_bg(no_wait=true, allow_failure=true, task)
     })
@@ -470,8 +488,7 @@ async fn handle_single_request(
           let wrapped : NativeWsConn = { conn: ws, }
           defer wrapped.close()
           ws_cb(wrapped as &@runtime.WsPeer)
-          force_close = true
-          return
+          return true
         }
         None => ()
       }
@@ -619,7 +636,7 @@ async fn handle_single_request(
     conn.end_response()
     // Drain any pending wait_until tasks within this request scope
     exec_ctx.drain_background()
-  }) catch {
+  } catch {
     _ => force_close = true
   }
   force_close
@@ -677,10 +694,10 @@ async fn handle_connection(
         None => ()
       }
     }
-    // Stage B: in-flight shielded execution (ADR-012 Iron Rule ③: spawn a NON-SHIELDED
-    // child coroutine for `handle_single_request` so `request_timeout_ms` and SSE
-    // `: keepalive` `with_timeout_opt` are never suppressed, and enforce `shutdown_timeout_ms`
-    // deadline on infinite streaming responses during SIGINT/SIGTERM shutdown).
+    // Stage B: in-flight shielded execution (ADR-012 Iron Rule ③: single TaskGroup + single
+    // non-shielded child coroutine so `request_timeout_ms` and SSE `: ping` keepalive work,
+    // while server-level `active_request_cancels` drives shutdown deadline cancellation with
+    // zero per-request watcher coroutines).
     state.in_flight = state.in_flight + 1
     let should_close = @async.protect_from_cancel(() => {
       defer {
@@ -689,23 +706,23 @@ async fn handle_connection(
           state.drain_cond.broadcast()
         }
       }
+      if state.shutting_down || state.force_cancelled {
+        return true
+      }
       let mut res = true
-      @async.with_task_group(shield_group => {
-        let req_task = shield_group.spawn(allow_failure=true, () => {
+      @async.with_task_group(req_group => {
+        let req_task = req_group.spawn(allow_failure=true, () => {
           handle_single_request(
-            app, conn, req_hdr, base_env, options, listen_addr, state,
+            app, conn, req_hdr, base_env, options, listen_addr, state, req_group,
           )
         })
-        shield_group.spawn_bg(no_wait=true, allow_failure=true, () => {
-          while !state.shutting_down {
-            state.shutdown_cond.wait()
-          }
-          if options.shutdown_timeout_ms > 0 {
-            @async.sleep(options.shutdown_timeout_ms)
-          }
+        let req_id = state.next_req_id
+        state.next_req_id = req_id + 1L
+        state.active_request_cancels[req_id] = () => {
           req_task.cancel()
           conn.close()
-        })
+        }
+        defer state.active_request_cancels.remove(req_id)
         res = req_task.wait() catch { _ => true }
       }) catch {
         _ => res = true
@@ -759,11 +776,14 @@ pub async fn serve_with_ws(
   }
   let state : ServerState = {
     shutting_down: false,
+    force_cancelled: false,
     in_flight: 0,
     drain_cond: @async.Cond::Cond(),
     shutdown_cond: @async.Cond::Cond(),
     idle_conns: Map([]),
     next_conn_id: 1,
+    active_request_cancels: Map([]),
+    next_req_id: 1L,
   }
   let sem = @async.Semaphore::Semaphore(options.max_connections)
 
@@ -781,18 +801,21 @@ pub async fn serve_with_ws(
     }
     @async.with_task_group(drain_group => {
       let t = drain_group.spawn(allow_failure=true, () => {
-        ignore(
-          @async.with_timeout_opt(options.shutdown_timeout_ms, () => {
-            while state.in_flight > 0 {
-              state.drain_cond.wait()
-            }
-          }),
-        )
+        if options.shutdown_timeout_ms > 0 {
+          ignore(
+            @async.with_timeout_opt(options.shutdown_timeout_ms, () => {
+              while state.in_flight > 0 {
+                state.drain_cond.wait()
+              }
+            }),
+          )
+        }
       })
       ignore(t.wait())
     }) catch {
       _ => ()
     }
+    cancel_all_active_requests(state)
     @async.with_task_group(stop_group => {
       let t = stop_group.spawn(allow_failure=true, () => {
         ignore(
@@ -808,6 +831,36 @@ pub async fn serve_with_ws(
   })
 
   @async.with_task_group(conn_group => {
+    // Single server-wide shutdown reaper (replaces per-request watcher coroutines):
+    // waits for shutdown, grants `shutdown_timeout_ms` for graceful drain, then cancels
+    // any remaining in-flight requests via `state.active_request_cancels`.
+    conn_group.spawn_bg(no_wait=true, allow_failure=true, () => {
+      defer @async.protect_from_cancel(() => {
+        state.shutting_down = true
+        if state.in_flight > 0 {
+          if options.shutdown_timeout_ms > 0 {
+            @async.with_task_group(reaper_group => {
+              let t = reaper_group.spawn(allow_failure=true, () => {
+                ignore(
+                  @async.with_timeout_opt(options.shutdown_timeout_ms, () => {
+                    while state.in_flight > 0 {
+                      state.drain_cond.wait()
+                    }
+                  }),
+                )
+              })
+              ignore(t.wait())
+            }) catch {
+              _ => ()
+            }
+          }
+          cancel_all_active_requests(state)
+        }
+      })
+      while !state.shutting_down {
+        state.shutdown_cond.wait()
+      }
+    })
     defer {
       state.shutting_down = true
       state.shutdown_cond.broadcast()

@@ -1,0 +1,134 @@
+///|
+test "SchemaRef resolves its builder lazily once and caches across repeated array validations" {
+  let build_count : Ref[Int32] = { val: 0, }
+  let item_ref = @schema.SchemaNode::schema_ref(id="memo.Item", build=() => {
+    build_count.val = build_count.val + 1
+    @schema.SchemaNode::object(
+      [
+        @schema.ObjectField::ObjectField(
+          "id",
+          @schema.SchemaNode::integer(min=1L),
+        ),
+        @schema.ObjectField::ObjectField(
+          "title",
+          @schema.SchemaNode::string(min_len=1),
+        ),
+      ],
+      schema_id="memo.Item",
+    )
+  })
+  let list_schema = @schema.SchemaNode::array(item_ref)
+  assert_eq(build_count.val, 0)
+
+  let items : Array[Json] = []
+  for i in 1..<=200 {
+    items.push(
+      Json::object(
+        Map([
+          ("id", Json::number(i.to_double())),
+          ("title", Json::string("item-\{i}")),
+        ]),
+      ),
+    )
+  }
+  let payload = Json::array(items)
+  assert_eq(@schema.validate_json(payload, list_schema), [])
+  assert_eq(build_count.val, 1)
+
+  // CompiledSchema reuses cached resolution and produces zero issues
+  let compiled = @schema.CompiledSchema::compile(list_schema)
+  assert_eq(build_count.val, 1)
+  assert_eq(compiled.validate(payload), [])
+}
+
+///|
+test "CompiledSchema handles recursive self-referencing schemas without stack overflow" {
+  fn build_tree() -> @schema.SchemaNode {
+    @schema.SchemaNode::object(
+      [
+        @schema.ObjectField::ObjectField(
+          "label",
+          @schema.SchemaNode::string(min_len=1),
+        ),
+        @schema.ObjectField::ObjectField(
+          "children",
+          @schema.SchemaNode::array(
+            @schema.SchemaNode::schema_ref(id="rec.Tree", build=build_tree),
+          ),
+          required=false,
+        ),
+      ],
+      schema_id="rec.Tree",
+    )
+  }
+
+  let root_schema = @schema.SchemaNode::schema_ref(
+    id="rec.Tree",
+    build=build_tree,
+  )
+  let compiled = @schema.CompiledSchema::compile(root_schema)
+
+  let valid_tree = Json::object(
+    Map([
+      ("label", Json::string("root")),
+      (
+        "children",
+        Json::array([
+          Json::object(
+            Map([("label", Json::string("leaf")), ("children", Json::array([]))]),
+          ),
+        ]),
+      ),
+    ]),
+  )
+  assert_eq(compiled.validate(valid_tree), [])
+
+  let bad_tree = Json::object(
+    Map([
+      ("label", Json::string("root")),
+      (
+        "children",
+        Json::array([
+          Json::object(
+            Map([
+              ("label", Json::string("")),
+              ("secret", Json::string("leaked")),
+            ]),
+          ),
+        ]),
+      ),
+    ]),
+  )
+  let compiled_issues = compiled.validate(bad_tree)
+  let direct_issues = @schema.validate_json(bad_tree, root_schema)
+  assert_eq(compiled_issues, direct_issues)
+  assert_eq(compiled_issues.length(), 2)
+
+  let normalized = compiled.normalize(bad_tree)
+  assert_eq(normalized, @schema.normalize_json(bad_tree, root_schema))
+  assert_true(!normalized.stringify().contains("secret"))
+}
+
+///|
+test "CompiledSchema normalize respects additional_properties and enum lookup" {
+  let schema = @schema.SchemaNode::object(
+    [
+      @schema.ObjectField::ObjectField(
+        "role",
+        @schema.SchemaNode::str_enum(["admin", "editor", "viewer"]),
+      ),
+    ],
+    additional_properties=true,
+  )
+  let compiled = @schema.CompiledSchema::compile(schema)
+  let ok_val = Json::object(
+    Map([("role", Json::string("editor")), ("extra", Json::number(42.0))]),
+  )
+  assert_eq(compiled.validate(ok_val), [])
+  assert_eq(compiled.normalize(ok_val), ok_val)
+
+  let bad_val = Json::object(Map([("role", Json::string("guest"))]))
+  let issues = compiled.validate(bad_val)
+  assert_eq(issues.length(), 1)
+  assert_eq(issues[0].path, "/role")
+}

@@ -37,7 +37,7 @@ using @mcp_protocol {
   supported_protocol_versions,
   validate_envelope_meta,
   validate_host_header,
-  validate_mcp_param_headers,
+  validate_mcp_param_headers_compiled,
   validate_origin_header,
   validate_standard_headers_2026,
 }
@@ -1257,22 +1257,22 @@ pub fn mount_http(
           )
         }
 
-        // Gate D: SEP-2243 `Mcp-Param-*` validation for `tools/call`
+        // Gate D: SEP-2243 `Mcp-Param-*` validation for `tools/call` (uses registration-time pre-scanned cache)
         if meth == "tools/call" {
           match params_opt {
             Some(p) =>
               match p.get("name") {
                 Some(String(tool_name)) =>
-                  match server.tool_input_schema_json(tool_name) {
-                    Some(input_schema) => {
+                  match server.tool_compiled_x_mcp_headers(tool_name) {
+                    Some(compiled) if !compiled.is_empty() => {
                       let args_map : Map[String, Json] = match
                         p.get("arguments") {
                         Some(Object(a)) => a
                         _ => Map([])
                       }
                       match
-                        validate_mcp_param_headers(
-                          input_schema, args_map, req_headers,
+                        validate_mcp_param_headers_compiled(
+                          compiled, args_map, req_headers,
                         ) {
                         Some(perr) =>
                           return protocol_error_http_response(
@@ -1283,7 +1283,7 @@ pub fn mount_http(
                         None => ()
                       }
                     }
-                    None => ()
+                    _ => ()
                   }
                 _ => ()
               }
@@ -1396,22 +1396,61 @@ pub fn mount_http(
               )
             }
             let responses : Array[Json] = []
-            for item in items {
-              if is_jsonrpc_response_msg(item) {
-                continue
+            if items.length() <= 1 {
+              if items.length() == 1 {
+                let item = items[0]
+                if !is_jsonrpc_response_msg(item) {
+                  let res = server.handle_jsonrpc_detailed(
+                    item,
+                    env=ctx.env(),
+                    exec_ctx=ctx.exec_ctx(),
+                    headers=fwd_headers,
+                    transport=McpTransport::StreamableHttp,
+                    era_override=(McpEra::Legacy, header_leg_ver),
+                    session=server.new_session(),
+                  )
+                  match res.response {
+                    Some(rj) => responses.push(rj)
+                    None => ()
+                  }
+                }
               }
-              let res = server.handle_jsonrpc_detailed(
-                item,
-                env=ctx.env(),
-                exec_ctx=ctx.exec_ctx(),
-                headers=fwd_headers,
-                transport=McpTransport::StreamableHttp,
-                era_override=(McpEra::Legacy, header_leg_ver),
-                session=server.new_session(),
+            } else {
+              // Dispatch legacy JSON-RPC batch concurrently with bounded concurrency (max 16)
+              // while collecting responses in exact original request order.
+              let slots : FixedArray[Json?] = FixedArray::make(
+                items.length(),
+                None,
               )
-              match res.response {
-                Some(rj) => responses.push(rj)
-                None => ()
+              let batch_sem = @async.Semaphore::Semaphore(16)
+              @async.with_task_group(batch_group => {
+                for i in 0..<items.length() {
+                  let idx = i
+                  let item = items[idx]
+                  if is_jsonrpc_response_msg(item) {
+                    continue
+                  }
+                  batch_group.spawn_bg(() => {
+                    batch_sem.acquire()
+                    defer batch_sem.release()
+                    let res = server.handle_jsonrpc_detailed(
+                      item,
+                      env=ctx.env(),
+                      exec_ctx=ctx.exec_ctx(),
+                      headers=fwd_headers,
+                      transport=McpTransport::StreamableHttp,
+                      era_override=(McpEra::Legacy, header_leg_ver),
+                      session=server.new_session(),
+                    )
+                    slots[idx] = res.response
+                  })
+                }
+              })
+              for i in 0..<slots.length() {
+                match slots[i] {
+                  Some(rj) => responses.push(rj)
+                  None => ()
+                }
               }
             }
             let resp_headers = @whttp.Headers::Headers(entries=[

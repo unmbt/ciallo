@@ -387,6 +387,7 @@ fn is_rfc9110_token(s : String) -> Bool {
 }
 
 ///|
+#derive(Debug, Eq)
 priv struct XMcpHeaderDecl {
   path : Array[String]
   header_name : String
@@ -536,15 +537,40 @@ fn scan_x_mcp_headers_full(input_schema : Json) -> XMcpHeaderScanResult {
 }
 
 ///|
+/// Pre-scanned SEP-2243 `x-mcp-header` declarations cached once per tool at registration time.
+#derive(Debug, Eq)
+pub struct CompiledXMcpHeaders {
+  priv fault : String?
+  priv declarations : Array[XMcpHeaderDecl]
+}
+
+///|
+/// Scans `input_schema` once and returns reusable compiled `x-mcp-header` metadata.
+pub fn compile_x_mcp_headers(input_schema : Json) -> CompiledXMcpHeaders {
+  let res = scan_x_mcp_headers_full(input_schema)
+  { fault: res.fault, declarations: res.declarations, }
+}
+
+///|
+pub fn CompiledXMcpHeaders::fault(self : CompiledXMcpHeaders) -> String? {
+  self.fault
+}
+
+///|
+pub fn CompiledXMcpHeaders::is_empty(self : CompiledXMcpHeaders) -> Bool {
+  self.declarations.is_empty()
+}
+
+///|
+pub fn CompiledXMcpHeaders::header_count(self : CompiledXMcpHeaders) -> Int32 {
+  self.declarations.length()
+}
+
+///|
 /// Validates a tool's `inputSchema` against SEP-2243 `x-mcp-header` constraints.
 /// Returns `None` when compliant, or `Some(reason)` on the first violation.
 pub fn validate_x_mcp_headers(input_schema : Json) -> String? {
   scan_x_mcp_headers_full(input_schema).fault
-}
-
-///|
-fn scan_x_mcp_headers(input_schema : Json) -> Array[XMcpHeaderDecl] {
-  scan_x_mcp_headers_full(input_schema).declarations
 }
 
 ///|
@@ -652,14 +678,17 @@ pub fn extract_mime_base(content_type : String) -> String {
 }
 
 ///|
-/// Validates SEP-2243 `Mcp-Param-*` headers against a tool's `inputSchema` and
-/// request `arguments`. Returns `Some(McpProtocolError)` (`-32020`) on mismatch.
-pub fn validate_mcp_param_headers(
-  input_schema : Json,
+/// Validates SEP-2243 `Mcp-Param-*` headers using pre-scanned `CompiledXMcpHeaders`
+/// (eliminates per-request JSON Schema tree traversal on `tools/call`).
+pub fn validate_mcp_param_headers_compiled(
+  compiled : CompiledXMcpHeaders,
   args : Map[String, Json],
   headers : @http.Headers,
 ) -> McpProtocolError? {
-  let decls = scan_x_mcp_headers(input_schema)
+  let decls = compiled.declarations
+  if decls.is_empty() {
+    return None
+  }
   for decl in decls {
     let header_key = "Mcp-Param-\{decl.header_name}"
     let header_val_opt = headers.get(header_key.to_lower()).map(strip_http_ows)
@@ -734,6 +763,21 @@ pub fn validate_mcp_param_headers(
     }
   }
   None
+}
+
+///|
+/// Validates SEP-2243 `Mcp-Param-*` headers against a tool's `inputSchema` and
+/// request `arguments`. Returns `Some(McpProtocolError)` (`-32020`) on mismatch.
+pub fn validate_mcp_param_headers(
+  input_schema : Json,
+  args : Map[String, Json],
+  headers : @http.Headers,
+) -> McpProtocolError? {
+  validate_mcp_param_headers_compiled(
+    compile_x_mcp_headers(input_schema),
+    args,
+    headers,
+  )
 }
 
 ///|

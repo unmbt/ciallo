@@ -283,11 +283,12 @@ async fn SqliteConn::query_rows(
     }
     col_names.push(name)
   }
+  let col_index = @orm_schema.ColumnIndex::ColumnIndex(col_names)
   let rows : Array[@orm_schema.SqlRow] = []
   for ;; {
     let step_rc = c_sqlite_step(stmt)
     if step_rc == SQLITE_ROW {
-      let vals : Array[@orm_schema.SqlValue] = []
+      let vals : Array[@orm_schema.SqlValue] = Array(capacity=col_count)
       for c in 0..<col_count {
         let col_type = c_sqlite_column_type(stmt, c)
         let val : @orm_schema.SqlValue = match col_type {
@@ -306,9 +307,7 @@ async fn SqliteConn::query_rows(
         }
         vals.push(val)
       }
-      rows.push(
-        @orm_schema.SqlRow::SqlRow(columns=col_names.copy(), values=vals),
-      )
+      rows.push(@orm_schema.SqlRow::with_index(col_index, vals))
     } else if step_rc == SQLITE_DONE {
       break
     } else {

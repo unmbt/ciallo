@@ -365,24 +365,24 @@ fn validate_rec(
       }
     Object(fields~, additional_properties~, ..) =>
       match value {
-        Object(map) => {
-          let known : Map[String, Bool] = Map([])
-          for f in fields {
-            known[f.name] = true
-            let child_path = append_pointer(path, f.name)
-            match map.get(f.name) {
-              Some(v) => validate_rec(v, f.schema, child_path, issues)
-              None =>
-                if f.required {
-                  issues.push({
-                    path: child_path,
-                    message: "missing required field '\{f.name}'",
-                    expected: "required",
-                  })
-                }
-            }
-          }
+        Object(map) =>
           if !additional_properties {
+            let known : Map[String, Bool] = Map([])
+            for f in fields {
+              known[f.name] = true
+              let child_path = append_pointer(path, f.name)
+              match map.get(f.name) {
+                Some(v) => validate_rec(v, f.schema, child_path, issues)
+                None =>
+                  if f.required {
+                    issues.push({
+                      path: child_path,
+                      message: "missing required field '\{f.name}'",
+                      expected: "required",
+                    })
+                  }
+              }
+            }
             map.each((k, _v) => {
               if !known.contains(k) {
                 issues.push({
@@ -392,8 +392,22 @@ fn validate_rec(
                 })
               }
             })
+          } else {
+            for f in fields {
+              let child_path = append_pointer(path, f.name)
+              match map.get(f.name) {
+                Some(v) => validate_rec(v, f.schema, child_path, issues)
+                None =>
+                  if f.required {
+                    issues.push({
+                      path: child_path,
+                      message: "missing required field '\{f.name}'",
+                      expected: "required",
+                    })
+                  }
+              }
+            }
           }
-        }
         _ =>
           issues.push({ path, message: "expected object", expected: "object", })
       }
@@ -666,16 +680,23 @@ pub fn normalize_json(value : Json, schema : SchemaNode) -> Json {
       match value {
         Object(map) => {
           let out : Map[String, Json] = Map([])
-          let known : Map[String, Bool] = Map([])
-          for f in fields {
-            known[f.name] = true
-            match map.get(f.name) {
-              Some(v) => out[f.name] = normalize_json(v, f.schema)
-              None => ()
-            }
-          }
           if additional_properties {
+            let known : Map[String, Bool] = Map([])
+            for f in fields {
+              known[f.name] = true
+              match map.get(f.name) {
+                Some(v) => out[f.name] = normalize_json(v, f.schema)
+                None => ()
+              }
+            }
             map.each((k, v) => if !known.contains(k) { out[k] = v })
+          } else {
+            for f in fields {
+              match map.get(f.name) {
+                Some(v) => out[f.name] = normalize_json(v, f.schema)
+                None => ()
+              }
+            }
           }
           Json::object(out)
         }

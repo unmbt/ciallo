@@ -24,7 +24,8 @@ priv enum SseQueueItem {
 pub struct Context {
   priv req : @http.Request
   priv mut params : @router.RouteParams
-  priv trace_ctx : @runtime.TraceContext
+  priv mut cached_trace_ctx : @runtime.TraceContext?
+  priv trace_clock : &@runtime.Clock
   priv env : @runtime.Env
   priv exec_ctx : @runtime.ExecutionContext
   priv locals : @runtime.ContextStore
@@ -40,6 +41,11 @@ pub struct Context {
   priv mut default_max_body_bytes : Int64
   priv mut route_max_body_bytes : Int64?
   priv mut route_response_schema : @schema.SchemaNode?
+  priv mut route_compiled_response_schema : @schema.CompiledSchema?
+  priv mut parsed_field_mask : @schema.FieldMask?
+  priv mut ast_passthrough_active : Bool
+  priv mut ast_projected_body : String?
+  priv mut ast_normalized_body : String?
   priv mut route_status_default : Int32?
   priv mut effective_sse_heartbeat_ms : Int32?
   priv mut matched_route_pattern : String?
@@ -49,7 +55,7 @@ pub struct Context {
 ///|
 fn Context::new(
   req : @http.Request,
-  trace_ctx : @runtime.TraceContext,
+  trace_clock : &@runtime.Clock,
   env : @runtime.Env,
   exec_ctx : @runtime.ExecutionContext,
   providers : @runtime.ContextStore,
@@ -59,7 +65,8 @@ fn Context::new(
   {
     req,
     params: @router.RouteParams::RouteParams(),
-    trace_ctx,
+    cached_trace_ctx: None,
+    trace_clock,
     env,
     exec_ctx,
     locals: @runtime.ContextStore::ContextStore(),
@@ -75,6 +82,11 @@ fn Context::new(
     default_max_body_bytes,
     route_max_body_bytes: None,
     route_response_schema: None,
+    route_compiled_response_schema: None,
+    parsed_field_mask: None,
+    ast_passthrough_active: false,
+    ast_projected_body: None,
+    ast_normalized_body: None,
     route_status_default: None,
     effective_sse_heartbeat_ms: default_sse_heartbeat_ms,
     matched_route_pattern: None,
@@ -117,7 +129,14 @@ pub fn Context::params(self : Context) -> @router.RouteParams {
 
 ///|
 pub fn Context::trace_ctx(self : Context) -> @runtime.TraceContext {
-  self.trace_ctx
+  match self.cached_trace_ctx {
+    Some(tc) => tc
+    None => {
+      let tc = extract_trace_context(self.req, self.trace_clock)
+      self.cached_trace_ctx = Some(tc)
+      tc
+    }
+  }
 }
 
 ///|
@@ -184,7 +203,7 @@ pub fn Context::header(self : Context, name : StringView) -> String? {
 
 ///|
 pub fn Context::trace_id(self : Context) -> String {
-  self.trace_ctx.trace_id
+  self.trace_ctx().trace_id
 }
 
 ///|
@@ -498,6 +517,63 @@ pub fn Context::exec_ctx(self : Context) -> @runtime.ExecutionContext {
 }
 
 ///|
+/// Applies Track 2 normalization and/or sparse FieldMask projection directly on the in-memory
+/// JSON AST during Stage 5 (`Handle`) so responses undergo at most one `.stringify()` with
+/// zero intermediate `@json.parse`. Outside Stage 5 (e.g. `OnError`, `MapResponse`), emits
+/// the JSON payload untouched without applying the route's success schema or FieldMask.
+fn Context::finalize_json_ast_response(
+  self : Context,
+  raw_json : Json,
+  status : Int32,
+  fast_normalized : Bool,
+) -> @http.Response {
+  if !self.ast_passthrough_active {
+    let headers = @http.Headers::Headers()
+    headers.set("content-type", "application/json; charset=utf-8")
+    return @http.Response::Response(
+      status~,
+      headers~,
+      body=@http.Body::Text(raw_json.stringify()),
+      normalized=fast_normalized,
+    )
+  }
+  let (final_json, normalized, projected) = match
+    (self.parsed_field_mask, self.route_response_schema) {
+    (Some(mask), Some(resp_schema)) =>
+      (@schema.project_json(raw_json, resp_schema, mask), true, true)
+    _ =>
+      if fast_normalized {
+        (raw_json, true, false)
+      } else {
+        match self.route_compiled_response_schema {
+          Some(compiled) => (compiled.normalize(raw_json), true, false)
+          None =>
+            match self.route_response_schema {
+              Some(resp_schema) =>
+                (@schema.normalize_json(raw_json, resp_schema), true, false)
+              None => (raw_json, false, false)
+            }
+        }
+      }
+  }
+  let body_text = final_json.stringify()
+  if projected {
+    self.ast_projected_body = Some(body_text)
+  }
+  if normalized {
+    self.ast_normalized_body = Some(body_text)
+  }
+  let headers = @http.Headers::Headers()
+  headers.set("content-type", "application/json; charset=utf-8")
+  @http.Response::Response(
+    status~,
+    headers~,
+    body=@http.Body::Text(body_text),
+    normalized~,
+  )
+}
+
+///|
 fn[T : ToJson + @schema.Schema] Context::typed_dto_response(
   self : Context,
   dto : T,
@@ -522,13 +598,10 @@ fn[T : ToJson + @schema.Schema] Context::typed_dto_response(
       }
   }
   let fast_normalized = !has_dynamic && id_matches
-  let headers = @http.Headers::Headers()
-  headers.set("content-type", "application/json; charset=utf-8")
-  @http.Response::Response(
-    status=default_status,
-    headers~,
-    body=@http.Body::Text(ToJson::to_json(dto).stringify()),
-    normalized=fast_normalized,
+  self.finalize_json_ast_response(
+    ToJson::to_json(dto),
+    default_status,
+    fast_normalized,
   )
 }
 
@@ -560,11 +633,11 @@ pub fn Context::no_content(_self : Context) -> @http.Response {
 
 ///|
 pub fn Context::json_response(
-  _self : Context,
+  self : Context,
   value : Json,
   status~ : Int32 = 200,
 ) -> @http.Response {
-  @http.Response::json(value, status~)
+  self.finalize_json_ast_response(value, status, false)
 }
 
 ///|
@@ -724,17 +797,27 @@ fn Context::apply_response_metadata(
   self : Context,
   resp : @http.Response,
 ) -> @http.Response {
+  if self.status_override is None &&
+    self.header_ops.is_empty() &&
+    self.pending_cookies.is_empty() {
+    return resp
+  }
   let status = match self.status_override {
     Some(code) => code
     None => resp.status
   }
-  let headers = resp.headers.clone()
-  for op in self.header_ops {
-    match op {
-      Set(k, v) => headers.set(k, v)
-      Append(k, v) => headers.append(k, v)
-      Remove(k) => headers.remove(k)
+  let headers = if self.header_ops.is_empty() {
+    resp.headers
+  } else {
+    let cloned = resp.headers.clone()
+    for op in self.header_ops {
+      match op {
+        Set(k, v) => cloned.set(k, v)
+        Append(k, v) => cloned.append(k, v)
+        Remove(k) => cloned.remove(k)
+      }
     }
+    cloned
   }
   let cookies = if self.pending_cookies.is_empty() {
     resp.cookies

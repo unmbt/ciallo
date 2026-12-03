@@ -4,6 +4,7 @@ pub using @schema {
   trait ToSqlValue,
   trait FromSqlValue,
   type JsonCol,
+  type ColumnIndex,
   type SqlRow,
   trait FromRow,
 }

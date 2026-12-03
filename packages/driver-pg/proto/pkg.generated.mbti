@@ -14,6 +14,8 @@ pub fn decode_sql_cell(FieldDesc, Bytes?) -> @schema.SqlValue raise @codec.DataE
 
 pub fn decode_sql_row(Array[FieldDesc], Array[Bytes?]) -> @schema.SqlRow raise @codec.DataError
 
+pub fn decode_sql_row_indexed(Array[FieldDesc], @schema.ColumnIndex, Array[Bytes?]) -> @schema.SqlRow raise @codec.DataError
+
 pub fn encode_bind(portal_name~ : String, stmt_name~ : String, params~ : Array[Bytes?]) -> Bytes
 
 pub fn encode_cancel_request(process_id~ : Int32, secret_key~ : Int32) -> Bytes

@@ -997,15 +997,24 @@ pub fn generate_orm_source(
       )
     }
 
+    let col_names_lit = t.fields.map(f => "\"\{f.col_name}\"").join(", ")
     sb.write_string(
-      "///|\npub impl @orm_schema.FromRow for \{sname} with fn from_row(row) -> \{sname} raise @codec.DataError {\n  {\n",
+      "///|\nlet \{snake}_columns : Array[String] = [\{col_names_lit}]\n\n",
     )
+    sb.write_string(
+      "///|\npub impl @orm_schema.FromRow for \{sname} with fn from_row(row) -> \{sname} raise @codec.DataError {\n  if row.matches_columns(\{snake}_columns) {\n    {\n",
+    )
+    for idx in 0..<t.fields.length() {
+      let f = t.fields[idx]
+      sb.write_string("      \{f.field_name}: row.decode_at(\{idx}),\n")
+    }
+    sb.write_string("    }\n  } else {\n    {\n")
     for f in t.fields {
       sb.write_string(
-        "    \{f.field_name}: row.decode_by_name(\"\{f.col_name}\"),\n",
+        "      \{f.field_name}: row.decode_by_name(\"\{f.col_name}\"),\n",
       )
     }
-    sb.write_string("  }\n}\n\n")
+    sb.write_string("    }\n  }\n}\n\n")
 
     sb.write_string("///|\npub struct \{sname}Queries[E] {\n  exec : E\n}\n\n")
     sb.write_string(

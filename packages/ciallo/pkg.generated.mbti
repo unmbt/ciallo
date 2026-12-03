@@ -54,6 +54,8 @@ pub using @http {type Body}
 
 pub using @http {type ByteStream}
 
+pub using @schema {type CompiledSchema}
+
 pub using @core {type Context}
 
 pub using @runtime {type ContextKey}

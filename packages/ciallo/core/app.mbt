@@ -93,13 +93,136 @@ fn join_prefix(base : String, sub : String) -> String {
 }
 
 ///|
+const STAGE_PARSE : UInt32 = 0x0001U
+
+///|
+const STAGE_TRANSFORM_HOOKS : UInt32 = 0x0002U
+
+///|
+const STAGE_PARAMS_SCHEMA : UInt32 = 0x0004U
+
+///|
+const STAGE_QUERY_SCHEMA : UInt32 = 0x0008U
+
+///|
+const STAGE_BODY_SCHEMA : UInt32 = 0x0010U
+
+///|
+const STAGE_SPARSE_FIELDS : UInt32 = 0x0020U
+
+///|
+const STAGE_BEFORE_HANDLE : UInt32 = 0x0040U
+
+///|
+const STAGE_AFTER_HANDLE : UInt32 = 0x0080U
+
+///|
+const STAGE_MAP_RESPONSE : UInt32 = 0x0100U
+
+///|
+const STAGE_AFTER_RESPONSE : UInt32 = 0x0200U
+
+///|
+const STAGE_TRACE : UInt32 = 0x0400U
+
+///|
+const STAGE_RESP_SCHEMA : UInt32 = 0x0800U
+
+///|
+const STAGE_TRANSFORM_ANY : UInt32 = 0x003EU
+
+///|
+/// Frozen per-route execution plan built once during `App::freeze()`.
+/// Precomputes active stage bitmask and compiles body/response schemas so
+/// hot `App::fetch` calls skip empty stages with a single bitwise check.
+priv struct CompiledRoutePlan {
+  entry : RouteEntry
+  stage_mask : UInt32
+  effective_sse_heartbeat_ms : Int32?
+  body_validator : @schema.CompiledSchema?
+  response_compiled : @schema.CompiledSchema?
+}
+
+///|
+fn compile_route_plan(
+  entry : RouteEntry,
+  default_sse_heartbeat_ms : Int32?,
+) -> CompiledRoutePlan {
+  let mut mask : UInt32 = 0U
+  if !entry.parse_hooks.is_empty() {
+    mask = mask | STAGE_PARSE
+  }
+  if !entry.transform_hooks.is_empty() {
+    mask = mask | STAGE_TRANSFORM_HOOKS
+  }
+  if entry.options.params_schema is Some(_) {
+    mask = mask | STAGE_PARAMS_SCHEMA
+  }
+  if entry.options.query_schema is Some(_) {
+    mask = mask | STAGE_QUERY_SCHEMA
+  }
+  let body_validator = match entry.options.body_schema {
+    Some(bs) => {
+      mask = mask | STAGE_BODY_SCHEMA
+      Some(@schema.CompiledSchema::compile(bs))
+    }
+    None => None
+  }
+  if entry.options.allow_sparse_fields {
+    mask = mask | STAGE_SPARSE_FIELDS
+  }
+  if !entry.before_handle_hooks.is_empty() {
+    mask = mask | STAGE_BEFORE_HANDLE
+  }
+  if !entry.after_handle_hooks.is_empty() {
+    mask = mask | STAGE_AFTER_HANDLE
+  }
+  if !entry.map_response_hooks.is_empty() {
+    mask = mask | STAGE_MAP_RESPONSE
+  }
+  if !entry.after_response_hooks.is_empty() {
+    mask = mask | STAGE_AFTER_RESPONSE
+  }
+  if !entry.trace_listeners.is_empty() {
+    mask = mask | STAGE_TRACE
+  }
+  let response_compiled = match entry.options.response_schema {
+    Some(rs) => {
+      mask = mask | STAGE_RESP_SCHEMA
+      Some(@schema.CompiledSchema::compile(rs))
+    }
+    None => None
+  }
+  let effective_sse_heartbeat_ms = match entry.options.sse_heartbeat_ms {
+    Some(ms) => Some(ms)
+    None => default_sse_heartbeat_ms
+  }
+  {
+    entry,
+    stage_mask: mask,
+    effective_sse_heartbeat_ms,
+    body_validator,
+    response_compiled,
+  }
+}
+
+///|
 /// ciallo 应用引擎（组装期可变 Builder，首次调用 App::fetch 或显式 App::freeze 后拍平冻结为只读结构，此后篡改抛 AppBuildError::AlreadyFrozen）
 pub struct App {
   priv prefix : String
   priv options : AppOptions
   priv clock : &@runtime.Clock
   priv mut frozen : Bool
-  priv mut router : @router.Router[RouteEntry]?
+  priv mut validate_router : @router.Router[Unit]
+  priv mut compiled_router : @router.Router[CompiledRoutePlan]?
+  priv mut frozen_map_hooks : Array[ResponseHook]
+  priv mut frozen_after_resp_hooks : Array[
+    async (Context, @http.Response) -> Unit,
+  ]
+  priv mut frozen_error_mappers : Array[ErrorMapper]
+  priv mut frozen_trace_listeners : Array[TraceListener]
+  priv mut has_any_trace_listeners : Bool
+  priv mut has_request_hooks : Bool
   priv routes : Array[RouteEntry]
   priv request_hooks : Array[EarlyHook]
   priv parse_hooks : Array[ScopedHook[ContextHook]]
@@ -139,7 +262,14 @@ pub fn App::App(
     options,
     clock,
     frozen: false,
-    router: None,
+    validate_router: @router.Router::Router(),
+    compiled_router: None,
+    frozen_map_hooks: [],
+    frozen_after_resp_hooks: [],
+    frozen_error_mappers: [],
+    frozen_trace_listeners: [],
+    has_any_trace_listeners: false,
+    has_request_hooks: false,
     routes: [],
     request_hooks: [],
     parse_hooks: [],
@@ -185,31 +315,43 @@ fn map_route_conflict(err : @router.RouteConflict) -> AppBuildError {
 }
 
 ///|
-fn App::rebuild_router(
-  self : App,
-) -> @router.Router[RouteEntry] raise AppBuildError {
-  let r : @router.Router[RouteEntry] = @router.Router::Router()
-  for entry in self.routes {
-    r.add(entry.meth, entry.path, entry) catch {
-      err => raise map_route_conflict(err)
-    }
-  }
-  r
-}
-
-///|
 pub fn App::freeze(self : App) -> App {
   if !self.frozen {
-    let r : @router.Router[RouteEntry] = @router.Router::Router()
+    self.frozen_map_hooks = extract_hooks(self.map_response_hooks)
+    self.frozen_after_resp_hooks = extract_hooks(self.after_response_hooks)
+    self.frozen_error_mappers = extract_hooks(self.error_mappers)
+    self.frozen_trace_listeners = extract_hooks(self.trace_listeners)
+    self.has_request_hooks = !self.request_hooks.is_empty()
+    let mut any_trace = !self.frozen_trace_listeners.is_empty()
+    let r : @router.Router[CompiledRoutePlan] = @router.Router::Router()
     for entry in self.routes {
-      r.add(entry.meth, entry.path, entry) catch {
+      let plan = compile_route_plan(
+        entry,
+        self.options.default_sse_heartbeat_ms,
+      )
+      if (plan.stage_mask & STAGE_TRACE) != 0U {
+        any_trace = true
+      }
+      r.add(entry.meth, entry.path, plan) catch {
         _ => ()
       }
     }
-    self.router = Some(r)
+    self.has_any_trace_listeners = any_trace
+    self.compiled_router = Some(r)
     self.frozen = true
   }
   self
+}
+
+///|
+fn App::rebuild_validate_router(self : App) -> Unit {
+  let r : @router.Router[Unit] = @router.Router::Router()
+  for entry in self.routes {
+    r.add(entry.meth, entry.path, ()) catch {
+      _ => ()
+    }
+  }
+  self.validate_router = r
 }
 
 ///|
@@ -370,6 +512,7 @@ pub fn App::use_plugin(
 ) -> App raise AppBuildError {
   self.ensure_mutable()
   // 1. Idempotent deduplication by (name, seed)
+  let mut pending_dedup_key : String? = None
   match meta {
     Some(m) => {
       let key = dedup_plugin_key(m)
@@ -380,13 +523,20 @@ pub fn App::use_plugin(
         !plugin.routes.is_empty() ||
         !plugin.lifecycles.is_empty() ||
         !plugin.health_checks.is_empty() {
-        self.seen_plugins[key] = true
+        pending_dedup_key = Some(key)
       }
     }
     None => ()
   }
-  // Propagate seen_plugins from sub-app (for Scoped/Global plugins mounted inside sub-app)
-  plugin.seen_plugins.each((k, v) => if v { self.seen_plugins[k] = true })
+
+  // 2. Pre-validate provider conflicts on a clone before mutating any App state
+  let provider_check = self.providers.clone()
+  match
+    provider_check.merge_from(plugin.providers.clone(), allow_override=false) {
+    Some(conflict_key) =>
+      raise AppBuildError::DuplicateProvider(key_name=conflict_key, loc=None)
+    None => ()
+  }
 
   // Deep-copy snapshots of parent's current active hooks
   let parent_parse = extract_hooks(self.parse_hooks)
@@ -398,12 +548,13 @@ pub fn App::use_plugin(
   let parent_err = extract_hooks(self.error_mappers)
   let parent_trace = extract_hooks(self.trace_listeners)
 
-  // 2 & 3. Prefix join + deep-copied routes & lexical hooks merge
+  // 3. Prefix join + stage merged routes & validate eagerly with rollback on conflict
   // Note: `entry.path` already includes `plugin.prefix` from `plugin.route(...)`.
   let sub_routes = plugin.routes.copy()
+  let merged_entries : Array[RouteEntry] = Array(capacity=sub_routes.length())
   for entry in sub_routes {
     let full_path = join_prefix(self.prefix, entry.path)
-    let merged_entry : RouteEntry = {
+    merged_entries.push({
       meth: entry.meth,
       path: full_path,
       options: entry.options,
@@ -431,7 +582,24 @@ pub fn App::use_plugin(
       ),
       error_mappers: prepend_hooks(parent_err, entry.error_mappers.copy()),
       trace_listeners: prepend_hooks(parent_trace, entry.trace_listeners.copy()),
+    })
+  }
+  for merged_entry in merged_entries {
+    self.validate_router.add(merged_entry.meth, merged_entry.path, ()) catch {
+      err => {
+        self.rebuild_validate_router()
+        raise map_route_conflict(err)
+      }
     }
+  }
+
+  // All validations succeeded: commit state atomically
+  match pending_dedup_key {
+    Some(key) => self.seen_plugins[key] = true
+    None => ()
+  }
+  plugin.seen_plugins.each((k, v) => if v { self.seen_plugins[k] = true })
+  for merged_entry in merged_entries {
     self.routes.push(merged_entry)
   }
 
@@ -463,13 +631,10 @@ pub fn App::use_plugin(
     clone_scoped_hooks(plugin.trace_listeners),
   )
 
-  // 4. Providers merge (detect implicit duplicate override)
-  match
-    self.providers.merge_from(plugin.providers.clone(), allow_override=false) {
-    Some(conflict_key) =>
-      raise AppBuildError::DuplicateProvider(key_name=conflict_key, loc=None)
-    None => ()
-  }
+  // 4. Commit providers merge (already pre-validated)
+  ignore(
+    self.providers.merge_from(plugin.providers.clone(), allow_override=false),
+  )
 
   // 5. Lifecycles topological merge (dedup by lifecycle_name)
   for lc in plugin.lifecycles {
@@ -489,8 +654,6 @@ pub fn App::use_plugin(
     }
   }
 
-  // Validate route table eagerly
-  ignore(self.rebuild_router())
   self
 }
 
@@ -645,8 +808,10 @@ pub fn App::route(
     error_mappers: extract_hooks(self.error_mappers),
     trace_listeners: extract_hooks(self.trace_listeners),
   }
+  self.validate_router.add(meth, full_path, ()) catch {
+    err => raise map_route_conflict(err)
+  }
   self.routes.push(entry)
-  ignore(self.rebuild_router())
   self
 }
 
@@ -743,6 +908,7 @@ pub fn App::delete(
 
 ///|
 fn[Resp : ToJson + @schema.Schema] build_typed_response(
+  ctx : Context,
   dto : Resp,
   default_status : Int32,
 ) -> @http.Response {
@@ -758,13 +924,10 @@ fn[Resp : ToJson + @schema.Schema] build_typed_response(
   let fast_normalized = !@schema.Schema::contains_dynamic_or_sensitive(
     (None : Resp?),
   )
-  let headers = @http.Headers::Headers()
-  headers.set("content-type", "application/json; charset=utf-8")
-  @http.Response::Response(
-    status=default_status,
-    headers~,
-    body=@http.Body::Text(ToJson::to_json(dto).stringify()),
-    normalized=fast_normalized,
+  ctx.finalize_json_ast_response(
+    ToJson::to_json(dto),
+    default_status,
+    fast_normalized,
   )
 }
 
@@ -814,7 +977,7 @@ pub fn[Resp : ToJson + @schema.Schema] App::get_typed(
   )
   self.route(@http.Method::Get, path, options=enriched, ctx => {
     let dto = handler(ctx)
-    build_typed_response(dto, eff_status)
+    build_typed_response(ctx, dto, eff_status)
   })
 }
 
@@ -839,7 +1002,7 @@ pub fn[Req : FromJson + @schema.Schema, Resp : ToJson + @schema.Schema] App::pos
   self.route(@http.Method::Post, path, options=enriched, ctx => {
     let req_body : Req = ctx.json_as()
     let dto = handler(ctx, req_body)
-    build_typed_response(dto, eff_status)
+    build_typed_response(ctx, dto, eff_status)
   })
 }
 
@@ -864,7 +1027,7 @@ pub fn[Req : FromJson + @schema.Schema, Resp : ToJson + @schema.Schema] App::put
   self.route(@http.Method::Put, path, options=enriched, ctx => {
     let req_body : Req = ctx.json_as()
     let dto = handler(ctx, req_body)
-    build_typed_response(dto, eff_status)
+    build_typed_response(ctx, dto, eff_status)
   })
 }
 
@@ -889,7 +1052,7 @@ pub fn[Req : FromJson + @schema.Schema, Resp : ToJson + @schema.Schema] App::pat
   self.route(@http.Method::Patch, path, options=enriched, ctx => {
     let req_body : Req = ctx.json_as()
     let dto = handler(ctx, req_body)
-    build_typed_response(dto, eff_status)
+    build_typed_response(ctx, dto, eff_status)
   })
 }
 
@@ -908,7 +1071,7 @@ pub fn[Resp : ToJson + @schema.Schema] App::delete_typed(
   )
   self.route(@http.Method::Delete, path, options=enriched, ctx => {
     let dto = handler(ctx)
-    build_typed_response(dto, eff_status)
+    build_typed_response(ctx, dto, eff_status)
   })
 }
 
@@ -923,6 +1086,11 @@ pub fn[Frame : ToJson + @schema.Schema] App::get_sse_typed(
   let needs_norm = @schema.Schema::contains_dynamic_or_sensitive(
     (None : Frame?),
   )
+  let compiled_frame = if needs_norm {
+    Some(@schema.CompiledSchema::compile(frame_schema))
+  } else {
+    None
+  }
   let enriched : RouteOptions = {
     ..options,
     status: Some(200),
@@ -936,10 +1104,9 @@ pub fn[Frame : ToJson + @schema.Schema] App::get_sse_typed(
       match next_typed() {
         Some(ev) => {
           let raw_json = ToJson::to_json(ev.data)
-          let safe_json = if needs_norm {
-            @schema.normalize_json(raw_json, frame_schema)
-          } else {
-            raw_json
+          let safe_json = match compiled_frame {
+            Some(compiled) => compiled.normalize(raw_json)
+            None => raw_json
           }
           Some(
             @http.SseEvent::SseEvent(
@@ -968,6 +1135,11 @@ pub fn[Req : FromJson + @schema.Schema, Frame : ToJson + @schema.Schema] App::po
   let needs_norm = @schema.Schema::contains_dynamic_or_sensitive(
     (None : Frame?),
   )
+  let compiled_frame = if needs_norm {
+    Some(@schema.CompiledSchema::compile(frame_schema))
+  } else {
+    None
+  }
   let enriched : RouteOptions = {
     ..options,
     status: Some(200),
@@ -983,10 +1155,9 @@ pub fn[Req : FromJson + @schema.Schema, Frame : ToJson + @schema.Schema] App::po
       match next_typed() {
         Some(ev) => {
           let raw_json = ToJson::to_json(ev.data)
-          let safe_json = if needs_norm {
-            @schema.normalize_json(raw_json, frame_schema)
-          } else {
-            raw_json
+          let safe_json = match compiled_frame {
+            Some(compiled) => compiled.normalize(raw_json)
+            None => raw_json
           }
           Some(
             @http.SseEvent::SseEvent(
@@ -1012,6 +1183,11 @@ pub fn[Item : ToJson + @schema.Schema] App::get_ndjson_typed(
 ) -> App raise AppBuildError {
   let item_schema = @schema.Schema::schema_ref((None : Item?))
   let needs_norm = @schema.Schema::contains_dynamic_or_sensitive((None : Item?))
+  let compiled_item = if needs_norm {
+    Some(@schema.CompiledSchema::compile(item_schema))
+  } else {
+    None
+  }
   let enriched : RouteOptions = {
     ..options,
     status: Some(200),
@@ -1023,10 +1199,9 @@ pub fn[Item : ToJson + @schema.Schema] App::get_ndjson_typed(
       match next_item() {
         Some(item) => {
           let raw_json = ToJson::to_json(item)
-          if needs_norm {
-            Some(@schema.normalize_json(raw_json, item_schema))
-          } else {
-            Some(raw_json)
+          match compiled_item {
+            Some(compiled) => Some(compiled.normalize(raw_json))
+            None => Some(raw_json)
           }
         }
         None => None
@@ -1045,6 +1220,11 @@ pub fn[Req : FromJson + @schema.Schema, Item : ToJson + @schema.Schema] App::pos
   let req_schema = @schema.Schema::schema_ref((None : Req?))
   let item_schema = @schema.Schema::schema_ref((None : Item?))
   let needs_norm = @schema.Schema::contains_dynamic_or_sensitive((None : Item?))
+  let compiled_item = if needs_norm {
+    Some(@schema.CompiledSchema::compile(item_schema))
+  } else {
+    None
+  }
   let enriched : RouteOptions = {
     ..options,
     status: Some(200),
@@ -1058,10 +1238,9 @@ pub fn[Req : FromJson + @schema.Schema, Item : ToJson + @schema.Schema] App::pos
       match next_item() {
         Some(item) => {
           let raw_json = ToJson::to_json(item)
-          if needs_norm {
-            Some(@schema.normalize_json(raw_json, item_schema))
-          } else {
-            Some(raw_json)
+          match compiled_item {
+            Some(compiled) => Some(compiled.normalize(raw_json))
+            None => Some(raw_json)
           }
         }
         None => None

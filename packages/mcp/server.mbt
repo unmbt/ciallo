@@ -4,6 +4,7 @@ priv struct RegisteredTool {
   title : String?
   description : String
   input_schema : Json
+  x_mcp_headers : CompiledXMcpHeaders
   output_schema : Json?
   annotations : ToolAnnotations?
   icons : Array[McpIcon]
@@ -218,6 +219,9 @@ pub struct McpServer {
   tools : Array[McpTool]
   tool_index : Map[String, McpTool]
   priv app_tool_enabled : Map[String, Bool]
+  priv app_tool_x_mcp_headers : Map[String, CompiledXMcpHeaders]
+  priv mut cached_modern_tools_json : Array[Json]?
+  priv mut cached_legacy_tools_json : Array[Json]?
   priv custom_tools : Array[RegisteredTool]
   priv custom_tool_index : Map[String, Int32]
   priv resources : Array[RegisteredResource]
@@ -277,6 +281,9 @@ pub fn McpServer::McpServer(
     tools: [],
     tool_index: Map([]),
     app_tool_enabled: Map([]),
+    app_tool_x_mcp_headers: Map([]),
+    cached_modern_tools_json: None,
+    cached_legacy_tools_json: None,
     custom_tools: [],
     custom_tool_index: Map([]),
     resources: [],
@@ -303,9 +310,11 @@ pub fn McpServer::from_app(
   let tools = export_mcp_tools(doc, filter~)
   let tool_index : Map[String, McpTool] = Map([])
   let app_tool_enabled : Map[String, Bool] = Map([])
+  let app_tool_x_mcp_headers : Map[String, CompiledXMcpHeaders] = Map([])
   for t in tools {
     tool_index[t.name] = t
     app_tool_enabled[t.name] = true
+    app_tool_x_mcp_headers[t.name] = compile_x_mcp_headers(t.input_schema)
   }
   {
     app_opt: Some(app),
@@ -342,6 +351,9 @@ pub fn McpServer::from_app(
     tools,
     tool_index,
     app_tool_enabled,
+    app_tool_x_mcp_headers,
+    cached_modern_tools_json: None,
+    cached_legacy_tools_json: None,
     custom_tools: [],
     custom_tool_index: Map([]),
     resources: [],
@@ -426,10 +438,18 @@ pub fn McpServer::exclude_path(self : McpServer, path : String) -> McpServer {
     for name in to_remove {
       self.tool_index.remove(name)
       self.app_tool_enabled[name] = false
+      self.app_tool_x_mcp_headers.remove(name)
     }
     self.tools.retain(t => t.path != path)
+    self.invalidate_tools_cache()
   }
   self
+}
+
+///|
+fn McpServer::invalidate_tools_cache(self : McpServer) -> Unit {
+  self.cached_modern_tools_json = None
+  self.cached_legacy_tools_json = None
 }
 
 ///|
@@ -548,6 +568,24 @@ pub fn McpServer::tool_input_schema_json(
       Some(t.input_schema)
     _ => None
   }
+}
+
+///|
+/// Returns the pre-scanned `CompiledXMcpHeaders` of an active registered tool in O(1),
+/// avoiding per-request JSON Schema traversal during `POST /mcp` `tools/call`.
+pub fn McpServer::tool_compiled_x_mcp_headers(
+  self : McpServer,
+  name : String,
+) -> CompiledXMcpHeaders? {
+  match self.custom_tool_index.get(name) {
+    Some(idx) if self.custom_tools[idx].enabled =>
+      return Some(self.custom_tools[idx].x_mcp_headers)
+    _ => ()
+  }
+  if self.app_tool_enabled.get(name).unwrap_or(false) {
+    return self.app_tool_x_mcp_headers.get(name)
+  }
+  None
 }
 
 ///|
@@ -767,6 +805,7 @@ pub fn McpServer::register_tool(
     title,
     description,
     input_schema,
+    x_mcp_headers: compile_x_mcp_headers(input_schema),
     output_schema,
     annotations,
     icons,
@@ -782,6 +821,7 @@ pub fn McpServer::register_tool(
       self.custom_tool_index[name] = idx
     }
   }
+  self.invalidate_tools_cache()
   self.emit_notification("notifications/tools/list_changed")
   self.publish_event(ServerEvent::ToolsListChanged)
   self
@@ -806,6 +846,7 @@ pub fn McpServer::set_tool_enabled(
     updated = true
   }
   if updated {
+    self.invalidate_tools_cache()
     self.emit_notification("notifications/tools/list_changed")
     self.publish_event(ServerEvent::ToolsListChanged)
   }
@@ -829,6 +870,7 @@ pub fn McpServer::remove_tool(self : McpServer, name : String) -> Bool {
   if self.tool_index.contains(name) {
     self.tool_index.remove(name)
     self.app_tool_enabled.remove(name)
+    self.app_tool_x_mcp_headers.remove(name)
     for i = self.tools.length() - 1; i >= 0; i = i - 1 {
       if self.tools[i].name == name {
         ignore(self.tools.remove(i))
@@ -837,6 +879,7 @@ pub fn McpServer::remove_tool(self : McpServer, name : String) -> Bool {
     removed = true
   }
   if removed {
+    self.invalidate_tools_cache()
     self.emit_notification("notifications/tools/list_changed")
     self.publish_event(ServerEvent::ToolsListChanged)
   }
@@ -1225,6 +1268,17 @@ fn McpServer::collect_all_tools_json(
   self : McpServer,
   is_modern~ : Bool = true,
 ) -> Array[Json] {
+  if is_modern {
+    match self.cached_modern_tools_json {
+      Some(cached) => return cached
+      None => ()
+    }
+  } else {
+    match self.cached_legacy_tools_json {
+      Some(cached) => return cached
+      None => ()
+    }
+  }
   let out : Array[Json] = []
   let seen : Map[String, Bool] = Map([])
   // Custom tools take precedence if name overlaps
@@ -1257,6 +1311,11 @@ fn McpServer::collect_all_tools_json(
         }
       }
     }
+  }
+  if is_modern {
+    self.cached_modern_tools_json = Some(out)
+  } else {
+    self.cached_legacy_tools_json = Some(out)
   }
   out
 }

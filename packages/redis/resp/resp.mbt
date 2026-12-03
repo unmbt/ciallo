@@ -135,11 +135,56 @@ fn encode_value_into(buf : Buffer, value : RespValue) -> Unit {
 }
 
 ///|
-fn find_crlf(buf : BytesView, start : Int32) -> Int32? {
-  let len = buf.length()
+priv trait RespByteSource {
+  fn byte_len(Self) -> Int32
+  fn byte_at(Self, Int32) -> Byte
+  fn slice_bytes(Self, Int32, Int32) -> Bytes
+}
+
+///|
+impl RespByteSource for BytesView with fn byte_len(self) -> Int32 {
+  self.length()
+}
+
+///|
+impl RespByteSource for BytesView with fn byte_at(self, idx : Int32) -> Byte {
+  self[idx]
+}
+
+///|
+impl RespByteSource for BytesView with fn slice_bytes(
+  self,
+  start : Int32,
+  end : Int32,
+) -> Bytes {
+  self[start:end].to_owned()
+}
+
+///|
+impl RespByteSource for Array[Byte] with fn byte_len(self) -> Int32 {
+  self.length()
+}
+
+///|
+impl RespByteSource for Array[Byte] with fn byte_at(self, idx : Int32) -> Byte {
+  self[idx]
+}
+
+///|
+impl RespByteSource for Array[Byte] with fn slice_bytes(
+  self,
+  start : Int32,
+  end : Int32,
+) -> Bytes {
+  Bytes::makei(end - start, i => self[start + i])
+}
+
+///|
+fn[B : RespByteSource] find_crlf(buf : B, start : Int32) -> Int32? {
+  let len = buf.byte_len()
   let mut i = start
   while i + 1 < len {
-    if buf[i] == b'\r' && buf[i + 1] == b'\n' {
+    if buf.byte_at(i) == b'\r' && buf.byte_at(i + 1) == b'\n' {
       return Some(i)
     }
     i = i + 1
@@ -148,12 +193,12 @@ fn find_crlf(buf : BytesView, start : Int32) -> Int32? {
 }
 
 ///|
-fn decode_utf8_slice(
-  buf : BytesView,
+fn[B : RespByteSource] decode_utf8_slice(
+  buf : B,
   start : Int32,
   end : Int32,
 ) -> String raise @codec.DataError {
-  let bytes = buf[start:end].to_owned()
+  let bytes = buf.slice_bytes(start, end)
   @utf8.decode(bytes) catch {
     err =>
       raise @codec.DataError::ProtocolError(
@@ -163,14 +208,15 @@ fn decode_utf8_slice(
 }
 
 ///|
-fn parse_resp_at(
-  buf : BytesView,
+fn[B : RespByteSource] parse_resp_at(
+  buf : B,
   offset : Int32,
 ) -> (RespValue, Int32)? raise @codec.DataError {
-  if offset >= buf.length() {
+  let buf_len = buf.byte_len()
+  if offset >= buf_len {
     return None
   }
-  let prefix = buf[offset]
+  let prefix = buf.byte_at(offset)
   let line_end = match find_crlf(buf, offset + 1) {
     Some(e) => e
     None => return None
@@ -223,16 +269,16 @@ fn parse_resp_at(
       if blen < 0 {
         return Some((RespValue::Null, next))
       }
-      if buf.length() - next < 2 || blen > buf.length() - next - 2 {
+      if buf_len - next < 2 || blen > buf_len - next - 2 {
         return None
       }
       let end_pos = next + blen
-      if buf[end_pos] != b'\r' || buf[end_pos + 1] != b'\n' {
+      if buf.byte_at(end_pos) != b'\r' || buf.byte_at(end_pos + 1) != b'\n' {
         raise @codec.DataError::ProtocolError(
           "missing CRLF after RESP bulk string",
         )
       }
-      let payload = buf[next:end_pos].to_owned()
+      let payload = buf.slice_bytes(next, end_pos)
       Some((RespValue::BulkString(payload), end_pos + 2))
     }
     b'*' | b'~' | b'>' => {
@@ -246,7 +292,13 @@ fn parse_resp_at(
       if count < 0 {
         return Some((RespValue::Null, next))
       }
-      let items : Array[RespValue] = []
+      // Fast-fail incomplete frames before allocating: every RESP element is at least 3 bytes (e.g. `_\r\n`)
+      let rem_bytes = buf_len - next
+      if count > rem_bytes / 3 {
+        return None
+      }
+      let cap = if count < 256 { count } else { 256 }
+      let items : Array[RespValue] = Array(capacity=cap)
       let mut pos = next
       for _ in 0..<count {
         match parse_resp_at(buf, pos) {
@@ -277,7 +329,13 @@ fn parse_resp_at(
       if count < 0 {
         return Some((RespValue::Null, next))
       }
-      let entries : Array[(RespValue, RespValue)] = []
+      // Fast-fail incomplete frames before allocating: every map entry is at least 6 bytes (key + value)
+      let rem_bytes = buf_len - next
+      if count > rem_bytes / 6 {
+        return None
+      }
+      let cap = if count < 256 { count } else { 256 }
+      let entries : Array[(RespValue, RespValue)] = Array(capacity=cap)
       let mut pos = next
       for _ in 0..<count {
         let (k, p1) = match parse_resp_at(buf, pos) {
@@ -313,11 +371,11 @@ fn parse_resp_at(
           "negative RESP3 blob error length",
         )
       }
-      if buf.length() - next < 2 || blen > buf.length() - next - 2 {
+      if buf_len - next < 2 || blen > buf_len - next - 2 {
         return None
       }
       let end_pos = next + blen
-      if buf[end_pos] != b'\r' || buf[end_pos + 1] != b'\n' {
+      if buf.byte_at(end_pos) != b'\r' || buf.byte_at(end_pos + 1) != b'\n' {
         raise @codec.DataError::ProtocolError(
           "missing CRLF after RESP3 blob error",
         )
@@ -338,22 +396,22 @@ fn parse_resp_at(
           "RESP3 verbatim string must be at least 4 bytes (enc:)",
         )
       }
-      if buf.length() - next < 2 || blen > buf.length() - next - 2 {
+      if buf_len - next < 2 || blen > buf_len - next - 2 {
         return None
       }
       let end_pos = next + blen
-      if buf[end_pos] != b'\r' || buf[end_pos + 1] != b'\n' {
+      if buf.byte_at(end_pos) != b'\r' || buf.byte_at(end_pos + 1) != b'\n' {
         raise @codec.DataError::ProtocolError(
           "missing CRLF after RESP3 verbatim string",
         )
       }
-      if buf[next + 3] != b':' {
+      if buf.byte_at(next + 3) != b':' {
         raise @codec.DataError::ProtocolError(
           "missing ':' delimiter in RESP3 verbatim string",
         )
       }
       let encoding = decode_utf8_slice(buf, next, next + 3)
-      let data = buf[next + 4:end_pos].to_owned()
+      let data = buf.slice_bytes(next + 4, end_pos)
       Some((RespValue::VerbatimString(encoding~, data~), end_pos + 2))
     }
     b'|' => {
@@ -399,14 +457,15 @@ pub fn decode_resp(
 }
 
 ///|
-/// 流式增量 RESP 解码器（处理任意 TCP 拆包/粘包边界）
+/// 流式增量 RESP 解码器（游标缓冲 + 均摊 O(N) 原地压缩，消除大 Pipeline 的 O(N^2) 字节拷贝）
 pub struct RespDecoder {
-  priv mut pending : Bytes
+  priv buf : Array[Byte]
+  priv mut head : Int32
 }
 
 ///|
 pub fn RespDecoder::RespDecoder() -> RespDecoder {
-  { pending: b"", }
+  { buf: [], head: 0, }
 }
 
 ///|
@@ -414,23 +473,38 @@ pub fn RespDecoder::feed(self : RespDecoder, chunk : BytesView) -> Unit {
   if chunk.is_empty() {
     return
   }
-  let buf = Buffer()
-  buf.write_bytesview(self.pending[:])
-  buf.write_bytesview(chunk)
-  self.pending = buf.to_bytes()
+  if self.head >= self.buf.length() {
+    self.buf.clear()
+    self.head = 0
+  }
+  for i in 0..<chunk.length() {
+    self.buf.push(chunk[i])
+  }
 }
 
 ///|
 pub fn RespDecoder::next_frame(
   self : RespDecoder,
 ) -> RespValue? raise @codec.DataError {
-  if self.pending.is_empty() {
+  let len = self.buf.length()
+  if self.head >= len {
     return None
   }
-  match decode_resp(self.pending[:]) {
+  match parse_resp_at(self.buf, self.head) {
     None => None
-    Some((val, consumed)) => {
-      self.pending = self.pending[consumed:].to_owned()
+    Some((val, next_pos)) => {
+      self.head = next_pos
+      if self.head >= len {
+        self.buf.clear()
+        self.head = 0
+      } else if self.head > 4096 && self.head >= len - self.head {
+        let rem = len - self.head
+        for i in 0..<rem {
+          self.buf[i] = self.buf[self.head + i]
+        }
+        self.buf.truncate(rem)
+        self.head = 0
+      }
       Some(val)
     }
   }

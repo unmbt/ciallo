@@ -13,20 +13,33 @@ import {
 
 // Types and methods
 #derive(Eq, @debug.Debug)
+pub struct ColumnIndex {
+  // private fields
+}
+pub fn ColumnIndex::ColumnIndex(Array[String]) -> Self
+pub fn ColumnIndex::columns(Self) -> Array[String]
+pub fn ColumnIndex::index_of(Self, StringView) -> Int32?
+pub fn ColumnIndex::matches_columns(Self, Array[String]) -> Bool
+
+#derive(Eq, @debug.Debug)
 pub(all) struct JsonCol[T](T)
 pub impl[T : @json.FromJson] FromSqlValue for JsonCol[T]
 pub impl[T : @json.ToJson] ToSqlValue for JsonCol[T]
 
-#derive(Eq, @debug.Debug)
-pub(all) struct SqlRow {
+pub struct SqlRow {
   columns : Array[String]
   values : Array[SqlValue]
+  // private fields
 }
 pub fn SqlRow::SqlRow(columns~ : Array[String], values~ : Array[SqlValue]) -> Self
 pub fn[T : FromSqlValue] SqlRow::decode_at(Self, Int32) -> T raise @codec.DataError
 pub fn[T : FromSqlValue] SqlRow::decode_by_name(Self, StringView) -> T raise @codec.DataError
 pub fn SqlRow::get_at(Self, Int32) -> SqlValue raise @codec.DataError
 pub fn SqlRow::get_by_name(Self, StringView) -> SqlValue raise @codec.DataError
+pub fn SqlRow::matches_columns(Self, Array[String]) -> Bool
+pub fn SqlRow::with_index(ColumnIndex, Array[SqlValue]) -> Self
+pub impl Eq for SqlRow
+pub impl @debug.Debug for SqlRow
 pub impl FromRow for SqlRow
 
 #derive(Eq, @debug.Debug)

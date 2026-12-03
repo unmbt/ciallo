@@ -317,23 +317,32 @@ async fn SqliteConn::query_rows(
         raise map_sqlite_error(code, msg)
       }
       let out : Array[@orm_schema.SqlRow] = []
+      let mut shared_index : @orm_schema.ColumnIndex? = None
       match map.get("rows") {
         Some(Array(rows)) =>
           for r in rows {
             match r {
               Object(rm) => {
-                let cols : Array[String] = []
-                let vals : Array[@orm_schema.SqlValue] = []
-                match rm.get("cols") {
-                  Some(Array(cs)) =>
-                    for c in cs {
-                      match c {
-                        String(name) => cols.push(name)
-                        _ => cols.push("")
-                      }
+                let col_index = match shared_index {
+                  Some(ci) => ci
+                  None => {
+                    let cols : Array[String] = []
+                    match rm.get("cols") {
+                      Some(Array(cs)) =>
+                        for c in cs {
+                          match c {
+                            String(name) => cols.push(name)
+                            _ => cols.push("")
+                          }
+                        }
+                      _ => ()
                     }
-                  _ => ()
+                    let ci = @orm_schema.ColumnIndex::ColumnIndex(cols)
+                    shared_index = Some(ci)
+                    ci
+                  }
                 }
+                let vals : Array[@orm_schema.SqlValue] = []
                 match rm.get("vals") {
                   Some(Array(vs)) =>
                     for v in vs {
@@ -341,7 +350,7 @@ async fn SqliteConn::query_rows(
                     }
                   _ => ()
                 }
-                out.push(@orm_schema.SqlRow::SqlRow(columns=cols, values=vals))
+                out.push(@orm_schema.SqlRow::with_index(col_index, vals))
               }
               _ => ()
             }

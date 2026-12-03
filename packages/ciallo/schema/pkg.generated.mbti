@@ -35,6 +35,14 @@ pub impl @json.FromJson for Base64Bytes
 pub impl @json.ToJson for Base64Bytes
 pub impl Schema for Base64Bytes
 
+pub struct CompiledSchema {
+  // private fields
+}
+pub fn CompiledSchema::compile(SchemaNode) -> Self
+pub fn CompiledSchema::normalize(Self, @json.Json) -> @json.Json
+pub fn CompiledSchema::schema(Self) -> SchemaNode
+pub fn CompiledSchema::validate(Self, @json.Json) -> Array[ValidationIssue]
+
 #derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) struct CursorPage[T] {
   items : Array[T]

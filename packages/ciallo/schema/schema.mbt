@@ -76,9 +76,11 @@ pub impl FromJson for Base64Bytes with fn from_json(json, path) -> Base64Bytes r
 
 ///|
 /// 惰性自引用断环包装器（自定义按 id 判等的 Eq/Debug，既支持 SchemaNode #derive(Debug, Eq)，又杜绝递归类型爆栈并自动聚拢至 #/components/schemas/）
+/// 内部持单次求值缓存槽，避免数组批量校验时重复展开整棵 SchemaNode 树。
 pub struct SchemaRef {
   id : String
   priv build : () -> SchemaNode
+  priv cached : Ref[SchemaNode?]
 }
 
 ///|
@@ -86,12 +88,19 @@ pub fn SchemaRef::SchemaRef(
   id~ : String,
   build~ : () -> SchemaNode,
 ) -> SchemaRef {
-  { id, build, }
+  { id, build, cached: { val: None, }, }
 }
 
 ///|
 pub fn SchemaRef::resolve(self : SchemaRef) -> SchemaNode {
-  (self.build)()
+  match self.cached.val {
+    Some(node) => node
+    None => {
+      let built = (self.build)()
+      self.cached.val = Some(built)
+      built
+    }
+  }
 }
 
 ///|

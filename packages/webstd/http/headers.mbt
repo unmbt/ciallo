@@ -76,25 +76,74 @@ fn sanitize_header_value(value : StringView) -> String {
 }
 
 ///|
+fn is_all_ascii_lower(s : StringView) -> Bool {
+  for i in 0..<s.length() {
+    let code = s.code_unit_at(i).to_int()
+    if code >= 65 && code <= 90 {
+      return false
+    }
+  }
+  true
+}
+
+///|
 fn ascii_lower(s : StringView) -> String {
-  let sb = StringBuilder()
-  for ch in s {
-    let code = ch.to_int()
+  if is_all_ascii_lower(s) {
+    return s.to_owned()
+  }
+  let sb = StringBuilder(capacity=s.length())
+  for i in 0..<s.length() {
+    let code = s.code_unit_at(i).to_int()
     if code >= 65 && code <= 90 {
       sb.write_char((code + 32).unsafe_to_char())
     } else {
-      sb.write_char(ch)
+      sb.write_char(code.unsafe_to_char())
     }
   }
   sb.to_string()
 }
 
 ///|
+fn ascii_lower_string(s : String) -> String {
+  if is_all_ascii_lower(s[:]) {
+    return s
+  }
+  ascii_lower(s[:])
+}
+
+///|
+fn sanitize_header_value_string(value : String) -> String {
+  if is_valid_header_value(value[:]) {
+    return value
+  }
+  sanitize_header_value(value[:])
+}
+
+///|
+/// Zero-allocation case-insensitive comparison against a stored lowercase header key.
+fn key_matches_ci(stored_lower : String, query : StringView) -> Bool {
+  let len = stored_lower.length()
+  if len != query.length() {
+    return false
+  }
+  for i in 0..<len {
+    let q = query.code_unit_at(i).to_int()
+    let lq = if q >= 65 && q <= 90 { q + 32 } else { q }
+    if stored_lower.code_unit_at(i).to_int() != lq {
+      return false
+    }
+  }
+  true
+}
+
+///|
 pub fn Headers::Headers(entries~ : Array[(String, String)] = []) -> Headers {
-  let copied : Array[(String, String)] = []
+  let copied : Array[(String, String)] = Array(capacity=entries.length())
   for pair in entries {
-    if is_valid_header_name(pair.0) {
-      copied.push((ascii_lower(pair.0), sanitize_header_value(pair.1)))
+    if is_valid_header_name(pair.0[:]) {
+      copied.push(
+        (ascii_lower_string(pair.0), sanitize_header_value_string(pair.1)),
+      )
     }
   }
   { entries: copied, }
@@ -102,28 +151,40 @@ pub fn Headers::Headers(entries~ : Array[(String, String)] = []) -> Headers {
 
 ///|
 pub fn Headers::get(self : Headers, name : StringView) -> String? {
-  let key = ascii_lower(name)
-  let vals : Array[String] = []
+  let mut first : String? = None
+  let mut multi : StringBuilder? = None
   for pair in self.entries {
-    if pair.0 == key {
-      vals.push(pair.1)
+    if key_matches_ci(pair.0, name) {
+      match multi {
+        Some(sb) => {
+          sb.write_string(", ")
+          sb.write_string(pair.1)
+        }
+        None =>
+          match first {
+            None => first = Some(pair.1)
+            Some(prev) => {
+              let sb = StringBuilder()
+              sb.write_string(prev)
+              sb.write_string(", ")
+              sb.write_string(pair.1)
+              multi = Some(sb)
+            }
+          }
+      }
     }
   }
-  if vals.is_empty() {
-    None
-  } else if vals.length() == 1 {
-    Some(vals[0])
-  } else {
-    Some(vals.join(", "))
+  match multi {
+    Some(sb) => Some(sb.to_string())
+    None => first
   }
 }
 
 ///|
 pub fn Headers::get_all(self : Headers, name : StringView) -> Array[String] {
-  let key = ascii_lower(name)
   let vals : Array[String] = []
   for pair in self.entries {
-    if pair.0 == key {
+    if key_matches_ci(pair.0, name) {
       vals.push(pair.1)
     }
   }
@@ -138,13 +199,40 @@ pub fn Headers::get_set_cookie(self : Headers) -> Array[String] {
 
 ///|
 pub fn Headers::has(self : Headers, name : StringView) -> Bool {
-  let key = ascii_lower(name)
   for pair in self.entries {
-    if pair.0 == key {
+    if key_matches_ci(pair.0, name) {
       return true
     }
   }
   false
+}
+
+///|
+fn Headers::set_in_place(self : Headers, key : String, val : String) -> Unit {
+  let len = self.entries.length()
+  let mut write_idx = 0
+  let mut replaced = false
+  for read_idx in 0..<len {
+    let pair = self.entries[read_idx]
+    if pair.0 == key {
+      if !replaced {
+        self.entries[write_idx] = (key, val)
+        write_idx = write_idx + 1
+        replaced = true
+      }
+    } else {
+      if write_idx != read_idx {
+        self.entries[write_idx] = pair
+      }
+      write_idx = write_idx + 1
+    }
+  }
+  if write_idx < len {
+    self.entries.truncate(write_idx)
+  }
+  if !replaced {
+    self.entries.push((key, val))
+  }
 }
 
 ///|
@@ -161,27 +249,7 @@ pub fn Headers::try_set(
       "header value contains CR, LF, or NUL",
     )
   }
-  let key = ascii_lower(name)
-  let val = value.to_owned()
-  let mut replaced = false
-  let kept : Array[(String, String)] = []
-  for pair in self.entries {
-    if pair.0 == key {
-      if !replaced {
-        kept.push((key, val))
-        replaced = true
-      }
-    } else {
-      kept.push(pair)
-    }
-  }
-  if !replaced {
-    kept.push((key, val))
-  }
-  self.entries.clear()
-  for pair in kept {
-    self.entries.push(pair)
-  }
+  self.set_in_place(ascii_lower(name), value.to_owned())
 }
 
 ///|
@@ -210,27 +278,7 @@ pub fn Headers::set(
   if !is_valid_header_name(name) {
     return
   }
-  let key = ascii_lower(name)
-  let val = sanitize_header_value(value)
-  let mut replaced = false
-  let kept : Array[(String, String)] = []
-  for pair in self.entries {
-    if pair.0 == key {
-      if !replaced {
-        kept.push((key, val))
-        replaced = true
-      }
-    } else {
-      kept.push(pair)
-    }
-  }
-  if !replaced {
-    kept.push((key, val))
-  }
-  self.entries.clear()
-  for pair in kept {
-    self.entries.push(pair)
-  }
+  self.set_in_place(ascii_lower(name), sanitize_header_value(value))
 }
 
 ///|
@@ -247,16 +295,19 @@ pub fn Headers::append(
 
 ///|
 pub fn Headers::remove(self : Headers, name : StringView) -> Unit {
-  let key = ascii_lower(name)
-  let kept : Array[(String, String)] = []
-  for pair in self.entries {
-    if pair.0 != key {
-      kept.push(pair)
+  let len = self.entries.length()
+  let mut write_idx = 0
+  for read_idx in 0..<len {
+    let pair = self.entries[read_idx]
+    if !key_matches_ci(pair.0, name) {
+      if write_idx != read_idx {
+        self.entries[write_idx] = pair
+      }
+      write_idx = write_idx + 1
     }
   }
-  self.entries.clear()
-  for pair in kept {
-    self.entries.push(pair)
+  if write_idx < len {
+    self.entries.truncate(write_idx)
   }
 }
 

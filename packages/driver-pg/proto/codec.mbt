@@ -182,18 +182,34 @@ pub fn decode_sql_row(
   fields : Array[FieldDesc],
   cells : Array[Bytes?],
 ) -> @orm_schema.SqlRow raise @codec.DataError {
+  let cols : Array[String] = Array(capacity=fields.length())
+  for i in 0..<fields.length() {
+    cols.push(fields[i].name)
+  }
+  decode_sql_row_indexed(
+    fields,
+    @orm_schema.ColumnIndex::ColumnIndex(cols),
+    cells,
+  )
+}
+
+///|
+/// Decodes a `DataRow` sharing a prebuilt result-set `@orm_schema.ColumnIndex` (O(1) column lookup, zero column-name array duplication).
+pub fn decode_sql_row_indexed(
+  fields : Array[FieldDesc],
+  col_index : @orm_schema.ColumnIndex,
+  cells : Array[Bytes?],
+) -> @orm_schema.SqlRow raise @codec.DataError {
   if fields.length() != cells.length() {
     raise @codec.DataError::ProtocolError(
       "RowDescription field count (\{fields.length()}) != DataRow cell count (\{cells.length()})",
     )
   }
-  let cols : Array[String] = []
-  let vals : Array[@orm_schema.SqlValue] = []
+  let vals : Array[@orm_schema.SqlValue] = Array(capacity=fields.length())
   for i in 0..<fields.length() {
-    cols.push(fields[i].name)
     vals.push(decode_sql_cell(fields[i], cells[i]))
   }
-  @orm_schema.SqlRow::SqlRow(columns=cols, values=vals)
+  @orm_schema.SqlRow::with_index(col_index, vals)
 }
 
 ///|

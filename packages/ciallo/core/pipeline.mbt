@@ -95,19 +95,44 @@ async fn run_on_error(
 ///|
 fn normalize_response_body_track2(
   resp : @http.Response,
+  compiled_schema : @schema.CompiledSchema?,
   response_schema : @schema.SchemaNode?,
 ) -> @http.Response {
   if resp.normalized {
     return resp
   }
-  match response_schema {
-    None => resp
-    Some(schema) =>
-      match resp.body {
-        @http.Body::Text(raw) =>
+  let run_norm = (parsed : Json) => {
+    match compiled_schema {
+      Some(compiled) => compiled.normalize(parsed)
+      None =>
+        match response_schema {
+          Some(schema) => @schema.normalize_json(parsed, schema)
+          None => parsed
+        }
+    }
+  }
+  if compiled_schema is None && response_schema is None {
+    return resp
+  }
+  match resp.body {
+    @http.Body::Text(raw) =>
+      match (Some(@json.parse(raw)) catch { _ => None }) {
+        Some(parsed) => {
+          let clean = run_norm(parsed)
+          {
+            ..resp,
+            body: @http.Body::Text(clean.stringify()),
+            normalized: true,
+          }
+        }
+        None => resp
+      }
+    @http.Body::Bytes(b) =>
+      match (Some(@utf8.decode(b)) catch { _ => None }) {
+        Some(raw) =>
           match (Some(@json.parse(raw)) catch { _ => None }) {
             Some(parsed) => {
-              let clean = @schema.normalize_json(parsed, schema)
+              let clean = run_norm(parsed)
               {
                 ..resp,
                 body: @http.Body::Text(clean.stringify()),
@@ -116,39 +141,23 @@ fn normalize_response_body_track2(
             }
             None => resp
           }
-        @http.Body::Bytes(b) =>
-          match (Some(@utf8.decode(b)) catch { _ => None }) {
-            Some(raw) =>
-              match (Some(@json.parse(raw)) catch { _ => None }) {
-                Some(parsed) => {
-                  let clean = @schema.normalize_json(parsed, schema)
-                  {
-                    ..resp,
-                    body: @http.Body::Text(clean.stringify()),
-                    normalized: true,
-                  }
-                }
-                None => resp
-              }
-            None => resp
-          }
-        _ => resp
+        None => resp
       }
+    _ => resp
   }
 }
 
 ///|
-fn apply_sparse_field_mask(
+fn apply_sparse_field_mask_parsed(
   resp : @http.Response,
   response_schema : @schema.SchemaNode?,
-  fields_param : String?,
+  mask : @schema.FieldMask,
 ) -> @http.Response {
-  match (response_schema, fields_param) {
-    (Some(schema), Some(raw_fields)) => {
-      let mask = @schema.FieldMask::parse(raw_fields)
-      if mask.is_empty() {
-        return resp
-      }
+  if mask.is_empty() {
+    return resp
+  }
+  match response_schema {
+    Some(schema) =>
       match resp.body {
         @http.Body::Text(raw) =>
           match (Some(@json.parse(raw)) catch { _ => None }) {
@@ -180,8 +189,7 @@ fn apply_sparse_field_mask(
           }
         _ => resp
       }
-    }
-    _ => resp
+    None => resp
   }
 }
 
@@ -208,16 +216,16 @@ pub async fn App::fetch(
   if !self.frozen {
     ignore(self.freeze())
   }
-  let router = match self.router {
+  let router = match self.compiled_router {
     Some(r) => r
     None => @router.Router::Router()
   }
   let clock = self.clock
-  let req_start = clock.now_micros()
-  let trace_ctx = extract_trace_context(req, clock)
+  let mut trace_active = self.has_any_trace_listeners
+  let req_start = if trace_active { clock.now_micros() } else { 0L }
   let ctx = Context::new(
     req,
-    trace_ctx,
+    clock,
     env,
     exec_ctx,
     self.providers,
@@ -230,43 +238,45 @@ pub async fn App::fetch(
     None => ()
   }
   let events : Array[TraceEvent] = []
-  let root_map_hooks = extract_hooks(self.map_response_hooks)
-  let root_after_resp_hooks = extract_hooks(self.after_response_hooks)
-  let root_error_mappers = extract_hooks(self.error_mappers)
-  let root_trace_listeners = extract_hooks(self.trace_listeners)
 
-  let mut matched_entry : RouteEntry? = None
+  let mut matched_plan : CompiledRoutePlan? = None
   let mut matched_pattern : String? = None
 
-  let mut map_hooks = root_map_hooks
-  let mut after_resp_hooks = root_after_resp_hooks
-  let mut error_mappers = root_error_mappers
-  let mut trace_listeners = root_trace_listeners
+  let mut map_hooks = self.frozen_map_hooks
+  let mut after_resp_hooks = self.frozen_after_resp_hooks
+  let mut error_mappers = self.frozen_error_mappers
+  let mut trace_listeners = self.frozen_trace_listeners
   let mut route_resp_schema : @schema.SchemaNode? = None
-  let mut route_allow_sparse_fields = false
-  let mut parsed_fields_param : String? = None
+  let mut route_resp_compiled : @schema.CompiledSchema? = None
+  let mut route_stage_mask : UInt32 = 0U
 
   let mut response : @http.Response = @http.Response::empty(status=500)
   let mut failed_err : Error? = None
   let mut early_returned = false
 
   // --- Stage 1: Request (Root App global only, before routing) ---
-  let s1 = clock.now_micros()
-  try {
-    for hook in self.request_hooks {
-      match hook(ctx) {
-        Some(early_resp) => {
-          response = early_resp
-          early_returned = true
-          break
+  if self.has_request_hooks || trace_active {
+    let s1 = if trace_active { clock.now_micros() } else { 0L }
+    if self.has_request_hooks {
+      try {
+        for hook in self.request_hooks {
+          match hook(ctx) {
+            Some(early_resp) => {
+              response = early_resp
+              early_returned = true
+              break
+            }
+            None => ()
+          }
         }
-        None => ()
+      } catch {
+        err => failed_err = Some(err)
       }
     }
-  } catch {
-    err => failed_err = Some(err)
+    if trace_active {
+      record_phase(events, Request, s1, clock.now_micros())
+    }
   }
-  record_phase(events, Request, s1, clock.now_micros())
 
   // --- Route Matching Anchor (strictly between Stage 1 Request and Stage 2 Parse) ---
   if failed_err is None && !early_returned {
@@ -281,10 +291,12 @@ pub async fn App::fetch(
       }
       response = @http.Response::redirect(target, status=308)
       early_returned = true
+      trace_active = !trace_listeners.is_empty()
     } else {
       let match_res = try router.match_route(req.meth, req.url.path) catch {
         err => {
           failed_err = Some(err)
+          trace_active = !trace_listeners.is_empty()
           None
         }
       } noraise {
@@ -293,26 +305,28 @@ pub async fn App::fetch(
       if failed_err is None {
         match match_res {
           Some(rm) => {
-            matched_entry = Some(rm.value)
+            let plan = rm.value
+            let entry = plan.entry
+            matched_plan = Some(plan)
             matched_pattern = Some(rm.pattern)
+            route_stage_mask = plan.stage_mask
             ctx.matched_route_pattern = Some(rm.pattern)
             ctx.params = rm.params
-            ctx.route_max_body_bytes = rm.value.options.max_body_bytes
-            ctx.route_response_schema = rm.value.options.response_schema
-            ctx.route_status_default = rm.value.options.status
-            ctx.effective_sse_heartbeat_ms = match
-              rm.value.options.sse_heartbeat_ms {
-              Some(ms) => Some(ms)
-              None => self.options.default_sse_heartbeat_ms
-            }
-            map_hooks = rm.value.map_response_hooks
-            after_resp_hooks = rm.value.after_response_hooks
-            error_mappers = rm.value.error_mappers
-            trace_listeners = rm.value.trace_listeners
-            route_resp_schema = rm.value.options.response_schema
-            route_allow_sparse_fields = rm.value.options.allow_sparse_fields
+            ctx.route_max_body_bytes = entry.options.max_body_bytes
+            ctx.route_response_schema = entry.options.response_schema
+            ctx.route_compiled_response_schema = plan.response_compiled
+            ctx.route_status_default = entry.options.status
+            ctx.effective_sse_heartbeat_ms = plan.effective_sse_heartbeat_ms
+            map_hooks = entry.map_response_hooks
+            after_resp_hooks = entry.after_response_hooks
+            error_mappers = entry.error_mappers
+            trace_listeners = entry.trace_listeners
+            route_resp_schema = entry.options.response_schema
+            route_resp_compiled = plan.response_compiled
+            trace_active = (route_stage_mask & STAGE_TRACE) != 0U
           }
           None => {
+            trace_active = !trace_listeners.is_empty()
             let allowed = router.allowed_methods(req.url.path)
             if allowed.is_empty() {
               failed_err = Some(
@@ -333,144 +347,224 @@ pub async fn App::fetch(
         }
       }
     }
+  } else {
+    trace_active = !trace_listeners.is_empty()
   }
 
   // --- Stages 2..6 (only when route matched and no error/early-return) ---
   if failed_err is None && !early_returned {
-    guard matched_entry is Some(entry) else {
+    guard matched_plan is Some(plan) else {
       return @http.Response::empty(status=500)
     }
+    let entry = plan.entry
+    let mask = route_stage_mask
+
     // Stage 2: Parse
-    let s2 = clock.now_micros()
-    try {
-      for hook in entry.parse_hooks {
-        hook(ctx)
+    if (mask & STAGE_PARSE) != 0U || trace_active {
+      let s2 = if trace_active { clock.now_micros() } else { 0L }
+      if (mask & STAGE_PARSE) != 0U {
+        try {
+          for hook in entry.parse_hooks {
+            hook(ctx)
+          }
+        } catch {
+          err => failed_err = Some(err)
+        }
       }
-    } catch {
-      err => failed_err = Some(err)
+      if trace_active {
+        record_phase(events, Parse, s2, clock.now_micros())
+      }
     }
-    record_phase(events, Parse, s2, clock.now_micros())
 
     // Stage 3: Transform (Coercion & Schema validation + caching for params/query/body)
-    if failed_err is None {
-      let s3 = clock.now_micros()
-      try {
-        for hook in entry.transform_hooks {
-          hook(ctx)
-        }
-        match entry.options.params_schema {
-          Some(ps) => {
-            let raw_params : Map[String, String] = Map([])
-            for pair in ctx.params.entries() {
-              raw_params[pair.0] = pair.1
+    if failed_err is None &&
+      ((mask & STAGE_TRANSFORM_ANY) != 0U || trace_active) {
+      let s3 = if trace_active { clock.now_micros() } else { 0L }
+      if (mask & STAGE_TRANSFORM_ANY) != 0U {
+        try {
+          if (mask & STAGE_TRANSFORM_HOOKS) != 0U {
+            for hook in entry.transform_hooks {
+              hook(ctx)
             }
-            ignore(@schema.coerce_string_map(raw_params, ps))
           }
-          None => ()
-        }
-        match entry.options.query_schema {
-          Some(qs) => {
-            let raw_q = ctx.queries()
-            let coerced = @schema.coerce_query_params(raw_q, qs)
-            ctx.cached_coerced_query = Some(coerced)
-          }
-          None => ()
-        }
-        match entry.options.body_schema {
-          Some(bs) => {
-            let parsed = ctx.json()
-            let issues = @schema.validate_json(parsed, bs)
-            if !issues.is_empty() {
-              raise HttpError::UnprocessableEntity(issues, loc=None)
+          if (mask & STAGE_PARAMS_SCHEMA) != 0U {
+            match entry.options.params_schema {
+              Some(ps) => {
+                let raw_params : Map[String, String] = Map([])
+                for pair in ctx.params.entries() {
+                  raw_params[pair.0] = pair.1
+                }
+                ignore(@schema.coerce_string_map(raw_params, ps))
+              }
+              None => ()
             }
-            ctx.cached_coerced_body = Some(parsed)
           }
-          None => ()
+          if (mask & STAGE_QUERY_SCHEMA) != 0U {
+            match entry.options.query_schema {
+              Some(qs) => {
+                let raw_q = ctx.queries()
+                let coerced = @schema.coerce_query_params(raw_q, qs)
+                ctx.cached_coerced_query = Some(coerced)
+              }
+              None => ()
+            }
+          }
+          if (mask & STAGE_BODY_SCHEMA) != 0U {
+            match plan.body_validator {
+              Some(validator) => {
+                let parsed = ctx.json()
+                let issues = validator.validate(parsed)
+                if !issues.is_empty() {
+                  raise HttpError::UnprocessableEntity(issues, loc=None)
+                }
+                ctx.cached_coerced_body = Some(parsed)
+              }
+              None => ()
+            }
+          }
+          if (mask & STAGE_SPARSE_FIELDS) != 0U {
+            match ctx.query("fields") {
+              Some(raw_fields) => {
+                let parsed_mask = @schema.FieldMask::parse(raw_fields)
+                if !parsed_mask.is_empty() {
+                  ctx.parsed_field_mask = Some(parsed_mask)
+                }
+              }
+              None => ()
+            }
+          }
+        } catch {
+          err => failed_err = Some(err)
         }
-        if entry.options.allow_sparse_fields {
-          parsed_fields_param = ctx.query("fields")
-        }
-      } catch {
-        err => failed_err = Some(err)
       }
-      record_phase(events, Transform, s3, clock.now_micros())
+      if trace_active {
+        record_phase(events, Transform, s3, clock.now_micros())
+      }
     }
 
     // Stage 4: BeforeHandle
-    if failed_err is None {
-      let s4 = clock.now_micros()
-      try {
-        for hook in entry.before_handle_hooks {
-          match hook(ctx) {
-            Some(early_resp) => {
-              response = early_resp
-              early_returned = true
-              break
+    if failed_err is None &&
+      ((mask & STAGE_BEFORE_HANDLE) != 0U || trace_active) {
+      let s4 = if trace_active { clock.now_micros() } else { 0L }
+      if (mask & STAGE_BEFORE_HANDLE) != 0U {
+        try {
+          for hook in entry.before_handle_hooks {
+            match hook(ctx) {
+              Some(early_resp) => {
+                response = early_resp
+                early_returned = true
+                break
+              }
+              None => ()
             }
-            None => ()
           }
+        } catch {
+          err => failed_err = Some(err)
         }
-      } catch {
-        err => failed_err = Some(err)
       }
-      record_phase(events, BeforeHandle, s4, clock.now_micros())
+      if trace_active {
+        record_phase(events, BeforeHandle, s4, clock.now_micros())
+      }
     }
 
     // Stage 5: Handle
     if failed_err is None && !early_returned {
-      let s5 = clock.now_micros()
+      let s5 = if trace_active { clock.now_micros() } else { 0L }
+      ctx.ast_passthrough_active = true
       try {
         response = (entry.handler)(ctx)
       } catch {
         err => failed_err = Some(err)
       }
-      record_phase(events, Handle, s5, clock.now_micros())
+      ctx.ast_passthrough_active = false
+      if trace_active {
+        record_phase(events, Handle, s5, clock.now_micros())
+      }
     }
 
     // Stage 6: AfterHandle
-    if failed_err is None && !early_returned {
-      let s6 = clock.now_micros()
-      try {
-        for hook in entry.after_handle_hooks {
-          response = hook(ctx, response)
+    if failed_err is None &&
+      !early_returned &&
+      ((mask & STAGE_AFTER_HANDLE) != 0U || trace_active) {
+      let s6 = if trace_active { clock.now_micros() } else { 0L }
+      if (mask & STAGE_AFTER_HANDLE) != 0U {
+        try {
+          for hook in entry.after_handle_hooks {
+            response = hook(ctx, response)
+          }
+        } catch {
+          err => failed_err = Some(err)
         }
-      } catch {
-        err => failed_err = Some(err)
       }
-      record_phase(events, AfterHandle, s6, clock.now_micros())
+      if trace_active {
+        record_phase(events, AfterHandle, s6, clock.now_micros())
+      }
     }
   }
 
   // --- Stage 9: OnError (if any error raised in Stages 1..6) ---
   match failed_err {
     Some(err) => {
-      let s9 = clock.now_micros()
+      let s9 = if trace_active { clock.now_micros() } else { 0L }
       response = run_on_error(ctx, err, error_mappers, self.options.debug)
-      record_phase(events, OnError, s9, clock.now_micros())
+      if trace_active {
+        record_phase(events, OnError, s9, clock.now_micros())
+      }
     }
     None => ()
   }
 
   // --- Stage 7: MapResponse (metadata merge + Track 2 normalization + optional FieldMask + HEAD empty body + hooks) ---
-  let s7 = clock.now_micros()
+  let s7 = if trace_active { clock.now_micros() } else { 0L }
   if failed_err is None {
     response = ctx.apply_response_metadata(response)
-    if route_allow_sparse_fields {
-      response = apply_sparse_field_mask(
-        response, route_resp_schema, parsed_fields_param,
-      )
+    if (route_stage_mask & STAGE_SPARSE_FIELDS) != 0U {
+      match ctx.parsed_field_mask {
+        Some(parsed_mask) => {
+          let already_projected = match
+            (ctx.ast_projected_body, response.body) {
+            (Some(expected), @http.Body::Text(actual)) =>
+              physical_equal(expected, actual)
+            _ => false
+          }
+          if !already_projected {
+            response = apply_sparse_field_mask_parsed(
+              response, route_resp_schema, parsed_mask,
+            )
+          }
+        }
+        None => ()
+      }
     }
-    response = normalize_response_body_track2(response, route_resp_schema)
+    if (route_stage_mask & STAGE_RESP_SCHEMA) != 0U {
+      let body_unchanged = match (ctx.ast_normalized_body, response.body) {
+        (Some(expected), @http.Body::Text(actual)) =>
+          physical_equal(expected, actual)
+        (None, _) => true
+        _ => false
+      }
+      if !(response.normalized && body_unchanged) {
+        response = normalize_response_body_track2(
+          { ..response, normalized: false, },
+          route_resp_compiled,
+          route_resp_schema,
+        )
+      }
+    }
   }
-  try {
-    for hook in map_hooks {
-      response = hook(ctx, response)
-    }
-  } catch {
-    err => {
-      let s9 = clock.now_micros()
-      response = run_on_error(ctx, err, error_mappers, self.options.debug)
-      record_phase(events, OnError, s9, clock.now_micros())
+  if !map_hooks.is_empty() {
+    try {
+      for hook in map_hooks {
+        response = hook(ctx, response)
+      }
+    } catch {
+      err => {
+        let s9 = if trace_active { clock.now_micros() } else { 0L }
+        response = run_on_error(ctx, err, error_mappers, self.options.debug)
+        if trace_active {
+          record_phase(events, OnError, s9, clock.now_micros())
+        }
+      }
     }
   }
   // Ensure 204/304/1xx have empty body & no content-length; HEAD strips body while preserving exact UTF-8 Content-Length
@@ -505,23 +599,29 @@ pub async fn App::fetch(
     }
     response = { ..response, headers: h, body: @http.Body::Empty, }
   }
-  record_phase(events, MapResponse, s7, clock.now_micros())
+  if trace_active {
+    record_phase(events, MapResponse, s7, clock.now_micros())
+  }
 
   // --- Stage 8: AfterResponse (scheduled via ExecutionContext::wait_until) ---
-  let s8 = clock.now_micros()
-  if !after_resp_hooks.is_empty() {
-    let final_resp = response
-    let hooks_snapshot = after_resp_hooks.copy()
-    exec_ctx.wait_until(() => {
-      for hook in hooks_snapshot {
-        hook(ctx, final_resp)
-      }
-    })
+  if !after_resp_hooks.is_empty() || trace_active {
+    let s8 = if trace_active { clock.now_micros() } else { 0L }
+    if !after_resp_hooks.is_empty() {
+      let final_resp = response
+      let hooks_snapshot = after_resp_hooks
+      exec_ctx.wait_until(() => {
+        for hook in hooks_snapshot {
+          hook(ctx, final_resp)
+        }
+      })
+    }
+    if trace_active {
+      record_phase(events, AfterResponse, s8, clock.now_micros())
+    }
   }
-  record_phase(events, AfterResponse, s8, clock.now_micros())
 
   // --- Cross-cutting Trace Observer ---
-  if !trace_listeners.is_empty() {
+  if trace_active {
     let end_ts = clock.now_micros()
     let total = if end_ts >= req_start { end_ts - req_start } else { 0L }
     let summary : TraceSummary = {

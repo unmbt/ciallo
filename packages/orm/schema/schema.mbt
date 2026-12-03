@@ -215,11 +215,69 @@ pub impl[T : @json.FromJson] FromSqlValue for JsonCol[T] with fn from_sql_value(
 }
 
 ///|
-/// 按列索引或列名零反射读取的 SQL 行容器
+/// Read-only shared column-name-to-index map built once per SQL result set.
+/// All `SqlRow` instances from the same query share one `ColumnIndex` for O(1) lookups.
 #derive(Debug, Eq)
-pub(all) struct SqlRow {
+pub struct ColumnIndex {
+  priv columns : Array[String]
+  priv index : Map[String, Int32]
+}
+
+///|
+pub fn ColumnIndex::ColumnIndex(columns : Array[String]) -> ColumnIndex {
+  let copied = columns.copy()
+  let index : Map[String, Int32] = Map([])
+  for i in 0..<copied.length() {
+    if !index.contains(copied[i]) {
+      index[copied[i]] = i
+    }
+  }
+  { columns: copied, index, }
+}
+
+///|
+pub fn ColumnIndex::columns(self : ColumnIndex) -> Array[String] {
+  self.columns.copy()
+}
+
+///|
+pub fn ColumnIndex::index_of(self : ColumnIndex, name : StringView) -> Int32? {
+  self.index.get(name.to_owned())
+}
+
+///|
+/// Returns true if this result set's columns match `expected` in exact positional order.
+pub fn ColumnIndex::matches_columns(
+  self : ColumnIndex,
+  expected : Array[String],
+) -> Bool {
+  if self.columns.length() != expected.length() {
+    return false
+  }
+  for i in 0..<expected.length() {
+    if self.columns[i] != expected[i] {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// 按列索引或列名零反射读取的 SQL 行容器（支持多行共享只读 ColumnIndex 实现 O(1) 列查找）
+pub struct SqlRow {
   columns : Array[String]
   values : Array[SqlValue]
+  priv mut col_index : ColumnIndex?
+}
+
+///|
+pub impl Eq for SqlRow with fn equal(self, other) -> Bool {
+  self.columns == other.columns && self.values == other.values
+}
+
+///|
+pub impl Debug for SqlRow with fn to_repr(self) -> Repr {
+  Repr::record({ "columns": Repr(self.columns), "values": Repr(self.values) })
 }
 
 ///|
@@ -227,7 +285,36 @@ pub fn SqlRow::SqlRow(
   columns~ : Array[String],
   values~ : Array[SqlValue],
 ) -> SqlRow {
-  { columns, values, }
+  { columns, values, col_index: None, }
+}
+
+///|
+/// Constructs a `SqlRow` sharing an existing result-set `ColumnIndex` without copying `columns`.
+pub fn SqlRow::with_index(
+  index : ColumnIndex,
+  values : Array[SqlValue],
+) -> SqlRow {
+  { columns: index.columns, values, col_index: Some(index), }
+}
+
+///|
+/// Returns true if this row's columns match `expected` in exact positional order,
+/// enabling O(1) `decode_at(0)`, `decode_at(1)`, ... fast paths without hash lookups.
+pub fn SqlRow::matches_columns(self : SqlRow, expected : Array[String]) -> Bool {
+  match self.col_index {
+    Some(ci) => ci.matches_columns(expected)
+    None => {
+      if self.columns.length() != expected.length() {
+        return false
+      }
+      for i in 0..<expected.length() {
+        if self.columns[i] != expected[i] {
+          return false
+        }
+      }
+      true
+    }
+  }
 }
 
 ///|
@@ -249,16 +336,45 @@ pub fn SqlRow::get_by_name(
   self : SqlRow,
   name : StringView,
 ) -> SqlValue raise @codec.DataError {
-  let target = name.to_owned()
-  for i in 0..<self.columns.length() {
-    if self.columns[i] == target {
-      return self.get_at(i)
-    }
+  match self.col_index {
+    Some(ci) =>
+      match ci.index_of(name) {
+        Some(idx) => return self.get_at(idx)
+        None => {
+          let target = name.to_owned()
+          raise @codec.DataError::DecodeFailed(
+            field=target,
+            message="column '\{target}' not found in row",
+          )
+        }
+      }
+    None =>
+      if self.columns.length() > 4 {
+        let ci = ColumnIndex::ColumnIndex(self.columns)
+        self.col_index = Some(ci)
+        match ci.index_of(name) {
+          Some(idx) => return self.get_at(idx)
+          None => {
+            let target = name.to_owned()
+            raise @codec.DataError::DecodeFailed(
+              field=target,
+              message="column '\{target}' not found in row",
+            )
+          }
+        }
+      } else {
+        for i in 0..<self.columns.length() {
+          if self.columns[i][:] == name {
+            return self.get_at(i)
+          }
+        }
+        let target = name.to_owned()
+        raise @codec.DataError::DecodeFailed(
+          field=target,
+          message="column '\{target}' not found in row",
+        )
+      }
   }
-  raise @codec.DataError::DecodeFailed(
-    field=target,
-    message="column '\{target}' not found in row",
-  )
 }
 
 ///|

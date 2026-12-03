@@ -11,6 +11,8 @@ import {
 // Values
 pub fn carries_valid_modern_envelope_claim(Map[String, @json.Json]?) -> Bool
 
+pub fn compile_x_mcp_headers(@json.Json) -> CompiledXMcpHeaders
+
 pub fn decode_mcp_param_value(String) -> String?
 
 pub fn encode_mcp_param_value(String) -> String
@@ -127,6 +129,8 @@ pub fn validate_host_header(String?, Array[String]) -> String?
 
 pub fn validate_mcp_param_headers(@json.Json, Map[String, @json.Json], @http.Headers) -> McpProtocolError?
 
+pub fn validate_mcp_param_headers_compiled(CompiledXMcpHeaders, Map[String, @json.Json], @http.Headers) -> McpProtocolError?
+
 pub fn validate_origin_header(String?, Array[String]) -> String?
 
 pub fn validate_standard_headers_2026(String, Map[String, @json.Json]?, String, @http.Headers) -> McpProtocolError?
@@ -201,6 +205,14 @@ pub fn CallToolResult::json(@json.Json, is_error? : Bool) -> Self
 pub fn CallToolResult::text(String, is_error? : Bool, structured_content? : @json.Json) -> Self
 pub fn CallToolResult::to_json(Self) -> @json.Json
 pub fn CallToolResult::to_json_for_era(Self, is_modern~ : Bool, output_schema? : @json.Json) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub struct CompiledXMcpHeaders {
+  // private fields
+}
+pub fn CompiledXMcpHeaders::fault(Self) -> String?
+pub fn CompiledXMcpHeaders::header_count(Self) -> Int32
+pub fn CompiledXMcpHeaders::is_empty(Self) -> Bool
 
 #derive(Eq, @debug.Debug)
 pub(all) struct CompleteContext {

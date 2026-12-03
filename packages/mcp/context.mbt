@@ -105,6 +105,9 @@ pub using @mcp_protocol {
   validate_tool_arguments,
   validate_tool_name,
   validate_value_against_schema,
+  type CompiledXMcpHeaders,
+  compile_x_mcp_headers,
+  validate_mcp_param_headers_compiled,
   validate_x_mcp_headers,
   wrap_output_schema_for_legacy,
 }

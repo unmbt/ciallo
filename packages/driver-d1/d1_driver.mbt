@@ -330,19 +330,72 @@ async fn D1Driver::run_query(
         raise map_d1_error(msg)
       }
       let out : Array[@orm_schema.SqlRow] = []
+      let mut shared_index : @orm_schema.ColumnIndex? = None
       match map.get("results") {
         Some(Array(rows)) =>
           for r in rows {
             match r {
-              Object(rmap) => {
-                let cols : Array[String] = []
-                let vals : Array[@orm_schema.SqlValue] = []
-                rmap.each((k, v) => {
-                  cols.push(k)
-                  vals.push(json_to_sql_value(v))
-                })
-                out.push(@orm_schema.SqlRow::SqlRow(columns=cols, values=vals))
-              }
+              Object(rmap) =>
+                match shared_index {
+                  None => {
+                    let cols : Array[String] = []
+                    let vals : Array[@orm_schema.SqlValue] = []
+                    rmap.each((k, v) => {
+                      cols.push(k)
+                      vals.push(json_to_sql_value(v))
+                    })
+                    let ci = @orm_schema.ColumnIndex::ColumnIndex(cols)
+                    shared_index = Some(ci)
+                    out.push(@orm_schema.SqlRow::with_index(ci, vals))
+                  }
+                  Some(ci) => {
+                    let cols = ci.columns()
+                    if rmap.length() == cols.length() {
+                      let vals : Array[@orm_schema.SqlValue] = Array(
+                        capacity=cols.length(),
+                      )
+                      let mut all_matched = true
+                      for col in cols {
+                        match rmap.get(col) {
+                          Some(v) => vals.push(json_to_sql_value(v))
+                          None => {
+                            all_matched = false
+                            break
+                          }
+                        }
+                      }
+                      if all_matched {
+                        out.push(@orm_schema.SqlRow::with_index(ci, vals))
+                      } else {
+                        let fallback_cols : Array[String] = []
+                        let fallback_vals : Array[@orm_schema.SqlValue] = []
+                        rmap.each((k, v) => {
+                          fallback_cols.push(k)
+                          fallback_vals.push(json_to_sql_value(v))
+                        })
+                        out.push(
+                          @orm_schema.SqlRow::SqlRow(
+                            columns=fallback_cols,
+                            values=fallback_vals,
+                          ),
+                        )
+                      }
+                    } else {
+                      let fallback_cols : Array[String] = []
+                      let fallback_vals : Array[@orm_schema.SqlValue] = []
+                      rmap.each((k, v) => {
+                        fallback_cols.push(k)
+                        fallback_vals.push(json_to_sql_value(v))
+                      })
+                      out.push(
+                        @orm_schema.SqlRow::SqlRow(
+                          columns=fallback_cols,
+                          values=fallback_vals,
+                        ),
+                      )
+                    }
+                  }
+                }
               _ => ()
             }
           }

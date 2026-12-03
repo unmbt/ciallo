@@ -38,6 +38,7 @@ pub using @schema {
   type SchemaRef,
   type SchemaMeta,
   type SchemaNode,
+  type CompiledSchema,
   type ObjectField,
   type ValidationIssue,
   type ValidationError,
