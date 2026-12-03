@@ -1,6 +1,6 @@
 name = "unmbt/ciallo-gen"
 
-version = "0.1.1"
+version = "0.3.0"
 
 readme = "README.mbt.md"
 
@@ -17,7 +17,7 @@ preferred_target = "wasm"
 supported_targets = "-all+wasm+native"
 
 import {
-  "unmbt/ciallo-orm@0.1.1",
-  "unmbt/ciallo-migrate@0.1.1",
+  "unmbt/ciallo-orm@0.2.0",
+  "unmbt/ciallo-migrate@0.2.0",
   "moonbitlang/parser@0.4.9",
 }

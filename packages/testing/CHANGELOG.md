@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0 - 2026-12-03
+
+### Patch Changes
+
+- [`e6828e9`](https://github.com/unmbt/ciallo/commit/e6828e99cd9a17e92f7172bc2e5431b0f69e420d) Thanks [@Wyatex](https://github.com/Wyatex)! - Fix ciallo-gen eden_mbt/orm_gen/wire_gen emitted code and moon fmt compliance, add hot-path moon bench suites across router/schema/core/crypto/resp, expand CI with full codegen --check/migrate verify/Bun/Wasmtime/benchmark jobs, sync workspace SDD docs to ADR-016 and .moonset/release-state.json lifecycle conventions, and realign all linked release group baselines.
+- Updated dependencies [[`de94225`](https://github.com/unmbt/ciallo/commit/de94225bfe2be2dbba0cf5fa7fed0ec7f96dffd4), [`689887e`](https://github.com/unmbt/ciallo/commit/689887e846c657782a44446b2ed5a02edfc5c0f0), [`69e6b1c`](https://github.com/unmbt/ciallo/commit/69e6b1c66e31df7b6e00ba7ed096b7c88f928e28), [`e6828e9`](https://github.com/unmbt/ciallo/commit/e6828e99cd9a17e92f7172bc2e5431b0f69e420d)]:
+  - unmbt/ciallo@0.3.0
+  - unmbt/webstd@0.2.0
+  - unmbt/ciallo-orm@0.2.0
+  - unmbt/ciallo-data@0.2.0
+
 ## 0.1.1 - 2026-11-27
 
 ### Patch Changes
