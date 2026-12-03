@@ -59,7 +59,7 @@ pub impl @schema.Schema for PatchTodoReq with fn schema_node(_proxy) -> @schema.
   @schema.SchemaNode::object(
     [
       @schema.ObjectField::ObjectField("title", @schema.SchemaNode::string(min_len=1, max_len=120, meta=@schema.SchemaMeta::SchemaMeta()), required=false),
-      @schema.ObjectField::ObjectField("note", @schema.schema_ref_of((None : @schema.Nullable[String]?)), required=false, description="PATCH tri-state: omitted => keep, null => clear, string => set"),
+      @schema.ObjectField::ObjectField("note", @schema.schema_ref_of((None : @schema.Nullable[String]?)), required=false),
     ],
     schema_id?=@schema.Schema::schema_id((None : PatchTodoReq?)),
   )
