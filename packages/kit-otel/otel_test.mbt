@@ -139,3 +139,248 @@ async test "OtelBundle spawns child server span, honors sampled=00, and uses low
     captured_otlp[0].contains("\"parentSpanId\":\"\{incoming_parent}\""),
   )
 }
+
+///|
+async test "OtelBundle records non-zero Stage-1 durations for 404 and 400/422 error spans" {
+  let clock = @runtime.FixedClock::FixedClock(
+    start_micros=1_000_000L,
+    step_micros=500L,
+  )
+  let captured_otlp : Array[String] = []
+  let otlp_http = @runtime.MockHttpClient::MockHttpClient(req => {
+    captured_otlp.push(req.body.read_all_text() catch { _ => "" })
+    @http.Response::empty(status=200)
+  })
+  let exporter = @ciallo_otel.OtlpBatchExporter::OtlpBatchExporter(
+    endpoint="http://otel.local:4318/v1/traces",
+    resource=@ciallo_otel.ResourceInfo::ResourceInfo(service_name="edge-api"),
+    http_client=otlp_http,
+    max_batch_size=10,
+    flush_interval_ms=0,
+  )
+  let app = @core.App::App(clock~)
+    .use_bundle(@ciallo_otel.OtelBundle::OtelBundle(exporter~, clock~))
+    .post("/items", ctx => {
+      let _ = ctx.json()
+      ctx.text_response("ok")
+    })
+  let exec_ctx = @runtime.ExecutionContext::ExecutionContext()
+  // 1. 404 Not Found (never reaches Stage 4 BeforeHandle)
+  let r404 = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="http://localhost/missing-path",
+      headers=@http.Headers::Headers(entries=[
+        (
+          "traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-1111111111111111-01",
+        ),
+      ]),
+    ),
+    exec_ctx~,
+  )
+  assert_eq(r404.status, 404)
+
+  // 2. 400 malformed JSON body
+  let r400 = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/items",
+      headers=@http.Headers::Headers(entries=[
+        ("content-type", "application/json"),
+        (
+          "traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-2222222222222222-01",
+        ),
+      ]),
+      body=@http.Body::Text("{bad-json"),
+    ),
+    exec_ctx~,
+  )
+  assert_eq(r400.status, 400)
+  exec_ctx.drain_background()
+  app.stop_lifecycles()
+
+  assert_eq(exporter.exported_count(), 2L)
+  assert_eq(captured_otlp.length(), 1)
+  // Verify every exported span has strictly positive duration (endTimeUnixNano > startTimeUnixNano)
+  let parsed = @json.parse(captured_otlp[0])
+  match parsed {
+    Object(root) =>
+      match root.get("resourceSpans") {
+        Some(Array([Object(rs)])) =>
+          match rs.get("scopeSpans") {
+            Some(Array([Object(ss)])) =>
+              match ss.get("spans") {
+                Some(Array(spans)) => {
+                  assert_eq(spans.length(), 2)
+                  for sp in spans {
+                    match sp {
+                      Object(m) => {
+                        let start_ns = match m.get("startTimeUnixNano") {
+                          Some(String(s)) => @string.parse_int64(s)
+                          _ => 0L
+                        }
+                        let end_ns = match m.get("endTimeUnixNano") {
+                          Some(String(s)) => @string.parse_int64(s)
+                          _ => 0L
+                        }
+                        assert_true(end_ns > start_ns)
+                      }
+                      _ => fail("expected span object")
+                    }
+                  }
+                }
+                _ => fail("missing spans array")
+              }
+            _ => fail("missing scopeSpans")
+          }
+        _ => fail("missing resourceSpans")
+      }
+    _ => fail("invalid OTLP JSON")
+  }
+}
+
+///|
+async test "OtlpBatchExporter enforces max_queue_size, preserves spans on transient failure, flushes periodically, and retries once on stop" {
+  let attempts = Ref(0)
+  let fail_first_n = Ref(1)
+  let otlp_http = @runtime.MockHttpClient::MockHttpClient(_req => {
+    attempts.val = attempts.val + 1
+    if attempts.val <= fail_first_n.val {
+      @http.Response::empty(status=503)
+    } else {
+      @http.Response::empty(status=200)
+    }
+  })
+  let exporter = @ciallo_otel.OtlpBatchExporter::OtlpBatchExporter(
+    endpoint="http://otel.local:4318/v1/traces",
+    resource=@ciallo_otel.ResourceInfo::ResourceInfo(service_name="retry-svc"),
+    http_client=otlp_http,
+    max_batch_size=32,
+    max_queue_size=3,
+    flush_interval_ms=25,
+    retry_backoff_ms=10,
+  )
+  let make_span = (name : String) => @ciallo_otel.OtelSpan::{
+    trace_id: "4bf92f3577b34da6a3ce929d0e0e4736",
+    span_id: "00f067aa0ba902b7",
+    parent_span_id: None,
+    name,
+    kind: @ciallo_otel.SpanKind::Server,
+    start_time_unix_nano: 1000L,
+    end_time_unix_nano: 2000L,
+    status: @ciallo_otel.SpanStatus::Ok,
+    attributes: Map([]),
+  }
+
+  // 1. Bounded queue drops oldest spans and tracks dropped_count
+  for i in 0..<5 {
+    exporter.enqueue(make_span("s-\{i}"))
+  }
+  assert_eq(exporter.pending_count(), 3)
+  assert_eq(exporter.dropped_count(), 2L)
+
+  // 2. First flush hits 503 -> spans are re-queued, NOT lost!
+  exporter.flush()
+  assert_eq(exporter.exported_count(), 0L)
+  assert_eq(exporter.pending_count(), 3)
+
+  // 3. Periodic background timer flushes pending spans automatically on low-QPS traffic
+  let app = @core.App::App().register_lifecycle(exporter)
+  @async.with_task_group(group => {
+    app.start_lifecycles(group~)
+    @async.sleep(70)
+    assert_eq(exporter.exported_count(), 3L)
+    assert_eq(exporter.pending_count(), 0)
+
+    // 4. Transient failure on final on_stop() succeeds via single backoff retry
+    fail_first_n.val = attempts.val + 1
+    exporter.enqueue(make_span("final-span"))
+    app.stop_lifecycles()
+    assert_eq(exporter.exported_count(), 4L)
+    assert_eq(exporter.pending_count(), 0)
+  })
+}
+
+///|
+async test "OtlpBatchExporter chunks backlog by max_batch_size and preserves in-flight batch under sticky cancellation" {
+  let post_counts : Array[Int32] = []
+  let slow_mode = Ref(false)
+  let entered_send = @async.Cond::Cond()
+  let in_send = Ref(false)
+  let otlp_http = @runtime.MockHttpClient::MockHttpClient(req => {
+    if slow_mode.val {
+      in_send.val = true
+      entered_send.broadcast()
+      @async.sleep(5000)
+    }
+    let body = req.body.read_all_text() catch { _ => "" }
+    let parsed = @json.parse(body) catch { _ => Json::null() }
+    let count = match parsed {
+      Object(root) =>
+        match root.get("resourceSpans") {
+          Some(Array([Object(rs)])) =>
+            match rs.get("scopeSpans") {
+              Some(Array([Object(ss)])) =>
+                match ss.get("spans") {
+                  Some(Array(spans)) => spans.length()
+                  _ => 0
+                }
+              _ => 0
+            }
+          _ => 0
+        }
+      _ => 0
+    }
+    post_counts.push(count)
+    @http.Response::empty(status=200)
+  })
+  let exporter = @ciallo_otel.OtlpBatchExporter::OtlpBatchExporter(
+    endpoint="http://otel.local:4318/v1/traces",
+    resource=@ciallo_otel.ResourceInfo::ResourceInfo(service_name="chunk-svc"),
+    http_client=otlp_http,
+    max_batch_size=2,
+    max_queue_size=10,
+    flush_interval_ms=0,
+  )
+  let make_span = (name : String) => @ciallo_otel.OtelSpan::{
+    trace_id: "4bf92f3577b34da6a3ce929d0e0e4736",
+    span_id: "00f067aa0ba902b7",
+    parent_span_id: None,
+    name,
+    kind: @ciallo_otel.SpanKind::Server,
+    start_time_unix_nano: 1000L,
+    end_time_unix_nano: 2000L,
+    status: @ciallo_otel.SpanStatus::Ok,
+    attributes: Map([]),
+  }
+
+  // 1. 5 queued spans with max_batch_size=2 -> chunked into [2, 2, 1]
+  for i in 0..<5 {
+    exporter.enqueue(make_span("c-\{i}"))
+  }
+  exporter.flush()
+  assert_eq(post_counts, [2, 2, 1])
+  assert_eq(exporter.exported_count(), 5L)
+  assert_eq(exporter.pending_count(), 0)
+
+  // 2. Sticky cancellation mid-flush MUST re-queue in-flight batch (zero span loss)
+  slow_mode.val = true
+  exporter.enqueue(make_span("cancel-1"))
+  exporter.enqueue(make_span("cancel-2"))
+  @async.with_task_group(group => {
+    let flush_task = group.spawn(allow_failure=true, () => exporter.flush())
+    while !in_send.val {
+      entered_send.wait()
+    }
+    flush_task.cancel()
+    ignore(flush_task.wait()) catch {
+      _ => ()
+    }
+  })
+  assert_eq(exporter.pending_count(), 2)
+  assert_eq(exporter.exported_count(), 5L)
+  slow_mode.val = false
+  exporter.flush()
+  assert_eq(exporter.pending_count(), 0)
+  assert_eq(exporter.exported_count(), 7L)
+}

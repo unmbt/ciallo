@@ -44,7 +44,7 @@ pub struct MetricsRegistry {
   buckets : Array[Double]
   max_series : Int32
   http_requests : Map[String, Int64]
-  http_duration : HistogramData
+  http_durations : Map[String, HistogramData]
   phase_durations : Map[String, HistogramData]
   custom_counters : Map[String, Int64]
   custom_gauges : Map[String, Double]
@@ -55,6 +55,7 @@ pub fn MetricsRegistry::inc_counter(Self, String, delta? : Int64) -> Unit
 pub fn MetricsRegistry::record_trace(Self, @core.TraceSummary) -> Unit
 pub fn MetricsRegistry::register_pool_collector(Self, () -> PoolMetricsSnapshot) -> Unit
 pub fn MetricsRegistry::render_openmetrics(Self) -> String
+pub fn MetricsRegistry::render_prometheus(Self) -> String
 pub fn MetricsRegistry::set_gauge(Self, String, Double) -> Unit
 
 #derive(Eq, @debug.Debug)

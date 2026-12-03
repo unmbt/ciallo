@@ -299,6 +299,12 @@ pub(open) trait Lifecycle {
   fn lifecycle_name(Self) -> String
   async fn on_start(Self) -> Unit
   async fn on_stop(Self) -> Unit
+  async fn run_background(Self) -> Unit = _
+}
+
+///|
+impl Lifecycle with fn run_background(_self) -> Unit {
+  ()
 }
 
 ///|

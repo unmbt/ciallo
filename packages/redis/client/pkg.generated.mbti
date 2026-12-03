@@ -34,11 +34,11 @@ pub struct RedisClient {
   // private fields
 }
 pub async fn RedisClient::close(Self) -> Unit
-pub async fn RedisClient::connect(config? : RedisConfig, telemetry? : @telemetry.TelemetryConfig) -> Self raise @codec.DataError
+pub async fn RedisClient::connect(config? : RedisConfig, telemetry? : @telemetry.TelemetryConfig, on_push? : (Array[@resp.RespValue]) -> Unit) -> Self raise @codec.DataError
 pub async fn RedisClient::connect_pubsub(Self) -> RedisPubSub raise @codec.DataError
 pub async fn RedisClient::del(Self, Array[String]) -> Int64 raise @codec.DataError
 pub async fn RedisClient::expire(Self, StringView, Int32) -> Bool raise @codec.DataError
-pub fn RedisClient::from_transport(&RedisTransport, config? : RedisConfig, telemetry? : @telemetry.TelemetryConfig) -> Self
+pub fn RedisClient::from_transport(&RedisTransport, config? : RedisConfig, telemetry? : @telemetry.TelemetryConfig, on_push? : (Array[@resp.RespValue]) -> Unit) -> Self
 pub async fn RedisClient::get(Self, StringView) -> String? raise @codec.DataError
 pub async fn RedisClient::get_bytes(Self, StringView) -> Bytes? raise @codec.DataError
 pub async fn RedisClient::hget(Self, StringView, StringView) -> String? raise @codec.DataError
@@ -58,6 +58,7 @@ pub async fn RedisClient::zadd(Self, StringView, Array[(Double, String)], nx? : 
 pub(all) struct RedisConfig {
   host : String
   port : Int32
+  username : String?
   password : String?
   db : Int32
   protocol_version : Int32
@@ -65,7 +66,7 @@ pub(all) struct RedisConfig {
   connect_timeout_ms : Int32
   tls : Bool
 }
-pub fn RedisConfig::RedisConfig(host? : String, port? : Int32, password? : String, db? : Int32, protocol_version? : Int32, auto_pipeline? : Bool, connect_timeout_ms? : Int32, tls? : Bool) -> Self
+pub fn RedisConfig::RedisConfig(host? : String, port? : Int32, username? : String, password? : String, db? : Int32, protocol_version? : Int32, auto_pipeline? : Bool, connect_timeout_ms? : Int32, tls? : Bool) -> Self
 
 pub struct RedisPubSub {
   // private fields

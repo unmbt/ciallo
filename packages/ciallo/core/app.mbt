@@ -355,6 +355,9 @@ fn App::rebuild_validate_router(self : App) -> Unit {
 }
 
 ///|
+/// Registers a root-global Stage 1 (`Request`) hook executed before route matching.
+/// Note: `on_request` hooks are always root-global and propagate upward through `use_bundle` / `use_plugin`
+/// (including `guard_group`); use `on_before_handle` for route-scoped pre-handle guards.
 pub fn App::on_request(self : App, hook : EarlyHook) -> App raise AppBuildError {
   self.ensure_mutable()
   self.request_hooks.push(hook)
@@ -460,6 +463,9 @@ fn dedup_plugin_key(meta : PluginMeta) -> String {
 
 ///|
 fn plugin_has_propagating_hooks(plugin : App) -> Bool {
+  if !plugin.request_hooks.is_empty() {
+    return true
+  }
   for sh in plugin.parse_hooks {
     if sh.scope != Local {
       return true
@@ -603,7 +609,10 @@ pub fn App::use_plugin(
     self.routes.push(merged_entry)
   }
 
-  // Promote Scoped (-> Local) and Global (-> Global) hooks from deep-copied snapshot
+  // Promote root-level Stage 1 request hooks and Scoped/Global hooks from deep-copied snapshot
+  for rh in plugin.request_hooks {
+    self.request_hooks.push(rh)
+  }
   promote_hooks(self.parse_hooks, clone_scoped_hooks(plugin.parse_hooks))
   promote_hooks(
     self.transform_hooks,
@@ -722,9 +731,23 @@ pub fn App::health_checks(self : App) -> Array[&@runtime.HealthCheck] {
 }
 
 ///|
-pub async fn App::start_lifecycles(self : App) -> Unit {
+pub fn App::spawn_lifecycle_tasks(self : App, group : @async.TaskGroup) -> Unit {
+  for lc in self.lifecycles {
+    group.spawn_bg(no_wait=true, allow_failure=true, () => lc.run_background())
+  }
+}
+
+///|
+pub async fn App::start_lifecycles(
+  self : App,
+  group? : @async.TaskGroup,
+) -> Unit {
   for lc in self.lifecycles {
     lc.on_start()
+  }
+  match group {
+    Some(g) => self.spawn_lifecycle_tasks(g)
+    None => ()
   }
 }
 

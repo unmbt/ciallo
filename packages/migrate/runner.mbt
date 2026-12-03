@@ -174,9 +174,59 @@ pub async fn migration_status(
 }
 
 ///|
+/// Dedicated PostgreSQL session advisory lock key used by `apply_migrations` and `rollback_migrations`
+/// to prevent concurrent DDL races across rolling Kubernetes pods.
+pub let pg_migration_lock_id : Int64 = 7283945102938475109L
+
+///|
+fn is_dollar_tag_start(code : UInt16) -> Bool {
+  (code >= 'A' && code <= 'Z') || (code >= 'a' && code <= 'z') || code == '_'
+}
+
+///|
+fn is_dollar_tag_cont(code : UInt16) -> Bool {
+  is_dollar_tag_start(code) || (code >= '0' && code <= '9')
+}
+
+///|
+fn try_parse_dollar_tag(s : String, pos : Int32) -> (String, Int32)? {
+  let len = s.length()
+  if pos >= len || s.code_unit_at(pos) != '$' {
+    return None
+  }
+  if pos + 1 < len && s.code_unit_at(pos + 1) == '$' {
+    return Some(("$$", pos + 2))
+  }
+  if pos + 1 < len && is_dollar_tag_start(s.code_unit_at(pos + 1)) {
+    let mut j = pos + 2
+    while j < len && is_dollar_tag_cont(s.code_unit_at(j)) {
+      j += 1
+    }
+    if j < len && s.code_unit_at(j) == '$' {
+      return Some((s[pos:j + 1].to_owned(), j + 1))
+    }
+  }
+  None
+}
+
+///|
+fn matches_substring_at(s : String, pos : Int32, target : String) -> Bool {
+  let tlen = target.length()
+  if pos + tlen > s.length() {
+    return false
+  }
+  for k in 0..<tlen {
+    if s.code_unit_at(pos + k) != target.code_unit_at(k) {
+      return false
+    }
+  }
+  true
+}
+
+///|
 /// Splits a multi-statement SQL script into individual statements while respecting
 /// single-quoted literals (`'...'`), double-quoted identifiers (`"..."`),
-/// dollar-quoted blocks (`$$...$$`), `--` line comments, and `/* ... */` block comments.
+/// dollar-quoted blocks (`$$...$$` and `$tag$...$tag$`), `--` line comments, and `/* ... */` block comments.
 pub fn split_sql_statements(sql : StringView) -> Array[String] {
   let s = sql.to_owned()
   let len = s.length()
@@ -185,31 +235,31 @@ pub fn split_sql_statements(sql : StringView) -> Array[String] {
   let mut i = 0
   let mut in_single = false
   let mut in_double = false
-  let mut in_dollar = false
+  let mut dollar_tag : String? = None
   let mut in_line_comment = false
   let mut in_block_comment = false
   while i < len {
-    let ch = s.code_unit_at(i).unsafe_to_char()
-    let next : Char? = if i + 1 < len {
-      Some(s.code_unit_at(i + 1).unsafe_to_char())
+    let cu = s.code_unit_at(i)
+    let next_cu : UInt16? = if i + 1 < len {
+      Some(s.code_unit_at(i + 1))
     } else {
       None
     }
     if in_line_comment {
-      if ch == '\n' {
+      if cu == '\n' {
         in_line_comment = false
       }
       i += 1
     } else if in_block_comment {
-      if ch == '*' && next == Some('/') {
+      if cu == '*' && next_cu == Some('/') {
         in_block_comment = false
         i += 2
       } else {
         i += 1
       }
     } else if in_single {
-      if ch == '\'' {
-        if next == Some('\'') {
+      if cu == '\'' {
+        if next_cu == Some('\'') {
           i += 2
         } else {
           in_single = false
@@ -219,8 +269,8 @@ pub fn split_sql_statements(sql : StringView) -> Array[String] {
         i += 1
       }
     } else if in_double {
-      if ch == '"' {
-        if next == Some('"') {
+      if cu == '"' {
+        if next_cu == Some('"') {
           i += 2
         } else {
           in_double = false
@@ -229,29 +279,46 @@ pub fn split_sql_statements(sql : StringView) -> Array[String] {
       } else {
         i += 1
       }
-    } else if in_dollar {
-      if ch == '$' && next == Some('$') {
-        in_dollar = false
-        i += 2
+    } else if dollar_tag is Some(tag) {
+      if cu == '$' && matches_substring_at(s, i, tag) {
+        dollar_tag = None
+        i += tag.length()
       } else {
         i += 1
       }
-    } else if ch == '-' && next == Some('-') {
+    } else if cu == '-' && next_cu == Some('-') {
       in_line_comment = true
       i += 2
-    } else if ch == '/' && next == Some('*') {
+    } else if cu == '/' && next_cu == Some('*') {
       in_block_comment = true
       i += 2
-    } else if ch == '\'' {
+    } else if cu == '\'' {
       in_single = true
       i += 1
-    } else if ch == '"' {
+    } else if cu == '"' {
       in_double = true
       i += 1
-    } else if ch == '$' && next == Some('$') {
-      in_dollar = true
-      i += 2
-    } else if ch == ';' {
+    } else if cu == '$' {
+      // PostgreSQL §4.1.1 allows `$` inside unquoted identifiers after the first character (e.g. `col$a$b`).
+      // Only treat `$` as starting a dollar-quoted string when NOT immediately preceded by an identifier character.
+      let can_start_dollar = if i == 0 {
+        true
+      } else {
+        let prev = s.code_unit_at(i - 1)
+        !is_dollar_tag_cont(prev) && prev != '$'
+      }
+      if can_start_dollar {
+        match try_parse_dollar_tag(s, i) {
+          Some((tag, next_i)) => {
+            dollar_tag = Some(tag)
+            i = next_i
+          }
+          None => i += 1
+        }
+      } else {
+        i += 1
+      }
+    } else if cu == ';' {
       let piece = s[start:i + 1].trim().to_owned()
       if !piece.is_empty() && piece != ";" {
         out.push(piece)
@@ -339,11 +406,13 @@ async fn exec_script_in_tx(
 }
 
 ///|
-/// 事务化顺序执行未应用的迁移脚本（执行前先校验历史防漂移，失败自动回滚）
+/// 事务化顺序执行未应用的迁移脚本（执行前在 Postgres 上获取分布式 Advisory Lock 并校验历史防漂移，失败自动回滚并释放锁）
 pub async fn apply_migrations(
   driver : &@driver.SqlDriver,
   migrations : Array[MigrationFile],
 ) -> Array[MigrationRecord] {
+  let release_lock = driver.acquire_advisory_lock(pg_migration_lock_id)
+  defer (@async.protect_from_cancel(() => release_lock()) catch { _ => () })
   verify_migrations(driver, migrations)
   let applied = fetch_applied_records(driver)
   let done : Map[String, Bool] = Map([])
@@ -402,7 +471,8 @@ fn delete_migration_sql(dialect : @dialect.DialectKind) -> String {
 
 ///|
 /// Rolls back the most recently applied `steps` migrations in reverse order,
-/// verifying historical checksums first and executing each migration's `down_sql` transactionally.
+/// acquiring a distributed PG advisory lock, verifying historical checksums first,
+/// and executing each migration's `down_sql` transactionally.
 pub async fn rollback_migrations(
   driver : &@driver.SqlDriver,
   migrations : Array[MigrationFile],
@@ -411,6 +481,8 @@ pub async fn rollback_migrations(
   if steps <= 0 {
     return []
   }
+  let release_lock = driver.acquire_advisory_lock(pg_migration_lock_id)
+  defer (@async.protect_from_cancel(() => release_lock()) catch { _ => () })
   verify_migrations(driver, migrations)
   let applied = fetch_applied_records(driver)
   let by_ver : Map[String, MigrationFile] = Map([])

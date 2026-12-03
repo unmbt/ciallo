@@ -146,7 +146,150 @@ async test "MetricsRegistry collapses 404 routes to <unmatched>, enforces max_se
 
   let text = reg.render_openmetrics()
   assert_true(text.contains("# TYPE ciallo_http_requests counter\n"))
+  assert_true(text.contains("# TYPE custom_c counter\n"))
+  assert_true(text.contains("custom_c_total{a=\"1\"} 1\n"))
   assert_true(text.contains("route=\"<unmatched>\",status=\"404\"} 20"))
   assert_false(text.contains("random-404-scan-"))
   assert_false(text.contains("custom_c{a=\"4\"}"))
+  assert_false(text.contains("custom_c_total{a=\"4\"}"))
+}
+
+///|
+async test "Actuator /metrics negotiates Prometheus 0.0.4 vs OpenMetrics 1.0 and emits per-route duration histograms" {
+  let reg = @ciallo_actuator.MetricsRegistry::MetricsRegistry()
+  let app = @core.App::App()
+    .use_bundle(@ciallo_actuator.ActuatorBundle::ActuatorBundle(registry=reg))
+    .get("/users/:id", ctx => ctx.text_response("u"))
+    .post("/orders", ctx => ctx.text_response("o"))
+
+  assert_eq(
+    app.fetch(
+      @http.Request::Request(
+        meth=@http.Method::Get,
+        url="http://localhost/users/42",
+      ),
+    ).status,
+    200,
+  )
+  assert_eq(
+    app.fetch(
+      @http.Request::Request(
+        meth=@http.Method::Post,
+        url="http://localhost/orders",
+      ),
+    ).status,
+    200,
+  )
+  assert_eq(
+    app.fetch(
+      @http.Request::Request(
+        meth=@http.Method::Get,
+        url="http://localhost/no-such-path",
+      ),
+    ).status,
+    404,
+  )
+
+  // 1. Prometheus Text 0.0.4 via Accept header
+  let prom_resp = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="http://localhost/metrics",
+      headers=@http.Headers::Headers(entries=[
+        ("accept", "text/plain; version=0.0.4"),
+      ]),
+    ),
+  )
+  assert_eq(prom_resp.status, 200)
+  assert_eq(
+    prom_resp.headers.get("content-type"),
+    Some("text/plain; version=0.0.4; charset=utf-8"),
+  )
+  assert_eq(prom_resp.headers.get("vary"), Some("Accept"))
+  let prom_text = prom_resp.body.read_all_text()
+  assert_true(prom_text.contains("# HELP ciallo_http_requests_total "))
+  assert_true(prom_text.contains("# TYPE ciallo_http_requests_total counter\n"))
+  assert_false(prom_text.has_suffix("# EOF\n"))
+  // Per-route duration histograms with low-cardinality labels
+  assert_true(
+    prom_text.contains(
+      "ciallo_http_request_duration_seconds_count{method=\"GET\",route=\"/users/:id\"} 1",
+    ),
+  )
+  assert_true(
+    prom_text.contains(
+      "ciallo_http_request_duration_seconds_count{method=\"POST\",route=\"/orders\"} 1",
+    ),
+  )
+  assert_true(
+    prom_text.contains(
+      "ciallo_http_request_duration_seconds_count{method=\"GET\",route=\"<unmatched>\"} 1",
+    ),
+  )
+
+  // 2. OpenMetrics 1.0 via Accept header with higher q-weight
+  let om_resp = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="http://localhost/metrics",
+      headers=@http.Headers::Headers(entries=[
+        (
+          "accept", "application/openmetrics-text; version=1.0.0; q=0.9, text/plain; version=0.0.4; q=0.5",
+        ),
+      ]),
+    ),
+  )
+  assert_eq(om_resp.status, 200)
+  assert_eq(
+    om_resp.headers.get("content-type"),
+    Some("application/openmetrics-text; version=1.0.0; charset=utf-8"),
+  )
+  let om_text = om_resp.body.read_all_text()
+  assert_true(om_text.contains("# TYPE ciallo_http_requests counter\n"))
+  assert_true(om_text.has_suffix("# EOF\n"))
+
+  // 3. Explicit OpenMetrics rejection (`q=0`) with `*/*` or `text/*` selects Prometheus 0.0.4
+  let reject_om = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="http://localhost/metrics",
+      headers=@http.Headers::Headers(entries=[
+        ("accept", "application/openmetrics-text; q=0, */*; q=0.5"),
+      ]),
+    ),
+  )
+  assert_eq(
+    reject_om.headers.get("content-type"),
+    Some("text/plain; version=0.0.4; charset=utf-8"),
+  )
+  let text_wild = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="http://localhost/metrics",
+      headers=@http.Headers::Headers(entries=[("accept", "text/*")]),
+    ),
+  )
+  assert_eq(
+    text_wild.headers.get("content-type"),
+    Some("text/plain; version=0.0.4; charset=utf-8"),
+  )
+  // Invalid q=NaN on text/plain MUST NOT beat default OpenMetrics
+  let nan_q = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="http://localhost/metrics",
+      headers=@http.Headers::Headers(entries=[("accept", "text/plain; q=NaN")]),
+    ),
+  )
+  assert_eq(
+    nan_q.headers.get("content-type"),
+    Some("application/openmetrics-text; version=1.0.0; charset=utf-8"),
+  )
+
+  // 4. Custom counter family grouping obeys OpenMetrics 1.0 vs Prometheus 0.0.4
+  reg.inc_counter("orders_total")
+  let om_c = reg.render_openmetrics()
+  assert_true(om_c.contains("# TYPE orders counter\norders_total 1\n"))
+  let prom_c = reg.render_prometheus()
+  assert_true(prom_c.contains("# TYPE orders_total counter\norders_total 1\n"))
 }

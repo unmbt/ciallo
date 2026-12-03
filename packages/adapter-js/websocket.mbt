@@ -261,8 +261,17 @@ pub fn to_fetch_handler_with_ws(
   app : @core.App,
   ws_routes~ : Map[String, JsWsHandler],
   env_mapper? : (JsEnv) -> @runtime.Env,
+  trust_proxy~ : Bool = false,
+  trusted_proxy_hops~ : Int32 = 1,
+  real_ip_header? : String,
 ) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse] {
-  let http_handler = to_fetch_handler(app, env_mapper?)
+  let http_handler = to_fetch_handler(
+    app,
+    env_mapper?,
+    trust_proxy~,
+    trusted_proxy_hops~,
+    real_ip_header?,
+  )
   (js_req, js_env, js_ctx) => {
     if js_is_ws_upgrade(js_req) {
       let path = js_req_pathname(js_req)

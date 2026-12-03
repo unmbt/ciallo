@@ -238,55 +238,126 @@ fn normalize_forwarded_ip_js(raw : String) -> String? {
 }
 
 ///|
+fn split_quoted_delim_js(raw : String, delim : UInt16) -> Array[String] {
+  let out : Array[String] = []
+  let len = raw.length()
+  let mut start = 0
+  let mut in_quotes = false
+  let mut escaped = false
+  for i in 0..<len {
+    let cu = raw.code_unit_at(i)
+    if in_quotes {
+      if escaped {
+        escaped = false
+      } else if cu == '\\' {
+        escaped = true
+      } else if cu == '"' {
+        in_quotes = false
+      }
+    } else if cu == '"' {
+      in_quotes = true
+    } else if cu == delim {
+      let piece = raw[start:i].trim().to_owned()
+      if !piece.is_empty() {
+        out.push(piece)
+      }
+      start = i + 1
+    }
+  }
+  if start < len {
+    let tail = raw[start:].trim().to_owned()
+    if !tail.is_empty() {
+      out.push(tail)
+    }
+  }
+  out
+}
+
+///|
+fn split_proxy_hops_js(raw : String) -> Array[String] {
+  split_quoted_delim_js(raw, ',')
+}
+
+///|
+fn pick_trusted_hop_index_js(
+  hop_count : Int32,
+  trusted_proxy_hops : Int32,
+) -> Int32 {
+  if hop_count > trusted_proxy_hops {
+    hop_count - trusted_proxy_hops
+  } else {
+    0
+  }
+}
+
+///|
 fn extract_js_client_ip(
   headers : @http.Headers,
   socket_addr : String,
   trust_proxy : Bool,
+  trusted_proxy_hops : Int32,
+  real_ip_header : String?,
 ) -> String {
   if trust_proxy {
-    match headers.get("forwarded") {
-      Some(fwd) => {
-        let first_hop = match fwd.find(",") {
-          Some(idx) => fwd[:idx].to_owned()
-          None => fwd
+    // 1. Highest priority: explicit edge/proxy real IP header (e.g. CF-Connecting-IP / Fly-Client-IP / X-Real-IP)
+    match real_ip_header {
+      Some(hdr_name) if !hdr_name.trim().is_empty() =>
+        match headers.get(hdr_name.trim()) {
+          Some(raw_ip) =>
+            match normalize_forwarded_ip_js(raw_ip) {
+              Some(ip) => return ip
+              None => ()
+            }
+          None => ()
         }
-        for part in first_hop.split(";") {
-          let trimmed = part.trim().to_owned()
-          match trimmed.find("=") {
-            Some(eq_idx) =>
-              if trimmed[:eq_idx].trim().to_lower() == "for" {
-                match
-                  normalize_forwarded_ip_js(trimmed[eq_idx + 1:].to_owned()) {
-                  Some(ip) => return ip
-                  None => ()
-                }
+      _ => ()
+    }
+    if trusted_proxy_hops > 0 {
+      // 2. RFC 7239 Forwarded: for=... (quote-aware, right-to-left by trusted_proxy_hops).
+      //    Never fall through to X-Forwarded-For when Forwarded is present with unknown/_hidden.
+      match headers.get("forwarded") {
+        Some(fwd) => {
+          let hops = split_proxy_hops_js(fwd)
+          if !hops.is_empty() {
+            let idx = pick_trusted_hop_index_js(
+              hops.length(),
+              trusted_proxy_hops,
+            )
+            for part in split_quoted_delim_js(hops[idx], ';') {
+              match part.find("=") {
+                Some(eq_idx) =>
+                  if part[:eq_idx].trim().to_lower() == "for" {
+                    match
+                      normalize_forwarded_ip_js(part[eq_idx + 1:].to_owned()) {
+                      Some(ip) => return ip
+                      None => return socket_addr
+                    }
+                  }
+                None => ()
               }
-            None => ()
+            }
+            return socket_addr
           }
         }
+        None => ()
       }
-      None => ()
-    }
-    match headers.get("x-forwarded-for") {
-      Some(xff) => {
-        let first_hop = match xff.find(",") {
-          Some(idx) => xff[:idx].to_owned()
-          None => xff
+      // 3. X-Forwarded-For (right-to-left by trusted_proxy_hops, immune to spoofed leftmost hops)
+      match headers.get("x-forwarded-for") {
+        Some(xff) => {
+          let hops = split_proxy_hops_js(xff)
+          if !hops.is_empty() {
+            let idx = pick_trusted_hop_index_js(
+              hops.length(),
+              trusted_proxy_hops,
+            )
+            match normalize_forwarded_ip_js(hops[idx]) {
+              Some(ip) => return ip
+              None => ()
+            }
+          }
         }
-        match normalize_forwarded_ip_js(first_hop) {
-          Some(ip) => return ip
-          None => ()
-        }
+        None => ()
       }
-      None => ()
-    }
-    match headers.get("cf-connecting-ip") {
-      Some(cf_ip) =>
-        match normalize_forwarded_ip_js(cf_ip) {
-          Some(ip) => return ip
-          None => ()
-        }
-      None => ()
     }
   }
   socket_addr
@@ -297,6 +368,8 @@ pub fn to_fetch_handler(
   app : @core.App,
   env_mapper? : (JsEnv) -> @runtime.Env,
   trust_proxy~ : Bool = false,
+  trusted_proxy_hops~ : Int32 = 1,
+  real_ip_header? : String,
 ) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse] {
   ignore(app.freeze())
   (js_req, js_env, js_ctx) => {
@@ -327,6 +400,8 @@ pub fn to_fetch_handler(
         web_req.headers,
         js_req_remote_addr(js_req),
         trust_proxy,
+        trusted_proxy_hops,
+        real_ip_header,
       )
       let ws_slot = @runtime.WsUpgradeSlot::WsUpgradeSlot()
       let env_with_ws = base_env.with_binding(

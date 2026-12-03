@@ -1,5 +1,6 @@
 import {
   "moonbitlang/core/async",
+  "moonbitlang/core/string",
   "unmbt/webstd/http",
   "unmbt/ciallo/core",
   "unmbt/ciallo/openapi",

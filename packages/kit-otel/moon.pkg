@@ -1,11 +1,13 @@
 import {
+  "moonbitlang/core/async",
   "unmbt/webstd/http",
   "unmbt/ciallo/core",
   "unmbt/ciallo/runtime",
 }
 
 import {
-  "moonbitlang/core/async",
+  "moonbitlang/core/json",
+  "moonbitlang/core/string",
   "unmbt/ciallo-otel" @ciallo_otel,
 } for "test"
 

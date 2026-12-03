@@ -8,10 +8,18 @@ pub(all) struct NativeServerOptions {
   /// 是否注册进程全局 SIGINT/SIGTERM 信号取消钩子（默认 true；并行单测传 false 并直接通过 server_task.cancel() 触发无干扰优雅排空）
   install_signal_handlers : Bool
   request_timeout_ms : Int32?
+  /// 空闲 Keep-Alive 连接等待下一次请求头的超时毫秒数（默认 65_000ms）
+  keep_alive_timeout_ms : Int32
+  /// 新建连接首次读取完整 HTTP 请求头的超时毫秒数（默认 15_000ms，防 Slowloris）
+  header_timeout_ms : Int32
   shutdown_timeout_ms : Int32
   /// URL 补全优先级：public_origin > (trust_proxy=true 时 Forwarded / X-Forwarded-Proto+Host) > 校验后的 Host 头 > http://{listen_addr}
   public_origin : String?
   trust_proxy : Bool
+  /// 可信反向代理跳数（默认 1：从右向左跳过 trusted_proxy_hops - 1 个受控代理，防客户端伪造 X-Forwarded-For 首跳）
+  trusted_proxy_hops : Int32
+  /// 边缘平台最高优先级真实客户端 IP 头名（如 "cf-connecting-ip"、"fly-client-ip"、"x-real-ip"）
+  real_ip_header : String?
 }
 
 ///|
@@ -22,9 +30,13 @@ pub fn NativeServerOptions::NativeServerOptions(
   reuse_addr~ : Bool = true,
   install_signal_handlers~ : Bool = true,
   request_timeout_ms? : Int32,
+  keep_alive_timeout_ms~ : Int32 = 65_000,
+  header_timeout_ms~ : Int32 = 15_000,
   shutdown_timeout_ms~ : Int32 = 5000,
   public_origin? : String,
   trust_proxy~ : Bool = false,
+  trusted_proxy_hops~ : Int32 = 1,
+  real_ip_header? : String,
 ) -> NativeServerOptions {
   {
     host,
@@ -33,9 +45,13 @@ pub fn NativeServerOptions::NativeServerOptions(
     reuse_addr,
     install_signal_handlers,
     request_timeout_ms,
+    keep_alive_timeout_ms,
+    header_timeout_ms,
     shutdown_timeout_ms,
     public_origin,
     trust_proxy,
+    trusted_proxy_hops,
+    real_ip_header,
   }
 }
 
@@ -46,10 +62,23 @@ priv struct ServerState {
   mut in_flight : Int32
   drain_cond : @async.Cond
   shutdown_cond : @async.Cond
-  idle_conns : Map[Int32, @std_http.ServerConnection]
+  idle_cancels : Map[Int32, () -> Unit]
   mut next_conn_id : Int32
   active_request_cancels : Map[Int64, () -> Unit]
   mut next_req_id : Int64
+}
+
+///|
+fn cancel_all_idle_conns(state : ServerState) -> Unit {
+  if state.idle_cancels.is_empty() {
+    return
+  }
+  let cancels : Array[() -> Unit] = []
+  state.idle_cancels.each((_id, cancel_fn) => cancels.push(cancel_fn))
+  state.idle_cancels.clear()
+  for cancel_fn in cancels {
+    cancel_fn()
+  }
 }
 
 ///|
@@ -106,19 +135,58 @@ fn strip_trailing_slash(origin : String) -> String {
 }
 
 ///|
-fn parse_forwarded_proto_host(header : String) -> (String?, String?) {
-  let first = match header.find(",") {
-    Some(idx) => header[:idx].to_owned()
-    None => header
+fn split_quoted_delim(raw : String, delim : UInt16) -> Array[String] {
+  let out : Array[String] = []
+  let len = raw.length()
+  let mut start = 0
+  let mut in_quotes = false
+  let mut escaped = false
+  for i in 0..<len {
+    let cu = raw.code_unit_at(i)
+    if in_quotes {
+      if escaped {
+        escaped = false
+      } else if cu == '\\' {
+        escaped = true
+      } else if cu == '"' {
+        in_quotes = false
+      }
+    } else if cu == '"' {
+      in_quotes = true
+    } else if cu == delim {
+      let piece = raw[start:i].trim().to_owned()
+      if !piece.is_empty() {
+        out.push(piece)
+      }
+      start = i + 1
+    }
   }
+  if start < len {
+    let tail = raw[start:].trim().to_owned()
+    if !tail.is_empty() {
+      out.push(tail)
+    }
+  }
+  out
+}
+
+///|
+fn parse_forwarded_proto_host(
+  header : String,
+  trusted_proxy_hops : Int32,
+) -> (String?, String?) {
+  let hops = split_quoted_delim(header, ',')
+  if hops.is_empty() || trusted_proxy_hops <= 0 {
+    return (None, None)
+  }
+  let idx = pick_trusted_hop_index(hops.length(), trusted_proxy_hops)
   let mut proto : String? = None
   let mut host : String? = None
-  for part in first.split(";") {
-    let trimmed = part.trim().to_owned()
-    match trimmed.find("=") {
+  for part in split_quoted_delim(hops[idx], ';') {
+    match part.find("=") {
       Some(eq_idx) => {
-        let k = trimmed[:eq_idx].trim().to_lower().to_owned()
-        let mut v = trimmed[eq_idx + 1:].trim().to_owned()
+        let k = part[:eq_idx].trim().to_lower().to_owned()
+        let mut v = part[eq_idx + 1:].trim().to_owned()
         if v.length() >= 2 && v.has_prefix("\"") && v.has_suffix("\"") {
           v = v[1:v.length() - 1].to_owned()
         }
@@ -153,10 +221,13 @@ fn build_full_url(
     Some(o) => strip_trailing_slash(o)
     None => {
       let mut resolved : String? = None
-      if options.trust_proxy {
+      if options.trust_proxy && options.trusted_proxy_hops > 0 {
         match headers.get("forwarded") {
           Some(fwd) => {
-            let (p, h) = parse_forwarded_proto_host(fwd)
+            let (p, h) = parse_forwarded_proto_host(
+              fwd,
+              options.trusted_proxy_hops,
+            )
             match h {
               Some(host) => {
                 let scheme = p.unwrap_or("http")
@@ -167,29 +238,38 @@ fn build_full_url(
           }
           None => ()
         }
-        if resolved is None {
+        if resolved is None && !headers.has("forwarded") {
           match headers.get("x-forwarded-host") {
             Some(xfh) => {
-              let host_candidate = match xfh.find(",") {
-                Some(idx) => xfh[:idx].trim().to_owned()
-                None => xfh.trim().to_owned()
-              }
-              if is_valid_host_header(host_candidate) {
-                let xfp = match headers.get("x-forwarded-proto") {
-                  Some(p) => {
-                    let first_p = match p.find(",") {
-                      Some(idx) => p[:idx].trim().to_lower().to_owned()
-                      None => p.trim().to_lower().to_owned()
+              let host_hops = split_proxy_hops(xfh)
+              if !host_hops.is_empty() {
+                let host_idx = pick_trusted_hop_index(
+                  host_hops.length(),
+                  options.trusted_proxy_hops,
+                )
+                let host_candidate = host_hops[host_idx]
+                if is_valid_host_header(host_candidate) {
+                  let xfp = match headers.get("x-forwarded-proto") {
+                    Some(p) => {
+                      let proto_hops = split_proxy_hops(p)
+                      if proto_hops.is_empty() {
+                        "http"
+                      } else {
+                        let proto_idx = pick_trusted_hop_index(
+                          proto_hops.length(),
+                          options.trusted_proxy_hops,
+                        )
+                        if proto_hops[proto_idx].to_lower() == "https" {
+                          "https"
+                        } else {
+                          "http"
+                        }
+                      }
                     }
-                    if first_p == "https" {
-                      "https"
-                    } else {
-                      "http"
-                    }
+                    None => "http"
                   }
-                  None => "http"
+                  resolved = Some("\{xfp}://\{host_candidate}")
                 }
-                resolved = Some("\{xfp}://\{host_candidate}")
               }
             }
             None => ()
@@ -226,6 +306,10 @@ fn webstd_cookie_to_std(cookie : @http.Cookie) -> @std_http.Cookie? {
   if cookie.partitioned {
     extensions.push("Partitioned")
   }
+  let normalized_domain : String? = match cookie.domain {
+    Some(d) if !d.is_empty() => Some(d)
+    _ => None
+  }
   Some(
     @std_http.Cookie::Cookie(
       cookie.name,
@@ -233,7 +317,7 @@ fn webstd_cookie_to_std(cookie : @http.Cookie) -> @std_http.Cookie? {
       path?=cookie.path,
       expires_raw?=cookie.expires,
       max_age?=cookie.max_age,
-      domain?=cookie.domain,
+      domain?=normalized_domain,
       secure=cookie.secure,
       http_only=cookie.http_only,
       extensions~,
@@ -316,51 +400,93 @@ fn normalize_forwarded_for_value(raw : String) -> String? {
 }
 
 ///|
+fn split_proxy_hops(raw : String) -> Array[String] {
+  split_quoted_delim(raw, ',')
+}
+
+///|
+fn pick_trusted_hop_index(
+  hop_count : Int32,
+  trusted_proxy_hops : Int32,
+) -> Int32 {
+  if hop_count > trusted_proxy_hops {
+    hop_count - trusted_proxy_hops
+  } else {
+    0
+  }
+}
+
+///|
 fn extract_client_ip(
   headers : @http.Headers,
   socket_addr : String,
-  trust_proxy : Bool,
+  options : NativeServerOptions,
 ) -> String {
-  if trust_proxy {
-    // 1. RFC 7239 Forwarded: for=...
-    match headers.get("forwarded") {
-      Some(fwd) => {
-        let first_hop = match fwd.find(",") {
-          Some(idx) => fwd[:idx].to_owned()
-          None => fwd
-        }
-        for part in first_hop.split(";") {
-          let trimmed = part.trim().to_owned()
-          match trimmed.find("=") {
-            Some(eq_idx) => {
-              let k = trimmed[:eq_idx].trim().to_lower()
-              if k == "for" {
-                match
-                  normalize_forwarded_for_value(trimmed[eq_idx + 1:].to_owned()) {
-                  Some(ip) => return ip
-                  None => ()
-                }
-              }
+  if options.trust_proxy {
+    // 1. Highest priority: explicit edge/proxy real IP header (e.g. CF-Connecting-IP / Fly-Client-IP / X-Real-IP)
+    match options.real_ip_header {
+      Some(hdr_name) if !hdr_name.trim().is_empty() =>
+        match headers.get(hdr_name.trim()) {
+          Some(raw_ip) =>
+            match normalize_forwarded_for_value(raw_ip) {
+              Some(ip) => return ip
+              None => ()
             }
-            None => ()
-          }
-        }
-      }
-      None => ()
-    }
-    // 2. X-Forwarded-For first hop
-    match headers.get("x-forwarded-for") {
-      Some(xff) => {
-        let first_hop = match xff.find(",") {
-          Some(idx) => xff[:idx].to_owned()
-          None => xff
-        }
-        match normalize_forwarded_for_value(first_hop) {
-          Some(ip) => return ip
           None => ()
         }
+      _ => ()
+    }
+    if options.trusted_proxy_hops > 0 {
+      // 2. RFC 7239 Forwarded: for=... (quote-aware, right-to-left by trusted_proxy_hops).
+      //    If Forwarded is present with hops whose selected entry is `unknown`/`_hidden`,
+      //    do NOT fall through to potentially spoofed X-Forwarded-For.
+      match headers.get("forwarded") {
+        Some(fwd) => {
+          let hops = split_proxy_hops(fwd)
+          if !hops.is_empty() {
+            let idx = pick_trusted_hop_index(
+              hops.length(),
+              options.trusted_proxy_hops,
+            )
+            for part in split_quoted_delim(hops[idx], ';') {
+              match part.find("=") {
+                Some(eq_idx) => {
+                  let k = part[:eq_idx].trim().to_lower()
+                  if k == "for" {
+                    match
+                      normalize_forwarded_for_value(
+                        part[eq_idx + 1:].to_owned(),
+                      ) {
+                      Some(ip) => return ip
+                      None => return socket_addr
+                    }
+                  }
+                }
+                None => ()
+              }
+            }
+            return socket_addr
+          }
+        }
+        None => ()
       }
-      None => ()
+      // 3. X-Forwarded-For (right-to-left by trusted_proxy_hops, immune to spoofed leftmost hops)
+      match headers.get("x-forwarded-for") {
+        Some(xff) => {
+          let hops = split_proxy_hops(xff)
+          if !hops.is_empty() {
+            let idx = pick_trusted_hop_index(
+              hops.length(),
+              options.trusted_proxy_hops,
+            )
+            match normalize_forwarded_for_value(hops[idx]) {
+              Some(ip) => return ip
+              None => ()
+            }
+          }
+        }
+        None => ()
+      }
     }
   }
   socket_addr
@@ -407,11 +533,7 @@ async fn handle_single_request(
   let socket_ip = normalize_forwarded_for_value(raw_socket_addr).unwrap_or(
     raw_socket_addr,
   )
-  let remote_str = extract_client_ip(
-    req_headers,
-    socket_ip,
-    options.trust_proxy,
-  )
+  let remote_str = extract_client_ip(req_headers, socket_ip, options)
   let ws_slot = @runtime.WsUpgradeSlot::WsUpgradeSlot()
   let req_env = base_env
     .with_binding(@core.remote_addr_key, remote_str)
@@ -655,22 +777,51 @@ async fn handle_connection(
   let conn_id = state.next_conn_id
   state.next_conn_id = conn_id + 1
   defer {
-    state.idle_conns.remove(conn_id)
+    state.idle_cancels.remove(conn_id)
     conn.close()
   }
+  let mut is_first_request = true
   for ;; {
     if state.shutting_down {
       break
     }
-    // Stage A: idle Keep-Alive wait (NEVER shielded by protect_from_cancel)
-    state.idle_conns[conn_id] = conn
-    let req_hdr = conn.read_request() catch {
-      _ => {
-        state.idle_conns.remove(conn_id)
-        break
-      }
+    // Stage A: idle Keep-Alive / initial header wait (NEVER shielded by protect_from_cancel)
+    // First request is bounded by `header_timeout_ms` (Slowloris defense);
+    // subsequent Keep-Alive iterations are bounded by `keep_alive_timeout_ms`.
+    // Shutdown cancels `read_task` cleanly BEFORE `defer conn.close()` so IOCP/epoll
+    // never strands a pending socket read behind a detached IoHandle.
+    let read_timeout_ms = if is_first_request {
+      options.header_timeout_ms
+    } else {
+      options.keep_alive_timeout_ms
     }
-    state.idle_conns.remove(conn_id)
+    let req_hdr_opt : @std_http.RequestHeader? = {
+      let mut res : @std_http.RequestHeader? = None
+      @async.with_task_group(read_group => {
+        let read_task = read_group.spawn(allow_failure=true, () => {
+          conn.read_request()
+        })
+        state.idle_cancels[conn_id] = () => read_task.cancel()
+        defer state.idle_cancels.remove(conn_id)
+        if state.shutting_down {
+          read_task.cancel()
+        } else if read_timeout_ms > 0 {
+          read_group.spawn_bg(no_wait=true, allow_failure=true, () => {
+            @async.sleep(read_timeout_ms)
+            read_task.cancel()
+          })
+        }
+        res = Some(read_task.wait()) catch { _ => None }
+      }) catch {
+        _ => res = None
+      }
+      res
+    }
+    let req_hdr = match req_hdr_opt {
+      Some(h) => h
+      None => break
+    }
+    is_first_request = false
     if state.shutting_down {
       break
     }
@@ -780,25 +931,20 @@ pub async fn serve_with_ws(
     in_flight: 0,
     drain_cond: @async.Cond::Cond(),
     shutdown_cond: @async.Cond::Cond(),
-    idle_conns: Map([]),
+    idle_cancels: Map([]),
     next_conn_id: 1,
     active_request_cancels: Map([]),
     next_req_id: 1L,
   }
   let sem = @async.Semaphore::Semaphore(options.max_connections)
 
-  // Top-level shutdown defer: close idle_conns in <1ms, then spawn NON-SHIELDED child coroutines
+  // Top-level shutdown defer: wake idle connections in <1ms via task cancellation, then spawn NON-SHIELDED child coroutines
   // for independent bounded drain and bounded reverse stop_lifecycles (breaking protect_from_cancel shield!)
   defer @async.protect_from_cancel(() => {
     state.shutting_down = true
     state.shutdown_cond.broadcast()
     server.close()
-    let to_close : Array[@std_http.ServerConnection] = []
-    state.idle_conns.each((_id, c) => to_close.push(c))
-    state.idle_conns.clear()
-    for c in to_close {
-      c.close()
-    }
+    cancel_all_idle_conns(state)
     @async.with_task_group(drain_group => {
       let t = drain_group.spawn(allow_failure=true, () => {
         if options.shutdown_timeout_ms > 0 {
@@ -831,6 +977,8 @@ pub async fn serve_with_ws(
   })
 
   @async.with_task_group(conn_group => {
+    // Launch lifecycle background loops (e.g. OTLP periodic flusher) bound to server lifetime
+    app.spawn_lifecycle_tasks(conn_group)
     // Single server-wide shutdown reaper (replaces per-request watcher coroutines):
     // waits for shutdown, grants `shutdown_timeout_ms` for graceful drain, then cancels
     // any remaining in-flight requests via `state.active_request_cancels`.
@@ -864,25 +1012,34 @@ pub async fn serve_with_ws(
     defer {
       state.shutting_down = true
       state.shutdown_cond.broadcast()
-      let to_close : Array[@std_http.ServerConnection] = []
-      state.idle_conns.each((_id, c) => to_close.push(c))
-      state.idle_conns.clear()
-      for c in to_close {
-        c.close()
-      }
+      cancel_all_idle_conns(state)
     }
     for ;; {
       if state.shutting_down {
         break
       }
-      let conn = server.accept() catch { _ => break }
+      // Acquire semaphore BEFORE accept() so excess connections remain in kernel SOMAXCONN
+      // backlog and cancellation while at max_connections never leaks an accepted socket FD.
       sem.acquire()
+      let mut permit_transferred = false
+      defer (if !permit_transferred { sem.release() })
+      if state.shutting_down {
+        break
+      }
+      let conn = server.accept() catch { _ => break }
+      let mut conn_transferred = false
+      defer (if !conn_transferred { conn.close() })
+      if state.shutting_down {
+        break
+      }
       conn_group.spawn_bg(no_wait=true, allow_failure=true, () => {
         defer sem.release()
         handle_connection(
           app, ws_routes, conn, env, options, listen_addr_str, state,
         )
       })
+      conn_transferred = true
+      permit_transferred = true
     }
   })
 }

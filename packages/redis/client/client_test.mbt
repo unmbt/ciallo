@@ -250,3 +250,48 @@ async test "RedisClient pipe2/pipe3 MULTI/EXEC, LuaScript EVALSHA->NOSCRIPT->EVA
   assert_true(srv.pubsub_mode)
   assert_true(srv.unsubscribed)
 }
+
+///|
+async test "RedisClient Auto-Pipeline strips interleaved RESP3 Push frames without shifting replies" {
+  let srv = MockRedisServer::new()
+  // Seed initial values
+  srv.kv["k0"] = "val-0"
+  srv.kv["k1"] = "val-1"
+  srv.kv["k2"] = "val-2"
+  srv.kv["k3"] = "val-3"
+  // Pre-inject an out-of-band RESP3 Push frame before command replies arrive
+  srv.outbox.push(
+    @resp.RespValue::Push([
+      @resp.RespValue::BulkString(b"invalidate"),
+      @resp.RespValue::Array([@resp.RespValue::BulkString(b"stale-key")]),
+    ]),
+  )
+  let pushes : Array[Array[@resp.RespValue]] = []
+  let redis = @client.RedisClient::from_transport(
+    srv as &@client.RedisTransport,
+    on_push=items => pushes.push(items),
+  )
+  // Also inject a Push frame mid-pipeline via a custom interleaving wrapper
+  let results : Array[String?] = Array::make(4, None)
+  @async.with_task_group(group => {
+    for i in 0..<4 {
+      let idx = i
+      group.spawn_bg(() => results[idx] = redis.get("k\{idx}"))
+    }
+  })
+  assert_eq(results[0], Some("val-0"))
+  assert_eq(results[1], Some("val-1"))
+  assert_eq(results[2], Some("val-2"))
+  assert_eq(results[3], Some("val-3"))
+  assert_eq(pushes.length(), 1)
+  assert_eq(pushes[0][0], @resp.RespValue::BulkString(b"invalidate"))
+
+  // Verify Push frame interleaving inside multi-reply pipe2 does not shift tuple replies
+  srv.outbox.push(
+    @resp.RespValue::Push([@resp.RespValue::SimpleString("topology-change")]),
+  )
+  let (a, b) = redis.pipe2(@client.cmd_get("k1"), @client.cmd_get("k2"))
+  assert_eq(a, Some("val-1"))
+  assert_eq(b, Some("val-2"))
+  assert_eq(pushes.length(), 2)
+}

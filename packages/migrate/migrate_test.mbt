@@ -152,3 +152,103 @@ async test "apply_migrations, verify_migrations drift detection, and idempotent 
   assert_eq(@migrate.run_seeds(mock, [seed]), ["001_admin_user"])
   assert_eq(@migrate.run_seeds(mock, [seed]), [])
 }
+
+///|
+test "split_sql_statements handles PostgreSQL $tag$...$tag$ dollar quotes and ignores $1/$2 params" {
+  let sql =
+    #|CREATE FUNCTION audit_trigger() RETURNS trigger AS $fn_body$
+    #|BEGIN
+    #|  INSERT INTO audit_log(tbl, val) VALUES ($1, $2);
+    #|  PERFORM $$nested; semicolon; inside$$;
+    #|  RETURN NEW;
+    #|END;
+    #|$fn_body$ LANGUAGE plpgsql;
+    #|CREATE TRIGGER tr_users AFTER INSERT ON users FOR EACH ROW EXECUTE FUNCTION audit_trigger();
+    #|SELECT $1 + $2;
+  let stmts = @migrate.split_sql_statements(sql)
+  assert_eq(stmts.length(), 3)
+  assert_true(stmts[0].contains("$fn_body$"))
+  assert_true(stmts[0].contains("PERFORM $$nested; semicolon; inside$$;"))
+  assert_true(stmts[0].has_suffix("LANGUAGE plpgsql;"))
+  assert_true(stmts[1].has_prefix("CREATE TRIGGER tr_users"))
+  assert_eq(stmts[2], "SELECT $1 + $2;")
+
+  // Identifiers containing `$` (PostgreSQL §4.1.1) and emoji UTF-16 surrogate pairs MUST NOT break splitting
+  let edge_sql = "SELECT col$a$b, '🚀;✨' FROM v$session$1; DROP TABLE tmp;"
+  let edge_stmts = @migrate.split_sql_statements(edge_sql)
+  assert_eq(edge_stmts.length(), 2)
+  assert_eq(edge_stmts[0], "SELECT col$a$b, '🚀;✨' FROM v$session$1;")
+  assert_eq(edge_stmts[1], "DROP TABLE tmp;")
+}
+
+///|
+async test "apply_migrations and rollback_migrations acquire and always release PG advisory lock" {
+  let mock = @driver.MemoryMockDriver::MemoryMockDriver(
+    dialect=@dialect.DialectKind::Postgres,
+  )
+  mock.set_query_handler((sql, _params, tables) => {
+    if sql.contains("\"_ciallo_migrations\"") {
+      tables.get("_ciallo_migrations").unwrap_or([])
+    } else {
+      []
+    }
+  })
+  mock.set_exec_handler((sql, params, tables) => {
+    if sql.contains("INSERT INTO \"_ciallo_migrations\"") {
+      let cur = tables.get("_ciallo_migrations").unwrap_or([]).copy()
+      cur.push(
+        @orm_schema.SqlRow::SqlRow(
+          columns=["version", "name", "checksum_sha256", "applied_at_ms"],
+          values=params,
+        ),
+      )
+      tables["_ciallo_migrations"] = cur
+    } else if sql.contains("DELETE FROM \"_ciallo_migrations\"") {
+      tables["_ciallo_migrations"] = []
+    }
+    @driver.ExecResult::ExecResult(rows_affected=1L)
+  })
+  let m1 : @migrate.MigrationFile = {
+    version: "202612030001",
+    name: "init_fn",
+    up_sql: "CREATE FUNCTION noop() RETURNS void AS $body$ BEGIN PERFORM 1; END; $body$ LANGUAGE plpgsql;",
+    down_sql: Some("DROP FUNCTION noop();"),
+  }
+  ignore(@migrate.apply_migrations(mock, [m1]))
+  let lock_sql = "SELECT pg_advisory_lock(\{@migrate.pg_migration_lock_id})"
+  let unlock_sql = "SELECT pg_advisory_unlock(\{@migrate.pg_migration_lock_id})"
+  let recorded1 = mock.recorded_queries().map(q => q.sql)
+  assert_eq(recorded1[0], lock_sql)
+  assert_eq(recorded1[recorded1.length() - 1], unlock_sql)
+
+  // Verify unlock STILL runs when ChecksumDrift fails during rollback_migrations
+  mock.clear_recorded()
+  let tampered : @migrate.MigrationFile = { ..m1, up_sql: "SELECT 999;", }
+  let drifted = try {
+    ignore(@migrate.rollback_migrations(mock, [tampered], steps=1))
+    false
+  } catch {
+    @migrate.MigrateError::ChecksumDrift(..) => true
+    _ => false
+  }
+  assert_true(drifted)
+  let recorded2 = mock.recorded_queries().map(q => q.sql)
+  assert_eq(recorded2[0], lock_sql)
+  assert_eq(recorded2[recorded2.length() - 1], unlock_sql)
+
+  // Verify SQLite dialect does NOT emit pg_advisory_lock
+  let sqlite_mock = @driver.MemoryMockDriver::MemoryMockDriver(
+    dialect=@dialect.DialectKind::Sqlite,
+  )
+  sqlite_mock.set_query_handler((sql, _params, tables) => {
+    if sql.contains("\"_ciallo_migrations\"") {
+      tables.get("_ciallo_migrations").unwrap_or([])
+    } else {
+      []
+    }
+  })
+  ignore(@migrate.apply_migrations(sqlite_mock, [m1]))
+  for q in sqlite_mock.recorded_queries() {
+    assert_false(q.sql.contains("pg_advisory_lock"))
+  }
+}

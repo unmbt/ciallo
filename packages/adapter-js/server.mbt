@@ -554,6 +554,8 @@ pub struct JsHttpServer {
   priv bound_port : Int32
   priv mut closed : Bool
   priv mut unregister_signals : () -> Unit
+  priv stop_bg : () -> Unit
+  priv bg_done : @js_async.Promise[Unit]
 }
 
 ///|
@@ -575,7 +577,45 @@ pub async fn JsHttpServer::close(
   self.closed = true
   (self.unregister_signals)()
   js_server_close(self.handle, shutdown_timeout_ms).wait()
+  (self.stop_bg)()
+  self.bg_done.wait() catch {
+    _ => ()
+  }
   self.app.stop_lifecycles()
+}
+
+///|
+/// Options for `@ciallo_js.serve(...)` on Node.js 18+ or Bun 1.x.
+#derive(Debug, Eq)
+pub(all) struct JsServeOptions {
+  host : String
+  port : Int32
+  trust_proxy : Bool
+  trusted_proxy_hops : Int32
+  real_ip_header : String?
+  install_signal_handlers : Bool
+  shutdown_timeout_ms : Int32
+}
+
+///|
+pub fn JsServeOptions::JsServeOptions(
+  host~ : String = "127.0.0.1",
+  port~ : Int32 = 8080,
+  trust_proxy~ : Bool = false,
+  trusted_proxy_hops~ : Int32 = 1,
+  real_ip_header? : String,
+  install_signal_handlers~ : Bool = false,
+  shutdown_timeout_ms~ : Int32 = 5000,
+) -> JsServeOptions {
+  {
+    host,
+    port,
+    trust_proxy,
+    trusted_proxy_hops,
+    real_ip_header,
+    install_signal_handlers,
+    shutdown_timeout_ms,
+  }
 }
 
 ///|
@@ -589,14 +629,77 @@ pub async fn serve(
   env_mapper? : (JsEnv) -> @runtime.Env,
   on_listen? : (Int32) -> Unit,
   trust_proxy~ : Bool = false,
+  trusted_proxy_hops~ : Int32 = 1,
+  real_ip_header? : String,
   install_signal_handlers~ : Bool = false,
   shutdown_timeout_ms~ : Int32 = 5000,
+  options? : JsServeOptions,
 ) -> JsHttpServer {
+  let eff_host = match options {
+    Some(o) => o.host
+    None => host
+  }
+  let eff_port = match options {
+    Some(o) => o.port
+    None => port
+  }
+  let eff_trust_proxy = match options {
+    Some(o) => o.trust_proxy
+    None => trust_proxy
+  }
+  let eff_trusted_hops = match options {
+    Some(o) => o.trusted_proxy_hops
+    None => trusted_proxy_hops
+  }
+  let eff_real_ip_header = match options {
+    Some(o) => o.real_ip_header
+    None => real_ip_header
+  }
+  let eff_signals = match options {
+    Some(o) => o.install_signal_handlers
+    None => install_signal_handlers
+  }
+  let eff_shutdown_ms = match options {
+    Some(o) => o.shutdown_timeout_ms
+    None => shutdown_timeout_ms
+  }
   ignore(app.freeze())
   app.start_lifecycles()
-  errdefer @async.protect_from_cancel(() => app.stop_lifecycles())
-  let handler = to_fetch_handler(app, env_mapper?, trust_proxy~)
-  let handle = js_start_http_server(host, port, handler).wait()
+  let bg_stopped = Ref(false)
+  let bg_cond = @async.Cond::Cond()
+  let stop_bg = () => {
+    if !bg_stopped.val {
+      bg_stopped.val = true
+      bg_cond.broadcast()
+    }
+  }
+  let bg_done = @js_async.Promise::from_async(() => {
+    @async.with_task_group(bg_group => {
+      app.spawn_lifecycle_tasks(bg_group)
+      while !bg_stopped.val {
+        bg_cond.wait()
+      }
+    }) catch {
+      _ => ()
+    }
+  })
+  errdefer {
+    stop_bg()
+    @async.protect_from_cancel(() => {
+      bg_done.wait() catch {
+        _ => ()
+      }
+      app.stop_lifecycles()
+    })
+  }
+  let handler = to_fetch_handler(
+    app,
+    env_mapper?,
+    trust_proxy=eff_trust_proxy,
+    trusted_proxy_hops=eff_trusted_hops,
+    real_ip_header?=eff_real_ip_header,
+  )
+  let handle = js_start_http_server(eff_host, eff_port, handler).wait()
   let actual_port = js_server_port(handle)
   let srv : JsHttpServer = {
     handle,
@@ -604,10 +707,14 @@ pub async fn serve(
     bound_port: actual_port,
     closed: false,
     unregister_signals: () => (),
+    stop_bg,
+    bg_done,
   }
-  if install_signal_handlers {
+  if eff_signals {
     srv.unregister_signals = js_install_signal_handlers(() => {
-      @js_async.Promise::from_async(() => srv.close(shutdown_timeout_ms~))
+      @js_async.Promise::from_async(() => {
+        srv.close(shutdown_timeout_ms=eff_shutdown_ms)
+      })
     })
   }
   match on_listen {

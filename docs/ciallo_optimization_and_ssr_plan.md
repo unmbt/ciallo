@@ -1,18 +1,18 @@
-# unmbt/ciallo 二期深度审计、功能完备化、性能跃升与现代 QuickJS SSR 架构实施计划
+# unmbt/ciallo 二期深度审计、功能完备化、性能跃升与现代双轨 SSR（Rabbita 纯原生 + QuickJS）架构实施计划
 
 > **审计基线**：`unmbt/ciallo` Commit `218412b`（25 个公开模块 + 3 个私有同源验证示例，共 510 个文件、69,064 行 `.mbt` 代码；一期 `docs/ciallo_optimization_plan.md` 全部事项已收口落盘）。
-> **架构红线**：严格遵守 `AGENTS.md` 与 `docs/sdd.md` 约束——保持 Tier 0（`unmbt/webstd`）与各四目标纯核子包零异步、零 I/O 纯洁性；异步底座仅依赖标准库 `moonbitlang/core/async*`；全仓统一 `Int32`/`UInt32`、`T?`、`Nullable[T]`、`Int64String`、`Base64Bytes`；新增重型原生能力（如基于 [`unmbt/quickjs`](https://mooncakes.io/docs/unmbt/quickjs) 的内嵌 JS SSR 引擎）严格定位于 Tier 2 独立模块，绝不反向污染 Tier 0/1，并完整保留 `native` / `js` / `wasm` 多后端同构部署优势。
+> **架构红线**：严格遵守 `AGENTS.md` 与 `docs/sdd.md` 约束——保持 Tier 0（`unmbt/webstd`）与各四目标纯核子包零异步、零 I/O 纯洁性；异步底座仅依赖标准库 `moonbitlang/core/async*`；全仓统一 `Int32`/`UInt32`、`T?`、`Nullable[T]`、`Int64String`、`Base64Bytes`；新增 SSR 具象引擎包（纯 MoonBit 零 JS 引擎 [`unmbt/ciallo-ssr-rabbita`](https://github.com/moonbit-community/rabbita) 与基于 [`unmbt/quickjs`](https://mooncakes.io/docs/unmbt/quickjs) 的 `unmbt/ciallo-ssr-qjs`）严格定位于 Tier 2 独立模块，绝不反向污染 Tier 0/1，并完整保留 `native` / `js` / `wasm` 多后端同构部署优势。
 
 ## 进度总览（TODO Tracker）
 
 ### Sprint 1：P0 细节修补与高危边界加固（正确性 & 安全止血）
-- [ ] **P0-1** 修复 `ciallo-redis` Native `tls=true` 静默明文发包漏洞、补齐 ACL `username` 认证，并在 Auto-Pipeline 中剥离 RESP3 异步 `Push`（`>`）帧防串包
-- [ ] **P0-2** 修复 `adapter-native` `server.accept()` 先于 `sem.acquire()` 的句柄泄漏与队头阻塞，补齐 `keep_alive_timeout_ms` / `header_timeout_ms` 防 Slowloris 连接耗尽
-- [ ] **P0-3** 加固 `adapter-native` 与 `adapter-js` 的 `trust_proxy` 客户端 IP 解析（支持 `trusted_proxy_hops` 右起倒数可信跳与 `real_ip_header`，堵死伪造 `X-Forwarded-For` 首跳绕过限流）
-- [ ] **P0-4** 修复 `kit-otel` 导出器瞬时失败丢包、低流量无限积压无定时刷出，以及 `OtelBundle` 从阶段 4 起算导致漏计 `Request/Parse/Transform` 耗时与 `404`/`422` Span 耗时归零问题
-- [ ] **P0-5** 修复 `kit-actuator` `/metrics` 的 OpenMetrics 1.0 与 Prometheus 0.0.4 `# TYPE` 命名分歧，补充按路由维度 `http_request_duration_seconds` 直方图
-- [ ] **P0-6** 为 `ciallo-migrate` 增加多副本并发迁移分布式锁（PG Advisory Lock）与 `$tag$...$tag$` 美元引号词法切分
-- [ ] **P0-7** 在 `webstd/http` 补齐 [RFC 6265bis Cookie 前缀规范](https://digital-supporter.net/security/guide/cookie-prefix.php)（`__Host-` / `__Secure-` 大小写不敏感强校验与 RFC Token 字符集检查）
+- [x] **P0-1** 修复 `ciallo-redis` Native `tls=true` 静默明文发包漏洞、补齐 ACL `username` 认证，并在 Auto-Pipeline 中剥离 RESP3 异步 `Push`（`>`）帧防串包
+- [x] **P0-2** 修复 `adapter-native` `server.accept()` 先于 `sem.acquire()` 的句柄泄漏与队头阻塞，补齐 `keep_alive_timeout_ms` / `header_timeout_ms` 防 Slowloris 连接耗尽
+- [x] **P0-3** 加固 `adapter-native` 与 `adapter-js` 的 `trust_proxy` 客户端 IP 解析（支持 `trusted_proxy_hops` 右起倒数可信跳与 `real_ip_header`，堵死伪造 `X-Forwarded-For` 首跳绕过限流）
+- [x] **P0-4** 修复 `kit-otel` 导出器瞬时失败丢包、低流量无限积压无定时刷出，以及 `OtelBundle` 从阶段 4 起算导致漏计 `Request/Parse/Transform` 耗时与 `404`/`422` Span 耗时归零问题
+- [x] **P0-5** 修复 `kit-actuator` `/metrics` 的 OpenMetrics 1.0 与 Prometheus 0.0.4 `# TYPE` 命名分歧，补充按路由维度 `http_request_duration_seconds` 直方图
+- [x] **P0-6** 为 `ciallo-migrate` 增加多副本并发迁移分布式锁（PG Advisory Lock）与 `$tag$...$tag$` 美元引号词法切分
+- [x] **P0-7** 在 `webstd/http` 补齐 [RFC 6265bis Cookie 前缀规范](https://digital-supporter.net/security/guide/cookie-prefix.php)（`__Host-` / `__Secure-` 大小写不敏感强校验与 RFC Token 字符集检查）
 
 ### Sprint 2：P1 全栈核心功能补全（现代 Web 必备基础设施）
 - [ ] **P1-1** 新增静态资源与内嵌虚拟文件系统能力（`unmbt/ciallo-static`：防穿越安全路径解析、MIME 表、[RFC 9110](https://httpwg.org/specs/rfc9110.html) `ETag`/`If-None-Match` `304`、`Range`/[`If-Range`](https://http.dev/if-range) `206 Partial Content`、预压缩 `.br`/`.gz` 静态直出）
@@ -26,12 +26,13 @@
 - [ ] **P2-3** `adapter-native` 入站 Keep-Alive 零子协程热路径优化：将取消注册上提至连接级，消除每个 HTTP 请求创建 `TaskGroup` + `spawn` 子协程 + `active_request_cancels` 哈希表读写的固定开销
 - [ ] **P2-4** 在 `ciallo/schema` `CompiledSchema` 编译期预构建正则表达式 Thompson NFA 自动机缓存，并对 `Context` 冷门容器字段做惰性初始化瘦身
 
-### Sprint 4：P3 现代化 SSR 与内嵌 QuickJS 字节码引擎（`ciallo-ssr` + `ciallo-ssr-qjs`）
-- [ ] **P3-1** 新建 `docs/decisions/017-wintercg-ssr-and-embedded-quickjs.md`，确立「WinterCG Fetch 契约 + 跨端抽象层 `unmbt/ciallo-ssr`（Tier 1）+ 原生引擎包 `unmbt/ciallo-ssr-qjs`（Tier 2）」双层架构
-- [ ] **P3-2** 实现三目标同构 `packages/ssr`（`SsrEngine` Trait、`AssetManifest` 内存资产映射、`SsrRouteRules` `Prerender`/`SWR` + `SingleFlight` 缓存、进程内零拷贝 `App::fetch` Loopback 桥接、Vite 6 开发态热更新代理）
-- [ ] **P3-3** 直接基于 [`unmbt/quickjs`](https://mooncakes.io/docs/unmbt/quickjs) 实现 `packages/ssr-qjs`（复用其 `Runtime`/`Context`/`Value` 与内存/栈限额、Promise Job 调度，并在上游 `unmbt/quickjs` 补齐字节码序列化、模块加载器、中断器与宿主回调原语，封装 `Pool[QjsWorker]` 运行时池与最小 WinterCG 宿主桥接）
-- [ ] **P3-4** 实现同源字节码与静态产物打包器 `cmd/ciallo-qjs-pack`（与 `packages/ssr-qjs` 锁定同一 `unmbt/quickjs` 依赖版本，将 Nuxt [Nitro](https://nitro.build/docs/configuration) / [Cloudflare Vinext](https://github.com/cloudflare/vinext) / Vite SSR 产物编译为 QuickJS 模块字节码表 + 预压缩静态资产数组，一键链接进 `--target native` 单二进制）
-- [ ] **P3-5** 提供 Nuxt 4（自定义 Nitro `ciallo` Preset）与 Next.js（Vinext 适配）全栈同源示例 `examples/fullstack-ssr`，接入 CI 端到端渲染、流式 Suspense 与脱敏测试
+### Sprint 4：P3 现代化双轨 SSR 架构（`ciallo-ssr` + 零 QuickJS `ciallo-ssr-rabbita` + `ciallo-ssr-qjs`）
+- [ ] **P3-1** 新建 `docs/decisions/017-dual-track-ssr-rabbita-and-quickjs.md`，确立「跨端统一编排核 `unmbt/ciallo-ssr`（Tier 1）+ 轨道 A 纯 MoonBit 零 JS 引擎 `unmbt/ciallo-ssr-rabbita`（Tier 2）+ 轨道 B WinterCG QuickJS 引擎 `unmbt/ciallo-ssr-qjs`（Tier 2）」架构
+- [ ] **P3-2** 实现三目标同构 `packages/ssr`（`SsrEngine` Trait、`AssetManifest` 内存资产映射、`SsrRouteRules` `Prerender`/`SWR` + `SingleFlight` 缓存、进程内零拷贝 `App::fetch` Loopback 桥接、开发态热更新代理）
+- [ ] **P3-3** 实现零 QuickJS 纯 MoonBit 引擎包 `packages/ssr-rabbita`（对接 [`moonbit-community/rabbita`](https://github.com/moonbit-community/rabbita)，提供三目标通用的 `Ciallo Loader + @html.Html::render_to_string + 防 XSS 初始状态注入` 极速同步模式与 Native/Wasm `App::render` 异步 Transcript 水合模式，在 Tier 2 彻底隔离 `moonbitlang/async` 与实验性标记）
+- [ ] **P3-4** 直接基于 [`unmbt/quickjs`](https://mooncakes.io/docs/unmbt/quickjs) 实现 `packages/ssr-qjs`（复用其 `Runtime`/`Context`/`Value` 与内存/栈限额、Promise Job 调度，并在上游 `unmbt/quickjs` 补齐字节码序列化、模块加载器、中断器与宿主回调原语，封装 `Pool[QjsWorker]` 运行时池与最小 WinterCG 宿主桥接）
+- [ ] **P3-5** 实现单二进制前端资产与字节码打包工具链 `cmd/ciallo-qjs-pack`（与 `packages/ssr-qjs` 锁定同一 `unmbt/quickjs` 版本，将 Nuxt [Nitro](https://nitro.build/docs/configuration) / [Cloudflare Vinext](https://github.com/cloudflare/vinext) / Vite SSR 产物编译为 QuickJS 模块字节码表 + 预压缩静态资产数组；同时支持将 Rabbita `--target js` 客户端产物一键生成 `MemoryAssetSource` 内嵌代码）
+- [ ] **P3-6** 提供双轨全栈同源示例：`examples/fullstack-rabbita`（100% 纯 MoonBit 零 JS 引擎单二进制 + CF Workers 同构水合）与 `examples/fullstack-ssr`（Nuxt 4 / Vinext + `unmbt/quickjs`），接入 CI 端到端渲染、流式 Suspense 与脱敏测试
 
 ## 一、全景审计摘要：一期收口后的深水区问题矩阵
 
@@ -44,7 +45,7 @@
 | **P0** | **可观测性与迁移一致性** | `kit-otel/{exporter.mbt:70, bundle.mbt:110}`、`kit-actuator/metrics.mbt:185`、`migrate/runner.mbt:251,343` | OTLP 导出失败直接丢弃且无定时刷出；Span 漏计前 3 阶段且错误请求耗时为 `0`；Prometheus `# TYPE` 家族名不匹配；多实例启动迁移无分布式锁且 `$tag$` 切分破碎 | 监控指标 100% 被标准 Prometheus/OTel 采集，K8s 多副本滚动发布零迁移冲突 |
 | **P1** | **现代 Web 与 SSR 基建拼图** | 新增 `kit-static`、`kit-compress`；扩展 `kit-security`、`gen`、`orm` | 全仓尚无静态文件/VFS 服务、无 `ETag`/`304`/`Range 206`、无 `gzip`/`br` 压缩、JWT 仅支持对称 `HS256` 无 `JWKS`、CSRF 不支持表单与 `Sec-Fetch-Site`、`schema_gen` 不支持带载荷枚举 ADT | 补齐从纯 API 框架迈向现代全栈/SSR 框架的全部 HTTP 语义与企业级 OIDC 鉴权拼图 |
 | **P2** | **底层 I/O 与协程热路径提速** | `driver-sqlite/driver.mbt:306`、`adapter-native/{http_client.mbt:121, server.mbt:713}`、`schema/compiled_schema.mbt:69` | SQLite 每事务重开 DB 文件重跑 PRAGMA 且无预编译缓存；Native 出站 HTTP 每次新建客户端零复用；入站每请求固定孵化子协程与写 Map；正则未在编译期转 NFA | SQLite 写事务吞吐预计提升 **5x–10x**，出站 HTTPS 延迟降低 **60%+**，入站热路径分配再降 **30%+** |
-| **P3** | **现代化 SSR 与单文件打包** | 新增 `packages/ssr` + `packages/ssr-qjs` + `cmd/ciallo-qjs-pack` | 缺少现代前端框架（Nuxt / Next-Vinext / Vite SSR）服务端渲染宿主与前端产物单二进制内嵌方案 | Native 单二进制冷启动 **< 2ms**、包体增量仅 **~500KB**，且与 Cloudflare Workers/Bun 保持 100% 源码同构 |
+| **P3** | **现代化双轨 SSR 与单文件打包** | 新增 `packages/ssr` + `packages/ssr-rabbita` + `packages/ssr-qjs` + `cmd/ciallo-qjs-pack` | 既缺少零 JS 虚拟机的纯 MoonBit（Rabbita）同构 SSR 接入方案，也缺少主流前端框架（Nuxt / Next-Vinext / Vite SSR）字节码单二进制内嵌宿主 | Rabbita 纯原生机器码直出 **< 50µs**（零 JS 引擎增量）；QuickJS 轨单二进制冷启动 **< 2ms**、引擎增量仅 **~500KB**，双轨均与 Cloudflare Workers/Bun 100% 同构 |
 
 ## 二、细节修补与高危边界加固方案（P0 生产阻断项）
 
@@ -189,42 +190,53 @@
 2. **`CompiledSchema` 编译期预构建 Thompson NFA（P2-4）**：
    - 在 `packages/ciallo/schema/compiled_schema.mbt:22-27` 中，将 `CompiledNode::String` 的 `pattern : String?` 升级为 `compiled_pattern : CompiledPattern?`（在 `App::freeze()` 编译路由计划时一次性将正则表达式解析为不可变 NFA 状态数组），彻底消除请求期字符串正则重复解析开销。
 
-## 五、现代化 SSR 与内嵌 QuickJS 字节码引擎全套架构设计（P3 专项设计）
+## 五、现代化双轨 SSR 架构设计：Rabbita 纯原生直出与 QuickJS 字节码引擎（P3 专项设计）
 
-针对核心架构命题：**“是否应该写一个包内嵌 QuickJS 跑类似 Nuxt.js / Next.js 的前端框架，并将前端产物用 QuickJS 转成 JS 字节码打包进 Native？框架应该怎么设计？”**——以下给出经过工程可行性推演的完整答案与落地蓝图。
+针对两大核心全栈架构命题：
+1. **“MoonBit 官方生态前端框架 [`rabbita`](https://github.com/moonbit-community/rabbita) 是否支持 SSR？能否完全不用 QuickJS 接入 `ciallo`？”**
+2. **“面向主流 Vue/React 生态（Nuxt.js / Next.js），如何通过 [`unmbt/quickjs`](https://mooncakes.io/docs/unmbt/quickjs) 将前端产物转成字节码打包进 Native 单二进制？”**
 
-### 5.1 核心架构研判：可行性结论与四大工程边界
+经过对 `moonbit-community/rabbita@0.18.0` 与 `unmbt/quickjs@0.3.x` 源码的逐行实证，给出统一在 `unmbt/ciallo-ssr` 底座之上的**双轨互补 SSR 落地蓝图**。
 
-**结论：方向完全可行，且非常适合做成 `ciallo` 极具辨识度的“单二进制全栈交付”杀手锏；但绝不能按传统 Node.js 服务器模式去硬啃 Next/Nuxt，必须确立四条关键架构边界：**
+### 5.1 核心架构研判：双轨互补定位与五大工程边界
 
-| 关键设计决策维度 | 错误路线（高维护黑洞 / 性能灾难） | `ciallo` 推荐路线（优雅、可落地、跨端同构） | 核心技术依据与参考实现 |
+**结论：`ciallo` 应当以同一套平台中立 `SsrEngine` 抽象同时提供「零 JS 引擎纯 MoonBit 轨道（`ciallo-ssr-rabbita`）」与「主流 TS/JS 生态内嵌轨道（`ciallo-ssr-qjs`）」，并严守以下五条工程边界：**
+
+| 关键设计决策维度 | 错误路线（高维护黑洞 / 架构冲突） | `ciallo` 推荐路线（优雅、高性能、跨端同构） | 核心技术依据与源码实证 |
 | :--- | :--- | :--- | :--- |
-| **1. 前端框架对接契约** | 在 QuickJS C 层模拟整套 Node.js API（`node:fs`、`node:http`、`node:vm`、`node:crypto`）去直接跑 `next start` | 统一锁定 **WinterTC / WinterCG 标准 Fetch Handler**（`export default { async fetch(req, env, ctx): Promise<Response> }`）作为唯一宿主契约 | **Nuxt 3/4** 原生基于 [Nitro](https://nitro.build/docs/configuration) + [`unenv`](https://blog.cloudflare.com/more-npm-packages-on-cloudflare-workers-combining-polyfills-and-native-code/) 可直接编译出零 Node 依赖的 WinterCG ESM 包；**Next.js** 应用通过 [Cloudflare Vinext](https://github.com/cloudflare/vinext)（基于 Vite 重构 Next App/Pages Router，99%+ 兼容度且包体小 57%）同样编译为纯 WinterCG Fetch 产物；SvelteKit、Astro、SolidStart、[HonoX](https://hono.dev/docs/getting-started/cloudflare-workers-vite) 开箱即用 |
-| **2. JS 引擎选型** | 在 `ciallo` 仓内重复 vendor QuickJS C 源码并手写全套 C 胶水（易引发符号冲突且重复维护 Windows/Linux/macOS 构建适配） | 直接依赖组织内原生包 **[`unmbt/quickjs`](https://mooncakes.io/docs/unmbt/quickjs)**（已内嵌 Vendored QuickJS 源码与 `compat/msvc_compat.h` 全平台适配层，且剔除了 `quickjs-libc` 系统权限）；SSR 所需的字节码、模块加载器、中断与宿主回调扩展按需沉淀回 `unmbt/quickjs` 上游 | 开箱匹配 Windows（MSVC/GCC/Clang）+ Linux + macOS 全平台 `moon build --target native` 零外部系统库安装体验，同时让 `ciallo-ssr-qjs` 与 `ciallo-qjs-pack` 天然共享同一引擎版本 |
-| **3. 无 JIT 解释器性能破局** | 所有请求单实例串行跑重型 React VDOM 渲染，且 SSR 内部再发本地 TCP `http://127.0.0.1:8080/api` 请求 | **三板斧提速**：① 进程内零网络开销 `env.CIALLO.fetch` 直通 `App::fetch`；② `Pool[QjsWorker]` 多实例池 + 可选 OS Worker 线程卸载 CPU 密集型渲染；③ 框架层内置 `SWR` + `SingleFlight` 页面缓存直出 | 绕过 QuickJS 无 JIT 的短板（QuickJS 单 `Runtime` 不支持多线程共享，但多 `Runtime` 可在独立实例/线程并行渲染）；缓存命中时 100% 走 MoonBit 原生内存（`< 50µs`） |
-| **4. 字节码打包与跨端同构** | 业务代码直接耦合 QuickJS API，导致项目无法再编译到 `--target js`（Cloudflare Workers / Bun） | **双层包解耦**：上层 `unmbt/ciallo-ssr`（三目标抽象层）+ 下层 `unmbt/ciallo-ssr-qjs`（Native 驱动，依赖 `unmbt/quickjs`）；JS 目标下直接零开销调用宿主 V8/JSC 原生 `import()` | 既兑现 Native“前端字节码 + 静态资源 = 单个 `.exe`/ELF 二进制”的极致分发体验，又 100% 保住 `ciallo` 一套代码同时部署 Cloudflare Workers 的核心壁垒 |
+| **1. 纯 MoonBit UI 路线（Rabbita）** | 误以为前端 UI 只能跑在浏览器 JS 里，给 Rabbita 也套一层 QuickJS 虚拟机去渲染 | **零 QuickJS 双目标同源编译（`unmbt/ciallo-ssr-rabbita`）**：同一份 `.mbt` 视图包在服务端直接编译为 **Native 机器码 / Wasm** 进程内直出 HTML；在浏览器端编译为 `--target js` 静态包水合，前后端直接共享 `#ciallo.schema` MoonBit DTO | [`moonbit-community/rabbita@0.18.0`](https://github.com/moonbit-community/rabbita) 已声明 `supported_targets = "js+native+wasm"`，原生提供全目标同步 `@html.Html::render_to_string` 与 `native+wasm` 异步 `App::render` + 浏览器 `App::hydrate` |
+| **2. Rabbita 运行时与异步底座隔离** | 在 `ciallo` 核心直接引入 `rabbita/server`（强耦合 `moonback`）或无隔离混跑 `moonbitlang/async` 与 `core/async` 双事件循环 | 独立为 Tier 2 包 `unmbt/ciallo-ssr-rabbita`（仅引 `rabbita` 与 `rabbita/html`，**绝不导入** `rabbita/server`）；主推 **「Ciallo Loader 进程内取数 + `@html.Html::render_to_string` 同步直出 + 内联初始状态 JSON」**，可选支持 Native/Wasm `App::render` | 既彻底规避 `moonbitlang/async` 与 `core/async` 双事件循环摩擦及 `rabbita/http` 本机 TCP 回环开销，又绕开 `App::render` 当前 `#cfg(not(target="js"))` 限制，使 Rabbita SSR 在 **Native + CF Workers (`js`) + Wasm** 三端 100% 通用 |
+| **3. 主流 TS/JS 框架对接契约** | 在 QuickJS C 层模拟整套 Node.js API（`node:fs`、`node:http`、`node:vm`、`node:crypto`）去直接跑 `next start` | 统一锁定 **WinterTC / WinterCG 标准 Fetch Handler**（`export default { async fetch(req, env, ctx): Promise<Response> }`）作为唯一宿主契约 | **Nuxt 3/4** 原生基于 [Nitro](https://nitro.build/docs/configuration) + [`unenv`](https://blog.cloudflare.com/more-npm-packages-on-cloudflare-workers-combining-polyfills-and-native-code/) 可直接编译出零 Node 依赖的 WinterCG ESM 包；**Next.js** 应用通过 [Cloudflare Vinext](https://github.com/cloudflare/vinext) 同样编译为纯 WinterCG Fetch 产物；SvelteKit、Astro、SolidStart、[HonoX](https://hono.dev/docs/getting-started/cloudflare-workers-vite) 开箱即用 |
+| **4. JS 引擎选型与无 JIT 提速** | 在 `ciallo` 仓内重复 vendor QuickJS C 源码，且单实例串行跑 VDOM 并发本地 TCP 请求 | 直接依赖 **[`unmbt/quickjs`](https://mooncakes.io/docs/unmbt/quickjs)**（内置 `compat/msvc_compat.h` 全平台适配且无 `quickjs-libc` 系统权限）；配合 **① 进程内 `env.CIALLO.fetch` 零网络内调 + ② `Pool[QjsWorker]` 多实例池 + ③ `SWR` + `SingleFlight` 缓存** | 开箱匹配 Windows（MSVC/GCC/Clang）+ Linux + macOS `moon build --target native` 零外部库安装；缓存命中时 100% 走 MoonBit 原生内存（`< 50µs`） |
+| **5. 字节码打包与跨端同构** | 业务代码直接耦合 QuickJS API，导致项目无法再编译到 `--target js`（Cloudflare Workers / Bun） | **双层包解耦**：上层 `unmbt/ciallo-ssr`（三目标抽象层）+ 下层 Tier 2 引擎（`ciallo-ssr-rabbita` / `ciallo-ssr-qjs`）；JS 目标下 TS/JS 框架零开销走宿主 V8/JSC 原生 `import()` | 既兑现 Native“前端产物 + 静态资源 = 单个 `.exe`/ELF 二进制”的极致分发体验，又 100% 保住 `ciallo` 一套代码同时部署 Cloudflare Workers 的核心壁垒 |
 
-> **关于字节码安全与版本锁定的重要工程提醒**：根据 [QuickJS 官方安全模型](https://github.com/wasmerio/quickjs/security)，`JS_ReadObject(..., JS_READ_OBJ_BYTECODE)` 假定字节码完全可信且与引擎内部操作码版本严格绑定；同时如 [QuickJS-NG Issue #977](https://github.com/quickjs-ng/quickjs/issues/977) 所述，`JS_WriteObject` 序列化完整 ES Module 最稳妥（不宜单独序列化裸闭包函数）。因此 `packages/ssr-qjs` 与构建期 CLI `cmd/ciallo-qjs-pack` 必须锁定**同一版本的 `unmbt/quickjs` 依赖**来编译和加载前端 `.mjs` 模块字节码，彻底杜绝外部 `qjsc` 版本不一致导致的崩溃。
+> **关于 QuickJS 字节码安全与版本锁定的重要工程提醒**：根据 [QuickJS 官方安全模型](https://github.com/wasmerio/quickjs/security)，`JS_ReadObject(..., JS_READ_OBJ_BYTECODE)` 假定字节码完全可信且与引擎内部操作码版本严格绑定；同时如 [QuickJS-NG Issue #977](https://github.com/quickjs-ng/quickjs/issues/977) 所述，`JS_WriteObject` 序列化完整 ES Module 最稳妥（不宜单独序列化裸闭包函数）。因此 `packages/ssr-qjs` 与构建期 CLI `cmd/ciallo-qjs-pack` 必须锁定**同一版本的 `unmbt/quickjs` 依赖**来编译和加载前端 `.mjs` 模块字节码，彻底杜绝外部 `qjsc` 版本不一致导致的崩溃。
 
 ### 5.2 模块分层拓扑设计（严守 Tier 0/1/2 依赖治理）
 
-在根 `moon.work` 新增两个公开模块与一个全栈示例，严格保持 `unmbt/webstd` 与 `unmbt/ciallo` 零膨胀：
+在根 `moon.work` 新增三个公开 SSR 模块（1 个 Tier 1 抽象核 + 2 个互不依赖的 Tier 2 按需引擎）与两个全栈同源示例，严格保持 `unmbt/webstd` 与 `unmbt/ciallo` 零膨胀：
 
 1. **`packages/ssr` → `unmbt/ciallo-ssr`（Tier 1 · 支持 `native` / `js` / `wasm` 三目标）**
-   - **定位**：平台中立的现代 SSR 编排核心，仅依赖 `unmbt/webstd`、`unmbt/ciallo`、`unmbt/ciallo-static`、`unmbt/ciallo-data`（`SingleFlight`）。
+   - **定位**：平台与前端框架双中立的现代 SSR 编排核心，仅依赖 `unmbt/webstd`、`unmbt/ciallo`、`unmbt/ciallo-static`、`unmbt/ciallo-data`（`SingleFlight`）。
    - **核心职责**：
-     - 定义 `SsrEngine` Trait：`async fn render(Self, req : @http.Request, ctx : SsrRenderContext) -> @http.Response raise SsrError`。
-     - **静态与动态分流管线**：优先匹配内嵌/磁盘静态资产（`/_nuxt/*`、`/_next/static/*`、`/favicon.ico` 走 `ciallo-static` 直出 `ETag`/`304`/`br`），API 前缀（`/api/*`、`/_mcp`、`/openapi.json`）走 MoonBit 原生 9 阶段路由，页面请求交由 `SsrBundle` 调度。
+     - 定义统一 `SsrEngine` Trait：`async fn render(Self, req : @http.Request, ctx : SsrRenderContext) -> @http.Response raise SsrError`（`ciallo-ssr-rabbita` 与 `ciallo-ssr-qjs` 均实现该 Trait，共享全部下游路由规则与缓存基建）。
+     - **静态与动态分流管线**：优先匹配内嵌/磁盘静态资产（`/_rabbita/*`、`/_nuxt/*`、`/_next/static/*`、`/favicon.ico` 走 `ciallo-static` 直出 `ETag`/`304`/`br`），API 前缀（`/api/*`、`/_mcp`、`/openapi.json`）走 MoonBit 原生 9 阶段路由，页面请求交由 `SsrBundle` 调度。
      - **Nitro 风格 `SsrRouteRules`**：按 `UrlPattern` 配置路由级渲染策略——`Prerender`（构建期静态 HTML）、`Swr(ttl_secs~, stale_while_revalidate_secs~)`（基于 `@runtime.KvStore` + `SingleFlight` 实现毫秒级响应与后台 `exec_ctx.wait_until` 静默再生）、`Dynamic`（实时 SSR，自动透传 `Set-Cookie` 与流式 `Body::Stream`）、`Spa`（直出壳 HTML）。
-     - **进程内 Loopback RPC 桥接**：向 SSR 引擎暴露 `dispatch_internal(req : @http.Request) -> @http.Response` 回调，自动继承外层请求的 W3C `traceparent`、`Cookie` 与 `Authorization` 请求头，前端 `useFetch('/api/posts')` 直接在内存调用 `app.fetch` 零序列化往返。
-     - **开发态 HMR 桥接（`DevProxyEngine`）**：开发阶段无需每次改 Vue/TSX 都重编字节码！启动 `moon run cmd/server` 时配置 `SsrMode::DevProxy("http://localhost:5173")`，兼容 [Vite 6 `FetchableDevEnvironment`](https://vite.dev/guide/api-environment-frameworks) 与 `nuxt dev` / `vinext dev`，享受毫秒级前端热更新；生产构建切换为 `SsrMode::Embedded(qjs_engine)`。
-   - **JS / Edge 目标零开销适配器**：在 `--target js` 下内置 `JsNativeModuleEngine`，直接桥接 `worker.mjs` / Bun / Node 导入的前端 ESM `entry.fetch(jsReq, env, ctx)`，在 V8 / JavaScriptCore JIT 上满速运行。
+     - **进程内 Loopback RPC 桥接**：向 SSR 引擎暴露 `dispatch_internal(req : @http.Request) -> @http.Response` 回调，自动继承外层请求的 W3C `traceparent`、`Cookie` 与 `Authorization` 请求头，SSR 内部数据请求直接在内存调用 `app.fetch` 零序列化往返。
+     - **开发态 HMR 桥接（`DevProxyEngine`）**：开发阶段支持代理至 `warren dev` / [Vite 6 `FetchableDevEnvironment`](https://vite.dev/guide/api-environment-frameworks) / `nuxt dev` / `vinext dev` 享受毫秒级热更新；生产构建切换为内嵌原生引擎。
+     - **JS / Edge 目标零开销适配器（`JsNativeModuleEngine`）**：在 `--target js` 下直接桥接 Cloudflare Workers / Bun / Node 导入的前端 ESM `entry.fetch(jsReq, env, ctx)`，在 V8 / JavaScriptCore JIT 上满速运行。
 
-2. **`packages/ssr-qjs` → `unmbt/ciallo-ssr-qjs`（Tier 2 · `--target native` 专属 SSR 引擎 + 字节码打包 CLI）**
+2. **`packages/ssr-rabbita` → `unmbt/ciallo-ssr-rabbita`（Tier 2 · 支持 `native` / `js` / `wasm` 三目标的纯 MoonBit 零 QuickJS 引擎）**
+   - **定位**：100% 纯 MoonBit 全栈同构渲染桥接包，仅导入 `moonbit-community/rabbita` 与 `moonbit-community/rabbita/html`（**不导入** `rabbita/server`，零 `moonback` 依赖，零 QuickJS/C 依赖）。
+   - **核心职责**：
+     - 提供三目标通用的 **`RabbitaPageEngine`**（基于 Ciallo 强类型异步 Loader + `@html.Html::render_to_string` 同步 VDOM 序列化 + 防 XSS 转义初始状态 `<script id="__ciallo_state__" type="application/json">` 注入）。
+     - 在 `#cfg(not(target="js"))`（`native` + `wasm`）下可选提供 **`RabbitaAppEngine`**（封装 `rabbita` 原生 `@rabbita.App::render(url~, head~, timeout~)`，自动生成 `<script id="__rabbita_transcript__">` 对接客户端 `App::hydrate()`），并在包内局部消化 `-alert_unstable`，确保上层业务工程 `moon check --deny-warn` 零警告通过。
+
+3. **`packages/ssr-qjs` → `unmbt/ciallo-ssr-qjs`（Tier 2 · `--target native` 专属 QuickJS SSR 引擎 + 字节码打包 CLI）**
    - **定位**：基于 [`unmbt/quickjs`](https://mooncakes.io/docs/unmbt/quickjs)（`+native`）封装的 SSR 运行时池、WinterCG 宿主适配层与单文件原生打包工具链，**不在 `ciallo` 仓内重复 vendor QuickJS C 源码**。
    - **`unmbt/quickjs` 复用与上游协同扩展清单**：
      - **直接复用的现有能力**（`unmbt/quickjs` 当前公开 API）：`Runtime`（`new`、`destroy`、`new_context`、`set_memory_limit`、`set_max_stack_size`、`set_gc_threshold`、`run_gc`、`is_job_pending`、`execute_pending_job`）、`Context`（`eval` 含 `eval_type_module`/`eval_flag_compile_only`、`parse_json`、`json_stringify`、`global_object`、`exception_message`）与 `Value`（属性/数组索引读写与类型转换）；且该包仅编译精简 QuickJS 核心源码（不引入 `quickjs-libc.c` 的 `os`/`std` 文件与进程权限），天然具备强沙箱安全性。
-     - **需向 `unmbt/quickjs` 上游补齐的 4 组最小扩展原语**（作为 P3-3 前置项提交至 [`unmbt/moonbit-quickjs`](https://github.com/unmbt/moonbit-quickjs)）：
+     - **需向 `unmbt/quickjs` 上游补齐的 4 组最小扩展原语**（作为 P3-4 前置项提交至 [`unmbt/moonbit-quickjs`](https://github.com/unmbt/moonbit-quickjs)）：
        1. **字节码编解码**：`write_object_bytecode`（`JS_WriteObject` + `JS_WRITE_OBJ_BYTECODE`）、`read_object_bytecode`（`JS_ReadObject` + `JS_READ_OBJ_BYTECODE` / `JS_READ_OBJ_ROM_DATA`）与 `eval_function`（`JS_EvalFunction`）；
        2. **模块加载器钩子**：`Runtime::set_module_loader`（映射 `JS_SetModuleLoaderFunc`，支持按规范化路径查表加载预编译模块字节码）；
        3. **执行超时中断器**：`Runtime::set_interrupt_handler`（映射 `JS_SetInterruptHandler`，用于死循环强行中断）；
@@ -232,9 +244,65 @@
    - **包内目录结构**：
      - `qjs_worker.mbt` / `qjs_pool.mbt`：基于 `@quickjs.Runtime` / `@quickjs.Context` 封装 `QjsWorker`、`Pool[QjsWorker]` 与 `QjsSsrEngine`，严格遵守 `unmbt/quickjs` 的显式生命周期约束（先 `Value::destroy()` -> 再 `Context::destroy()` -> 最后 `Runtime::destroy()`）。
      - `wintercg_bootstrap.js`（预编译为内置字节码）：超轻量纯 JS WinterCG 标准层（`Headers`、`Request`、`Response`、`URL`、`URLSearchParams`、`TextEncoder`/`TextDecoder`、`ReadableStream`/`TransformStream`、`AbortController`、`console`、`crypto.getRandomValues`），底层重活（UTF-8、SHA-256/HMAC、随机熵、URL 解析、内部 `fetch`）通过 `unmbt/quickjs` 宿主回调桥接回 MoonBit 原生实现，避免在解释器里跑慢速纯 JS 编码逻辑！
-     - `cmd/ciallo-qjs-pack/`：构建期 CLI 工具（与运行时锁定**同一版本** `unmbt/quickjs` 依赖），负责把前端构建目录一键转换为可编译进 Native 二进制的字节码模块表与压缩静态资产包。
+     - `cmd/ciallo-qjs-pack/`：构建期 CLI 工具（与运行时锁定**同一版本** `unmbt/quickjs` 依赖），负责把前端构建目录一键转换为可编译进 Native 二进制的字节码模块表与压缩静态资产包（同时支持仅打包纯静态资产目录供 `ciallo-ssr-rabbita` 单二进制内嵌复用）。
 
-### 5.3 `unmbt/quickjs` 与 MoonBit `core/async` 深度协同机制
+### 5.3 轨道 A 深度设计：`unmbt/ciallo-ssr-rabbita` 零 QuickJS 纯 MoonBit 全栈闭环
+
+#### 1. 双渲染模式协同设计（兼顾三目标同构与原生水合）
+- **模式 A（推荐默认）：`RabbitaPageEngine` —— Ciallo 原生 Loader + `@html.Html::render_to_string` 同步极速直出**
+  - **执行链路**：请求进入 `ciallo` 9 阶段管线（直接复用 `SessionBundle`/`Jwt` 鉴权、`Context`、ORM/Redis 连接池） -> 路由 Loader 在 `core/async` 协程中直接查询数据库产出强类型 `Props : ToJson + FromJson` -> 调用同源 `.mbt` 视图函数 `render_view(props)` 构造 `@html.Html` 树 -> 调用全目标纯同步 `@html.Html::render_to_string()` 输出 HTML，并将 `Props` 经斜杠转义（`</script>` -> `<\/script>`，对齐 `rabbita` `escape_slash=true` 安全语义）注入 `<script id="__ciallo_state__" type="application/json">`。
+  - **核心优势**：① **零虚拟机的原生机器码速度**（单次页面序列化 `< 50µs`）；② **零双事件循环干扰**（完全不触发 `moonbitlang/async` 调度器，也无需像 `rabbita/http` 那样在 SSR 期间再发一次本机 Loopback HTTP 请求）；③ **`native` + `js`（Cloudflare Workers / Bun）+ `wasm` 三目标 100% 源码同构**！
+- **模式 B（可选增强）：`RabbitaAppEngine` —— 原生 `#cfg(not(target="js"))` `App::render` 自动 Transcript 模式**
+  - 针对已有重度使用 `rabbita` `create_resource` + `@http.get` 的现成 TEA 应用，在 `native`/`wasm` 下封装 `@rabbita.new(component).render(url~, head~, timeout~)`，服务端自动排空异步资源请求并生成 `<script id="__rabbita_transcript__">`，客户端零改动执行 `@rabbita.new(component).hydrate()`。
+
+#### 2. 端到端纯 MoonBit 全栈同源示例（`examples/fullstack-rabbita`）
+```moonbit
+// 1. 前后端共享包（shared_ui/post_page.mbt，同时编译至 native/wasm 与前端 js）
+#ciallo.schema
+#derive(ToJson, FromJson, Eq, Debug)
+pub(all) struct PostPageProps {
+  posts : Array[PostDto]
+  initial_filter : String
+}
+
+pub fn post_page_app(props : PostPageProps) -> @rabbita.App {
+  @rabbita.elmish(
+    model=init_model(props),
+    update=update_post_page,
+    view=view_post_page,
+  )
+}
+
+// 2. 服务端入口（cmd/server/main.mbt —— 零 QuickJS、零 Node.js！）
+let page_engine = @ssr_rabbita.RabbitaPageEngine::new(
+  client_entry="/assets/client.js",
+  stylesheets=["/assets/styles.css"],
+)
+..route("/posts", ctx => {
+  let posts = post_repo.list_recent(ctx) // 直接进程内查库，零 HTTP 往返！
+  let props = PostPageProps::{ posts, initial_filter: "all" }
+  @ssr_rabbita.render_page(props, view=p => view_post_page_initial(p))
+})
+
+let fullstack_app = api_app.use_bundle(
+  @ssr.SsrBundle::SsrBundle(
+    engine=page_engine,
+    assets=embedded_rabbita_assets(), // 编译进二进制的 client.js (.br/.gz) + styles.css
+    api_prefixes=["/api", "/_mcp", "/openapi.json"],
+    route_rules=[@ssr.SsrRouteRule::swr("/posts", ttl_secs=30, stale_secs=120)],
+  ),
+)
+@ciallo_native.serve(fullstack_app)
+
+// 3. 浏览器客户端入口（cmd/browser/main.mbt，moon build --target js --release）
+fn main {
+  let props : PostPageProps = @ssr_rabbita.read_initial_state()
+  post_page_app(props).mount("app") // 或对接 HydrationHost 原地水合
+}
+```
+- **纯 MoonBit 单二进制打包流水线**：① `moon build -C web_client --target js --release` 产出精简 `client.js`；② `ciallo-qjs-pack --public-dir ./web_client/dist --assets-only` 生成预压缩 `.br`/`.gz` 的 `MemoryAssetSource` `.mbt` 文件；③ `moon build --target native --release` 直接产出**零任何 JS 引擎体积开销**的纯原生全栈单可执行文件！
+
+### 5.4 轨道 B 深度设计：`unmbt/quickjs` 与 MoonBit `core/async` 深度协同机制
 
 #### 1. 跨边界低拷贝消息协议与流式 SSR（React Suspense / Vue `renderToWebStream`）
 在 QuickJS 与 MoonBit 之间切忌频繁跨边界逐个读取 JS 对象属性。设计扁平化二进制/数组帧交换：
@@ -264,7 +332,7 @@ pub(all) struct QjsPoolOptions {
 ```
 - **安全护栏**：`QjsWorker` 初始化时直接调用 `@quickjs.Runtime::set_memory_limit`、`set_max_stack_size`（`unmbt/quickjs` 已内置）及扩展的 `set_interrupt_handler` 施加硬限额；一旦某个畸形前端组件陷入 `while(true){}` 死循环，中断器在到期瞬间强制令解释器抛出不可捕获异常，由 `Pool` 自动 `mark_tainted` 并按 `Value -> Context -> Runtime` 顺序安全 `destroy()` 后重建干净实例，返回标准 `504 Gateway Timeout` `ProblemDetails`。
 
-### 5.4 前端产物转字节码并打包进 Native 的端到端构建流水线
+### 5.5 轨道 B 构建流水线：前端产物转 QuickJS 字节码并打包进 Native
 
 无论是 **Nuxt 3/4**、**Next.js（经 Vinext）** 还是 **React/Vue + Vite SSR**，统一收敛为四步自动化流水线（可写入 `moon.mod` `rule` / `Justfile`）：
 
@@ -310,10 +378,11 @@ pub(all) struct QjsPoolOptions {
 4. **Step 4 — 编译产出单文件原生可执行程序**：
    - 执行 `moon build --target native --release`，产出的单个可执行文件即同时包含：**MoonBit 高并发 HTTP/WS 服务器 + 9 阶段强类型 API + OpenAPI/MCP Server + SQLite/PG/Redis 驱动 + `unmbt/quickjs` 引擎 + Nuxt/Next 全量预编译字节码 + 预压缩前端静态资源**，拷贝到任意裸机或 `FROM scratch` / `distroless` 容器即可零 Node.js 依赖瞬间启动！
 
-### 5.5 进阶全栈契约闭环：`ciallo-eden` 与 SSR 无缝类型打通
+### 5.6 进阶全栈契约闭环：纯 MoonBit DTO 同源共享与 `ciallo-eden` TS 类型打通
 
-由于后端已有 `ciallo-gen eden --target ts` 自动从 `openapi.json` 生成零依赖 TypeScript 客户端 `api.client.ts`（底层接收自定义 `fetch` 实现）：
-- 在 Nuxt 插件（`plugins/ciallo.ts`）或 Next/Vinext Server Component 工具函数中，只需一行代码即可初始化端到端强类型客户端：
+双轨 SSR 在端到端类型安全上各有最佳契合点：
+- **轨道 A（`ciallo-ssr-rabbita` 纯 MoonBit 同源零生成）**：前后端共享同一个 `moon.work` 内的 `#ciallo.schema` MoonBit DTO 包（同时支持 `wasm-gc` / `js` / `native` / `wasm` 四目标），Rabbita 组件后续交互也可直接通过 `ciallo-gen eden --target mbt` 生成的强类型 MoonBit 客户端调用 `/api/*`，100% 零跨语言胶水。
+- **轨道 B（`ciallo-ssr-qjs` + `ciallo-eden --target ts`）**：由于后端已有 `ciallo-gen eden --target ts` 自动从 `openapi.json` 生成零依赖 TypeScript 客户端 `api.client.ts`（底层接收自定义 `fetch` 实现），在 Nuxt 插件（`plugins/ciallo.ts`）或 Next/Vinext Server Component 工具函数中只需一行代码即可打通：
   ```ts
   // 前端 SSR 与浏览器端 100% 共享同一套强类型 SDK！
   // 在 SSR (QuickJS / CF Worker) 内自动命中进程内零网络开销 App::fetch；在浏览器水合后自动走标准 HTTP fetch
@@ -322,7 +391,7 @@ pub(all) struct QjsPoolOptions {
     fetch: globalThis.fetch,
   });
   ```
-- 由此形成 **MoonBit `#ciallo.schema` DTO -> `openapi.json` -> `eden` TypeScript SDK -> Nuxt/Vinext SSR（编译为 QuickJS 字节码）-> 进程内直调 MoonBit Handler** 的完整闭环，既有 Rust/Go 级单文件原生部署体验，又保留 Vue/React 全生态现代 UI 开发效率。
+- 由此形成 **「追求极致体积与纯血 MoonBit 体验选 `ciallo-ssr-rabbita`，复用 Vue/React 生态选 `ciallo-ssr-qjs`，底层共享同一套 `ciallo-ssr` 缓存/静态/内调管线」** 的完整全栈版图。
 
 ## 六、分阶段落地与验收门禁路线图
 
@@ -331,7 +400,7 @@ pub(all) struct QjsPoolOptions {
 | **Sprint 1（第 1 周）** | 完成 **P0-1 ~ P0-7** 全部细节与安全补丁 | ① `ciallo-redis` Native TLS + ACL + RESP3 Push 并发混发单测全绿；② `adapter-native` 满连接取消零 FD 泄漏、空闲超时自动回收、`trusted_proxy_hops=1` 拦截伪造首跳单测全绿；③ `kit-otel` 404/422 Span 非零耗时与定时刷出单测通过；④ `webstd` `__Host-` / `__Secure-` RFC 6265bis 矩阵四目标全绿 |
 | **Sprint 2（第 2 周）** | 交付 `ciallo-static`、`ciallo-compress` 及 `kit-security`/`gen`/`orm` P1 升级 | ① 静态资产 `ETag` `304`、`Range`/`If-Range` `206`/`416`、路径穿越拦截四目标/三目标测试全绿；② `JWKS` 验签轮换、`Sec-Fetch-Site` + 表单 `_csrf` 与加密 `SessionBundle` 单测全绿；③ `#ciallo.schema` 带载荷枚举通过 `eden` TS/MBT 双端严格类型检查 |
 | **Sprint 3（第 3 周）** | 落地 **P2-1 ~ P2-4** 全链路性能优化并补齐基准回归 | ① `moon bench` 验证 `driver-sqlite` 写事务 QPS 提升 ≥ 5x 且 `SQLITE_BUSY` 期间不阻塞并行 HTTP ping 协程；② `NativeHttpClient` 连续 100 次同源请求仅建立 1 条底层连接；③ 全仓 `moon check --deny-warn` 零警告 |
-| **Sprint 4（第 4–5 周）** | 落盘 ADR-017，交付 `unmbt/ciallo-ssr`、`unmbt/ciallo-ssr-qjs`、`ciallo-qjs-pack` 与 `examples/fullstack-ssr` | ① Windows（MSVC/MinGW）+ Linux + macOS 三端 `moon test --target native packages/ssr-qjs` 全绿（含死循环中断、内存上限驱逐、流式 `ReadableStream` SSR 与 `http://ciallo.internal` 零网络内调）；② Nuxt 4 示例经 `ciallo-qjs-pack` 编译进单文件 Native 二进制后冷启动 `< 5ms`、静态 `.br` 命中 `304`、SSR 首屏与客户端 Hydration 零报错，且同一业务包在 Cloudflare Workers ESM 下同构运行通过 |
+| **Sprint 4（第 4–5 周）** | 落盘 ADR-017，交付 `unmbt/ciallo-ssr`、`unmbt/ciallo-ssr-rabbita`、`unmbt/ciallo-ssr-qjs`、`ciallo-qjs-pack` 及双轨全栈示例 | ① `packages/ssr-rabbita` 在 `native` + `js`（CF Workers）+ `wasm` 三目标测试全绿（含 `</script>` 状态转义防 XSS、零 JS 引擎单二进制直出 `< 100µs` 与浏览器端挂载水合）；② Windows（MSVC/MinGW）+ Linux + macOS 三端 `moon test --target native packages/ssr-qjs` 全绿（含死循环中断、内存上限驱逐、流式 `ReadableStream` SSR 与 `http://ciallo.internal` 零网络内调）；③ Nuxt 4 示例经 `ciallo-qjs-pack` 编译进单文件 Native 二进制冷启动 `< 5ms`、静态 `.br` 命中 `304` 且 CF Workers 同构运行通过 |
 
 ## 七、参考规范与外部技术资料
 
@@ -339,17 +408,18 @@ pub(all) struct QjsPoolOptions {
 2. [HTTP If-Range Header & Partial Content Specification Guide](https://http.dev/if-range)
 3. [RFC 6265bis Cookie Name Prefixes (`__Host-` / `__Secure-`) Security Guide](https://digital-supporter.net/security/guide/cookie-prefix.php)
 4. [MDN Web Docs — Fetch Metadata Request Headers (`Sec-Fetch-Site`)](https://developer.mozilla.org/ja/docs/Glossary/Fetch_metadata_request_header)
-5. [`unmbt/quickjs` — MoonBit QuickJS Native Bindings Documentation (`mooncakes.io`)](https://mooncakes.io/docs/unmbt/quickjs)
-6. [`unmbt/moonbit-quickjs` — Upstream Source Repository](https://github.com/unmbt/moonbit-quickjs)
-7. [QuickJS Bytecode Trust Boundary & Security Policy](https://github.com/wasmerio/quickjs/security)
-8. [QuickJS-NG Issue #977 — Bytecode Serialization Boundaries in `JS_WriteObject`](https://github.com/quickjs-ng/quickjs/issues/977)
-9. [rquickjs & AWS LLRT WinterCG Modules Ecosystem](https://docs.rs/crate/rquickjs/latest/source/README.md)
-10. [Nitro Server Configuration & Output Directory Architecture](https://nitro.build/docs/configuration)
-11. [Cloudflare Workers — Nuxt & Nitro Module Preset Migration Guide](https://developers.cloudflare.com/workers/static-assets/migration-guides/vercel-to-workers/nuxt/)
-12. [Cloudflare Unenv — Combining Polyfills and Native Runtime APIs](https://blog.cloudflare.com/more-npm-packages-on-cloudflare-workers-combining-polyfills-and-native-code/)
-13. [Cloudflare Vinext — Next.js App & Pages Router Reimplemented on Vite for WinterCG](https://github.com/cloudflare/vinext)
-14. [Introducing Vinext 1.0 — Portable Next.js Applications](https://blog.cloudflare.com/vinext-nextjs-on-vite/)
-15. [Vite 6 Environment API for Frameworks (`FetchableDevEnvironment`)](https://vite.dev/guide/api-environment-frameworks)
-16. [Hono + Vite Full-Stack SSR Architecture](https://hono.dev/docs/getting-started/cloudflare-workers-vite)
-17. [A Guide to MoonBit C-FFI (`native-stub`, `moonbit_make_external_object`)](https://www.moonbitlang.com/pearls/moonbit-cffi)
-18. [MoonBit Official FFI Documentation (`#borrow` & Memory Management)](https://docs.moonbitlang.com/ja/stable/language/ffi.html)
+5. [`moonbit-community/rabbita` — Functional Web UI Framework for MoonBit (TEA, `Html::render_to_string`, `App::render` & `App::hydrate`)](https://github.com/moonbit-community/rabbita)
+6. [`unmbt/quickjs` — MoonBit QuickJS Native Bindings Documentation (`mooncakes.io`)](https://mooncakes.io/docs/unmbt/quickjs)
+7. [`unmbt/moonbit-quickjs` — Upstream Source Repository](https://github.com/unmbt/moonbit-quickjs)
+8. [QuickJS Bytecode Trust Boundary & Security Policy](https://github.com/wasmerio/quickjs/security)
+9. [QuickJS-NG Issue #977 — Bytecode Serialization Boundaries in `JS_WriteObject`](https://github.com/quickjs-ng/quickjs/issues/977)
+10. [rquickjs & AWS LLRT WinterCG Modules Ecosystem](https://docs.rs/crate/rquickjs/latest/source/README.md)
+11. [Nitro Server Configuration & Output Directory Architecture](https://nitro.build/docs/configuration)
+12. [Cloudflare Workers — Nuxt & Nitro Module Preset Migration Guide](https://developers.cloudflare.com/workers/static-assets/migration-guides/vercel-to-workers/nuxt/)
+13. [Cloudflare Unenv — Combining Polyfills and Native Runtime APIs](https://blog.cloudflare.com/more-npm-packages-on-cloudflare-workers-combining-polyfills-and-native-code/)
+14. [Cloudflare Vinext — Next.js App & Pages Router Reimplemented on Vite for WinterCG](https://github.com/cloudflare/vinext)
+15. [Introducing Vinext 1.0 — Portable Next.js Applications](https://blog.cloudflare.com/vinext-nextjs-on-vite/)
+16. [Vite 6 Environment API for Frameworks (`FetchableDevEnvironment`)](https://vite.dev/guide/api-environment-frameworks)
+17. [Hono + Vite Full-Stack SSR Architecture](https://hono.dev/docs/getting-started/cloudflare-workers-vite)
+18. [A Guide to MoonBit C-FFI (`native-stub`, `moonbit_make_external_object`)](https://www.moonbitlang.com/pearls/moonbit-cffi)
+19. [MoonBit Official FFI Documentation (`#borrow` & Memory Management)](https://docs.moonbitlang.com/ja/stable/language/ffi.html)

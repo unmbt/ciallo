@@ -22,6 +22,22 @@ pub(open) trait SqlDriver {
   ] raise @codec.DataError
   async fn execute(Self, sql : String, params : Array[@schema.SqlValue]) -> ExecResult raise @codec.DataError
   async fn begin_tx(Self) -> &SqlTx raise @codec.DataError
+  async fn acquire_advisory_lock(Self, lock_id : Int64) -> (async () -> Unit) raise @codec.DataError = _
+}
+
+///|
+impl SqlDriver with fn acquire_advisory_lock(self, lock_id) -> (async () -> Unit) raise @codec.DataError {
+  match self.dialect() {
+    @dialect.DialectKind::Postgres => {
+      ignore(self.query_rows("SELECT pg_advisory_lock(\{lock_id})", []))
+      () => {
+        ignore(self.query_rows("SELECT pg_advisory_unlock(\{lock_id})", [])) catch {
+          _ => ()
+        }
+      }
+    }
+    _ => () => ()
+  }
 }
 
 ///|

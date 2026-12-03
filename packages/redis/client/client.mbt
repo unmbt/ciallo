@@ -11,6 +11,7 @@ pub(open) trait RedisTransport {
 pub(all) struct RedisConfig {
   host : String
   port : Int32
+  username : String?
   password : String?
   db : Int32
   protocol_version : Int32
@@ -23,6 +24,7 @@ pub(all) struct RedisConfig {
 pub fn RedisConfig::RedisConfig(
   host~ : String = "127.0.0.1",
   port~ : Int32 = 6379,
+  username? : String,
   password? : String,
   db~ : Int32 = 0,
   protocol_version~ : Int32 = 3,
@@ -33,6 +35,7 @@ pub fn RedisConfig::RedisConfig(
   {
     host,
     port,
+    username,
     password,
     db,
     protocol_version,
@@ -63,6 +66,7 @@ pub struct RedisClient {
   priv config : RedisConfig
   priv transport : &RedisTransport
   priv telemetry : @telemetry.TelemetryConfig
+  priv on_push : ((Array[@resp.RespValue]) -> Unit)?
   priv pending : Array[PendingItem]
   priv mut flushing : Bool
   priv mut closed : Bool
@@ -74,11 +78,13 @@ pub fn RedisClient::from_transport(
   transport : &RedisTransport,
   config~ : RedisConfig = RedisConfig::RedisConfig(),
   telemetry~ : @telemetry.TelemetryConfig = @telemetry.TelemetryConfig::TelemetryConfig(),
+  on_push? : (Array[@resp.RespValue]) -> Unit,
 ) -> RedisClient {
   {
     config,
     transport,
     telemetry,
+    on_push,
     pending: [],
     flushing: false,
     closed: false,
@@ -87,18 +93,21 @@ pub fn RedisClient::from_transport(
 }
 
 ///|
-pub async fn RedisClient::connect(
-  config~ : RedisConfig = RedisConfig::RedisConfig(),
-  telemetry~ : @telemetry.TelemetryConfig = @telemetry.TelemetryConfig::TelemetryConfig(),
-) -> RedisClient raise @codec.DataError {
-  let transport = open_tcp_transport(config)
-  let client = RedisClient::from_transport(transport, config~, telemetry~)
+async fn perform_redis_handshake(
+  client : RedisClient,
+  config : RedisConfig,
+) -> Unit raise @codec.DataError {
+  let effective_user : String? = match config.username {
+    Some(u) if !u.is_empty() => Some(u)
+    _ => None
+  }
   if config.protocol_version >= 3 {
     let args : Array[Bytes] = [b"HELLO", b"3"]
     match config.password {
       Some(pw) => {
+        let user = effective_user.unwrap_or("default")
         args.push(b"AUTH")
-        args.push(b"default")
+        args.push(@utf8.encode(user))
         args.push(@utf8.encode(pw))
       }
       None => ()
@@ -106,7 +115,18 @@ pub async fn RedisClient::connect(
     ignore(client.send_command(args))
   } else {
     match config.password {
-      Some(pw) => ignore(client.send_command([b"AUTH", @utf8.encode(pw)]))
+      Some(pw) =>
+        match effective_user {
+          Some(user) =>
+            ignore(
+              client.send_command([
+                b"AUTH",
+                @utf8.encode(user),
+                @utf8.encode(pw),
+              ]),
+            )
+          None => ignore(client.send_command([b"AUTH", @utf8.encode(pw)]))
+        }
       None => ()
     }
   }
@@ -115,6 +135,25 @@ pub async fn RedisClient::connect(
       client.send_command([b"SELECT", @utf8.encode(config.db.to_string())]),
     )
   }
+}
+
+///|
+pub async fn RedisClient::connect(
+  config~ : RedisConfig = RedisConfig::RedisConfig(),
+  telemetry~ : @telemetry.TelemetryConfig = @telemetry.TelemetryConfig::TelemetryConfig(),
+  on_push? : (Array[@resp.RespValue]) -> Unit,
+) -> RedisClient raise @codec.DataError {
+  let transport = open_tcp_transport(config)
+  errdefer (@async.protect_from_cancel(() => transport.close()) catch {
+    _ => ()
+  })
+  let client = RedisClient::from_transport(
+    transport,
+    config~,
+    telemetry~,
+    on_push?,
+  )
+  perform_redis_handshake(client, config)
   client
 }
 
@@ -134,6 +173,23 @@ pub async fn RedisClient::single_flight(
   loader : async () -> String,
 ) -> String {
   self.sf.do_once(full_key, loader)
+}
+
+///|
+async fn RedisClient::recv_command_reply(
+  self : RedisClient,
+) -> @resp.RespValue raise @codec.DataError {
+  for ;; {
+    let frame = self.transport.recv_resp()
+    match frame {
+      @resp.RespValue::Push(items) =>
+        match self.on_push {
+          Some(cb) => cb(items)
+          None => ()
+        }
+      other => return other
+    }
+  }
 }
 
 ///|
@@ -182,7 +238,7 @@ async fn RedisClient::drive_flush_loop(self : RedisClient) -> Unit noraise {
           let item = batch[i]
           if item.expected_replies == 1 {
             let r : Result[@resp.RespValue, @codec.DataError] = Ok(
-              self.transport.recv_resp(),
+              self.recv_command_reply(),
             ) catch {
               e => Err(e)
             }
@@ -204,7 +260,7 @@ async fn RedisClient::drive_flush_loop(self : RedisClient) -> Unit noraise {
             let mut failed_err : @codec.DataError? = None
             for _ in 0..<item.expected_replies {
               let r : Result[@resp.RespValue, @codec.DataError] = Ok(
-                self.transport.recv_resp(),
+                self.recv_command_reply(),
               ) catch {
                 e => Err(e)
               }
@@ -815,33 +871,9 @@ pub async fn RedisClient::connect_pubsub(
     transport,
     config=self.config,
     telemetry=self.telemetry,
+    on_push?=self.on_push,
   )
-  if self.config.protocol_version >= 3 {
-    let args : Array[Bytes] = [b"HELLO", b"3"]
-    match self.config.password {
-      Some(pw) => {
-        args.push(b"AUTH")
-        args.push(b"default")
-        args.push(@utf8.encode(pw))
-      }
-      None => ()
-    }
-    ignore(handshake_client.send_command(args))
-  } else {
-    match self.config.password {
-      Some(pw) =>
-        ignore(handshake_client.send_command([b"AUTH", @utf8.encode(pw)]))
-      None => ()
-    }
-  }
-  if self.config.db > 0 {
-    ignore(
-      handshake_client.send_command([
-        b"SELECT",
-        @utf8.encode(self.config.db.to_string()),
-      ]),
-    )
-  }
+  perform_redis_handshake(handshake_client, self.config)
   RedisPubSub::from_transport(transport)
 }
 

@@ -399,3 +399,70 @@ async test "PgDriver SQL UniqueViolation does not taint pooled connection or fir
   assert_eq(open_count.val, 1)
   assert_eq(cancel_count.val, 0)
 }
+
+///|
+async test "PgDriver::acquire_advisory_lock uses dedicated session, unlocks idempotently, and never deadlocks max_connections=1" {
+  let open_count = Ref(0)
+  let lock_sqls : Array[String] = []
+  let connector = @pg.PgConnector::PgConnector(open=_cfg => {
+    let conn_idx = open_count.val
+    open_count.val += 1
+    let step = Ref(0)
+    let t = @pg.MockPgTransport::MockPgTransport(responder=frame => {
+      if step.val == 0 {
+        step.val = 1
+        return [
+          join_bytes([msg_auth_ok(), msg_backend_key(10, 20), msg_ready(b'I')]),
+        ]
+      }
+      if frame.length() > 5 && frame[0] == b'Q' {
+        let sql = @utf8.decode(frame[5:frame.length() - 1]) catch { _ => "" }
+        return [join_bytes([msg_command_complete(sql), msg_ready(b'T')])]
+      }
+      if frame.length() > 5 && frame[0] == b'P' {
+        // Parse frame: 'P' + len(4) + stmt_name\0 + query\0
+        let mut z1 = 5
+        while z1 < frame.length() && frame[z1] != b'\x00' {
+          z1 += 1
+        }
+        let q_start = z1 + 1
+        let mut z2 = q_start
+        while z2 < frame.length() && frame[z2] != b'\x00' {
+          z2 += 1
+        }
+        let sql = @utf8.decode(frame[q_start:z2]) catch { _ => "" }
+        lock_sqls.push("\{conn_idx}:\{sql}")
+      }
+      [
+        join_bytes([
+          msg_parse_complete(),
+          server_frame(b'n', []),
+          msg_bind_complete(),
+          msg_command_complete("SELECT 1"),
+          msg_ready(b'I'),
+        ]),
+      ]
+    })
+    t as &@pg.PgTransport
+  })
+  let driver = @pg.PgDriver::with_connector(
+    @pg.PgConfig::PgConfig(
+      ssl_mode=@pg.SslMode::Disable,
+      pool=@pool.PoolConfig::PoolConfig(max_connections=1),
+    ),
+    connector,
+  )
+  defer @async.protect_from_cancel(() => driver.close())
+
+  // Acquire advisory lock on dedicated connection 0, then begin_tx on connection 1 (must NOT deadlock max_connections=1!)
+  let unlock = @driver.SqlDriver::acquire_advisory_lock(driver, 42L)
+  let tx = @driver.SqlDriver::begin_tx(driver)
+  tx.commit()
+  // Unlock twice to prove idempotency; unlock MUST run on the exact same dedicated session (conn 0)
+  unlock()
+  unlock()
+  assert_eq(open_count.val, 2)
+  assert_eq(lock_sqls, [
+    "0:SELECT pg_advisory_lock(42)", "0:SELECT pg_advisory_unlock(42)",
+  ])
+}

@@ -84,7 +84,91 @@ pub async fn run_readiness_probes(
 }
 
 ///|
-/// Mounts `/healthz`, parallel timeout-guarded `/readyz`, OpenMetrics `/metrics`,
+fn parse_q_weight(params : Array[String]) -> Double {
+  for p in params {
+    let trimmed = p.trim().to_owned()
+    match trimmed.find("=") {
+      Some(eq_idx) =>
+        if trimmed[:eq_idx].trim().to_lower() == "q" {
+          let val = @string.parse_double(trimmed[eq_idx + 1:].trim()) catch {
+            _ => return 0.0
+          }
+          if val.is_nan() || val < 0.0 {
+            return 0.0
+          } else if val > 1.0 {
+            return 1.0
+          } else {
+            return val
+          }
+        }
+      None => ()
+    }
+  }
+  1.0
+}
+
+///|
+fn max_opt_q(cur : Double?, incoming : Double) -> Double? {
+  match cur {
+    Some(prev) => Some(if incoming > prev { incoming } else { prev })
+    None => Some(incoming)
+  }
+}
+
+///|
+fn prefers_prometheus_text(accept_header : String?) -> Bool {
+  match accept_header {
+    None => false
+    Some(raw) if raw.trim().is_empty() => false
+    Some(raw) => {
+      let mut om_exact : Double? = None
+      let mut prom_exact : Double? = None
+      let mut text_wild : Double? = None
+      let mut any_wild : Double? = None
+      for item in raw.split(",") {
+        let parts : Array[String] = []
+        for p in item.split(";") {
+          parts.push(p.trim().to_owned())
+        }
+        if parts.is_empty() {
+          continue
+        }
+        let media = parts[0].to_lower()
+        let param_slice : Array[String] = []
+        for i in 1..<parts.length() {
+          param_slice.push(parts[i])
+        }
+        let q = parse_q_weight(param_slice)
+        if media == "application/openmetrics-text" {
+          om_exact = max_opt_q(om_exact, q)
+        } else if media == "text/plain" {
+          prom_exact = max_opt_q(prom_exact, q)
+        } else if media == "text/*" {
+          text_wild = max_opt_q(text_wild, q)
+        } else if media == "*/*" {
+          any_wild = max_opt_q(any_wild, q)
+        }
+      }
+      // RFC 9110 specificity: exact media type > type/* > */*
+      let eff_om = match om_exact {
+        Some(q) => q
+        None => any_wild.unwrap_or(-1.0)
+      }
+      let eff_prom = match prom_exact {
+        Some(q) => q
+        None =>
+          match text_wild {
+            Some(q) => q
+            None => any_wild.unwrap_or(-1.0)
+          }
+      }
+      eff_prom > 0.0 && (eff_prom > eff_om || eff_om <= 0.0)
+    }
+  }
+}
+
+///|
+/// Mounts `/healthz`, parallel timeout-guarded `/readyz`, OpenMetrics/Prometheus `/metrics`,
 /// and optional dev diagnostic endpoints directly onto `app`.
 pub fn mount_actuator(
   app : @core.App,
@@ -125,12 +209,22 @@ pub fn mount_actuator(
     }),
   )
   ignore(
-    app.get(options.metrics_path, _ctx => {
-      let text = registry.render_openmetrics()
-      let headers = @http.Headers::Headers(entries=[
+    app.get(options.metrics_path, ctx => {
+      let use_prom = prefers_prometheus_text(ctx.header("accept"))
+      let (content_type, text) = if use_prom {
         (
-          "content-type", "application/openmetrics-text; version=1.0.0; charset=utf-8",
-        ),
+          "text/plain; version=0.0.4; charset=utf-8",
+          registry.render_prometheus(),
+        )
+      } else {
+        (
+          "application/openmetrics-text; version=1.0.0; charset=utf-8",
+          registry.render_openmetrics(),
+        )
+      }
+      let headers = @http.Headers::Headers(entries=[
+        ("content-type", content_type),
+        ("vary", "Accept"),
       ])
       @http.Response::Response(
         status=200,

@@ -54,6 +54,7 @@ pub(open) trait SqlDriver {
   async fn query_rows(Self, String, Array[@schema.SqlValue]) -> Array[@schema.SqlRow] raise @codec.DataError
   async fn execute(Self, String, Array[@schema.SqlValue]) -> ExecResult raise @codec.DataError
   async fn begin_tx(Self) -> &SqlTx raise @codec.DataError
+  async fn acquire_advisory_lock(Self, Int64) -> (async () -> Unit) raise @codec.DataError = _
 }
 
 pub(open) trait SqlExecutor {

@@ -539,7 +539,7 @@ pub fn CookieOptions::CookieOptions(
   partitioned? : Bool,
 ) -> CookieOptions { ... }
 
-/// 一等公民结构化 Cookie（支撑 ciallo-native 1:1 零重解析映射至 @std_http.Cookie，及 ciallo-js append("set-cookie")；序列化时严格拒绝含 \r / \n / ; 控制字符以防头注入）
+/// 一等公民结构化 Cookie（支撑 ciallo-native 1:1 零重解析映射至 @std_http.Cookie，及 ciallo-js append("set-cookie")；序列化与解析严格校验 RFC 9110 Token 字符集、拒绝 \r / \n / ; 注入字符，并落实 RFC 6265bis `__Host-` / `__Secure-` 大小写不敏感前缀安全约束）
 #derive(Debug, Eq)
 pub(all) struct Cookie {
   name : String
@@ -1118,6 +1118,7 @@ pub(open) trait Lifecycle {
   fn lifecycle_name(Self) -> String
   async fn on_start(Self) -> Unit raise
   async fn on_stop(Self) -> Unit
+  async fn run_background(Self) -> Unit = _
 }
 
 /// 标准就绪探针契约（供 CapabilityBundle 注册与 ciallo-actuator /readyz 并行聚合）
@@ -1520,7 +1521,8 @@ declare pub fn[T] App::provide(
 declare pub fn App::register_lifecycle(self : App, component : &@runtime.Lifecycle) -> App raise AppBuildError
 declare pub fn App::register_health_check(self : App, probe : &@runtime.HealthCheck) -> App raise AppBuildError
 declare pub fn App::health_checks(self : App) -> Array[&@runtime.HealthCheck]
-declare pub async fn App::start_lifecycles(self : App) -> Unit raise
+declare pub async fn App::start_lifecycles(self : App, group? : @async.TaskGroup) -> Unit raise
+declare pub fn App::spawn_lifecycle_tasks(self : App, group : @async.TaskGroup) -> Unit
 declare pub async fn App::stop_lifecycles(self : App) -> Unit
 
 declare pub fn App::guard_group(
@@ -1633,10 +1635,18 @@ pub(all) struct NativeServerOptions {
   install_signal_handlers : Bool
   /// 直接使用 Int32（上限约 24.85 天），与 @async.with_timeout(_opt) 零转换对齐
   request_timeout_ms : Int32?
+  /// 空闲 Keep-Alive 连接读等待超时毫秒数（默认 65_000ms，略高于主流 LB 60s）
+  keep_alive_timeout_ms : Int32
+  /// 新连接首次读取 HTTP 请求头超时毫秒数（默认 15_000ms，防 Slowloris 连接耗尽）
+  header_timeout_ms : Int32
   shutdown_timeout_ms : Int32
   /// URL 补全优先级：public_origin > (trust_proxy=true 时 Forwarded / X-Forwarded-Proto+Host) > 校验后的 Host 头 > http://{listen_addr}
   public_origin : String?
   trust_proxy : Bool
+  /// 可信反向代理跳数（默认 1：右起跳过 trusted_proxy_hops - 1 个受控代理节点，防客户端伪造 X-Forwarded-For 首跳）
+  trusted_proxy_hops : Int32
+  /// 边缘/反代平台最高优先级真实客户端 IP 头名（如 "cf-connecting-ip" / "fly-client-ip" / "x-real-ip"）
+  real_ip_header : String?
 }
 
 pub fn NativeServerOptions::NativeServerOptions(
@@ -1646,9 +1656,13 @@ pub fn NativeServerOptions::NativeServerOptions(
   reuse_addr? : Bool,
   install_signal_handlers? : Bool,
   request_timeout_ms? : Int32,
+  keep_alive_timeout_ms? : Int32,
+  header_timeout_ms? : Int32,
   shutdown_timeout_ms? : Int32,
   public_origin? : String,
   trust_proxy? : Bool,
+  trusted_proxy_hops? : Int32,
+  real_ip_header? : String,
 ) -> NativeServerOptions { ... }
 
 declare pub async fn serve(
@@ -1672,10 +1686,57 @@ pub type JsEnv
 #external
 pub type JsExecutionContext
 
+#derive(Debug, Eq)
+pub(all) struct JsServeOptions {
+  host : String
+  port : Int32
+  trust_proxy : Bool
+  trusted_proxy_hops : Int32
+  real_ip_header : String?
+  install_signal_handlers : Bool
+  shutdown_timeout_ms : Int32
+}
+
+pub fn JsServeOptions::JsServeOptions(
+  host? : String,
+  port? : Int32,
+  trust_proxy? : Bool,
+  trusted_proxy_hops? : Int32,
+  real_ip_header? : String,
+  install_signal_handlers? : Bool,
+  shutdown_timeout_ms? : Int32,
+) -> JsServeOptions { ... }
+
 declare pub fn to_fetch_handler(
   app : @core.App,
   env_mapper? : (JsEnv) -> @runtime.Env,
+  trust_proxy? : Bool,
+  trusted_proxy_hops? : Int32,
+  real_ip_header? : String,
 ) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse]
+
+declare pub fn to_fetch_handler_with_ws(
+  app : @core.App,
+  ws_routes~ : Map[String, JsWsHandler],
+  env_mapper? : (JsEnv) -> @runtime.Env,
+  trust_proxy? : Bool,
+  trusted_proxy_hops? : Int32,
+  real_ip_header? : String,
+) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse]
+
+declare pub async fn serve(
+  app : @core.App,
+  host? : String,
+  port? : Int32,
+  env_mapper? : (JsEnv) -> @runtime.Env,
+  on_listen? : (Int32) -> Unit,
+  trust_proxy? : Bool,
+  trusted_proxy_hops? : Int32,
+  real_ip_header? : String,
+  install_signal_handlers? : Bool,
+  shutdown_timeout_ms? : Int32,
+  options? : JsServeOptions,
+) -> JsHttpServer
 ```
 
 ### 3.8 `unmbt/ciallo-gen`（双模 `rule`/`dev_build` 统一代码生成与 OpenAPI 驱动 `ciallo-eden`）

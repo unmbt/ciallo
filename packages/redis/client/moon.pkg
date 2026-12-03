@@ -12,6 +12,11 @@ import {
   "moonbitlang/core/async/socket",
 }
 
+#cfg(target = "native")
+import {
+  "moonbitlang/core/async/tls",
+}
+
 #cfg(target = "js")
 import {
   "moonbitlang/core/async/js_async",
@@ -28,10 +33,15 @@ options(
   "allow-experimental-packages": [
     "moonbitlang/core/async",
     "moonbitlang/core/async/socket",
+    "moonbitlang/core/async/tls",
     "moonbitlang/core/async/js_async",
   ],
   targets: {
     "tcp_transport.mbt": [ "native", "wasm" ],
+    "tls_native.mbt": [ "native" ],
+    "tls_wasm.mbt": [ "wasm" ],
+    "tls_native_test.mbt": [ "native" ],
+    "tls_wasm_test.mbt": [ "wasm" ],
     "tcp_transport_js.mbt": [ "js" ],
     "tcp_transport_js_test.mbt": [ "js" ],
   },

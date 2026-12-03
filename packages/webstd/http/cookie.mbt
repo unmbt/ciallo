@@ -70,13 +70,10 @@ pub fn Cookie::Cookie(
 }
 
 ///|
-fn has_forbidden_cookie_chars(s : StringView, forbid_eq : Bool) -> Bool {
+fn has_forbidden_cookie_chars(s : StringView) -> Bool {
   for ch in s {
     let code = ch.to_int()
     if code < 32 || code == 127 || ch == ';' {
-      return true
-    }
-    if forbid_eq && (ch == '=' || ch == ' ') {
       return true
     }
   }
@@ -84,23 +81,47 @@ fn has_forbidden_cookie_chars(s : StringView, forbid_eq : Bool) -> Bool {
 }
 
 ///|
+fn is_valid_cookie_name(name : StringView) -> Bool {
+  is_valid_header_name(name)
+}
+
+///|
+fn is_valid_cookie_prefix(cookie : Cookie) -> Bool {
+  let lower_name = ascii_lower(cookie.name[:])
+  if lower_name.has_prefix("__host-") {
+    let domain_empty = match cookie.domain {
+      None => true
+      Some(d) => d.is_empty()
+    }
+    return cookie.secure && cookie.path == Some("/") && domain_empty
+  }
+  if lower_name.has_prefix("__secure-") {
+    return cookie.secure
+  }
+  true
+}
+
+///|
 fn is_valid_cookie(cookie : Cookie) -> Bool {
-  if cookie.name.is_empty() || has_forbidden_cookie_chars(cookie.name, true) {
+  if !is_valid_cookie_name(cookie.name[:]) {
     return false
   }
-  if has_forbidden_cookie_chars(cookie.value, false) {
+  if !is_valid_cookie_prefix(cookie) {
+    return false
+  }
+  if has_forbidden_cookie_chars(cookie.value) {
     return false
   }
   match cookie.path {
-    Some(p) => if has_forbidden_cookie_chars(p, false) { return false }
+    Some(p) => if has_forbidden_cookie_chars(p) { return false }
     None => ()
   }
   match cookie.domain {
-    Some(d) => if has_forbidden_cookie_chars(d, false) { return false }
+    Some(d) => if has_forbidden_cookie_chars(d) { return false }
     None => ()
   }
   match cookie.expires {
-    Some(e) => if has_forbidden_cookie_chars(e, false) { return false }
+    Some(e) => if has_forbidden_cookie_chars(e) { return false }
     None => ()
   }
   true
@@ -124,11 +145,11 @@ pub fn Cookie::to_set_cookie_header(self : Cookie) -> String {
     None => ()
   }
   match self.domain {
-    Some(d) => {
+    Some(d) if !d.is_empty() => {
       sb.write_string("; Domain=")
       sb.write_string(d)
     }
-    None => ()
+    _ => ()
   }
   match self.max_age {
     Some(age) => {
@@ -190,7 +211,7 @@ pub fn Cookie::parse_set_cookie(line : StringView) -> Cookie? {
   }
   let name = trim_ascii_ws(first[:eq_idx])
   let value = trim_ascii_ws(first[eq_idx + 1:])
-  if name.is_empty() || has_forbidden_cookie_chars(name, true) {
+  if !is_valid_cookie_name(name[:]) {
     return None
   }
   let mut path : String? = None
@@ -212,7 +233,8 @@ pub fn Cookie::parse_set_cookie(line : StringView) -> Cookie? {
         let attr_v = trim_ascii_ws(attr[idx + 1:])
         match attr_k {
           "path" => path = Some(attr_v)
-          "domain" => domain = Some(attr_v)
+          // RFC 6265bis §5.2.3: empty Domain= attribute MUST be ignored (never clears an earlier Domain)
+          "domain" => if !attr_v.is_empty() { domain = Some(attr_v) }
           "expires" => expires = Some(attr_v)
           "max-age" =>
             max_age = Some(@string.parse_int64(attr_v)) catch { _ => None }
@@ -235,7 +257,7 @@ pub fn Cookie::parse_set_cookie(line : StringView) -> Cookie? {
         }
     }
   }
-  Some({
+  let cookie : Cookie = {
     name,
     value,
     path,
@@ -246,7 +268,11 @@ pub fn Cookie::parse_set_cookie(line : StringView) -> Cookie? {
     secure,
     same_site,
     partitioned,
-  })
+  }
+  if !is_valid_cookie(cookie) {
+    return None
+  }
+  Some(cookie)
 }
 
 ///|

@@ -442,6 +442,7 @@ pub(open) trait SqlDriver {
   async fn query_rows(Self, sql : String, params : Array[@schema.SqlValue]) -> Array[@schema.SqlRow] raise @codec.DataError
   async fn execute(Self, sql : String, params : Array[@schema.SqlValue]) -> ExecResult raise @codec.DataError
   async fn begin_tx(Self) -> &SqlTx raise @codec.DataError
+  async fn acquire_advisory_lock(Self, lock_id : Int64) -> (async () -> Unit) raise @codec.DataError = _
 }
 
 pub(open) trait SqlTx {
@@ -584,7 +585,10 @@ pub(all) suberror MigrateError {
   RollbackFailed(version~ : String, message~ : String)
 }
 
+declare pub let pg_migration_lock_id : Int64
+declare pub fn split_sql_statements(sql : StringView) -> Array[String]
 declare pub async fn apply_migrations(driver : &@driver.SqlDriver, migrations : Array[MigrationFile]) -> Array[MigrationRecord] raise
+declare pub async fn rollback_migrations(driver : &@driver.SqlDriver, migrations : Array[MigrationFile], steps? : Int32) -> Array[MigrationRecord] raise
 declare pub async fn verify_migrations(driver : &@driver.SqlDriver, migrations : Array[MigrationFile]) -> Unit raise
 ```
 
@@ -631,25 +635,38 @@ pub struct RedisClient {
 pub(all) struct RedisConfig {
   host : String
   port : Int32
+  username : String?
   password : String?
   db : Int32
   protocol_version : Int32   // 2 或 3（默认 RESP3）
   auto_pipeline : Bool
   connect_timeout_ms : Int32
+  tls : Bool
 }
 
 pub fn RedisConfig::RedisConfig(
   host? : String,
   port? : Int32,
+  username? : String,
   password? : String,
   db? : Int32,
   protocol_version? : Int32,
   auto_pipeline? : Bool,
   connect_timeout_ms? : Int32,
+  tls? : Bool,
 ) -> RedisConfig { ... }
 
-declare pub async fn RedisClient::connect(config? : RedisConfig, telemetry? : @telemetry.TelemetryConfig) -> RedisClient raise @codec.DataError
-declare pub fn RedisClient::from_transport(transport : &RedisTransport, telemetry? : @telemetry.TelemetryConfig) -> RedisClient
+declare pub async fn RedisClient::connect(
+  config? : RedisConfig,
+  telemetry? : @telemetry.TelemetryConfig,
+  on_push? : (Array[@resp.RespValue]) -> Unit,
+) -> RedisClient raise @codec.DataError
+declare pub fn RedisClient::from_transport(
+  transport : &RedisTransport,
+  config? : RedisConfig,
+  telemetry? : @telemetry.TelemetryConfig,
+  on_push? : (Array[@resp.RespValue]) -> Unit,
+) -> RedisClient
 
 /// 命名可选参数原生命令层（取代繁琐 SetOptions Builder）
 declare pub async fn RedisClient::get(self : RedisClient, key : StringView) -> String? raise @codec.DataError

@@ -773,3 +773,37 @@ pub impl @driver.SqlDriver for PgDriver with fn begin_tx(self) -> &@driver.SqlTx
   let tx : PgTx = { driver: self, conn, closed: false, }
   tx as &@driver.SqlTx
 }
+
+///|
+/// Acquires a PostgreSQL session-level advisory lock on a dedicated connection
+/// (isolated from `self.pool` and `tx_slot` so pooled drivers with `max_connections=1`
+/// never deadlock and unlock always runs on the exact same backend session).
+pub impl @driver.SqlDriver for PgDriver with fn acquire_advisory_lock(
+  self,
+  lock_id,
+) -> (async () -> Unit) raise @codec.DataError {
+  let transport = (self.connector.open)(self.config)
+  let conn = {
+    errdefer (@async.protect_from_cancel(() => transport.close()) catch {
+      _ => ()
+    })
+    PgConnection::handshake(transport, self.config)
+  }
+  errdefer (@async.protect_from_cancel(() => conn.close()) catch { _ => () })
+  ignore(conn.run_extended("SELECT pg_advisory_lock(\{lock_id})", []))
+  let released = Ref(false)
+  () => {
+    if released.val {
+      return
+    }
+    released.val = true
+    @async.protect_from_cancel(() => {
+      defer (@async.protect_from_cancel(() => conn.close()) catch { _ => () })
+      ignore(conn.run_extended("SELECT pg_advisory_unlock(\{lock_id})", [])) catch {
+        _ => ()
+      }
+    }) catch {
+      _ => ()
+    }
+  }
+}

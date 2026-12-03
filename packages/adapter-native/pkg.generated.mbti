@@ -32,11 +32,15 @@ pub(all) struct NativeServerOptions {
   reuse_addr : Bool
   install_signal_handlers : Bool
   request_timeout_ms : Int32?
+  keep_alive_timeout_ms : Int32
+  header_timeout_ms : Int32
   shutdown_timeout_ms : Int32
   public_origin : String?
   trust_proxy : Bool
+  trusted_proxy_hops : Int32
+  real_ip_header : String?
 }
-pub fn NativeServerOptions::NativeServerOptions(host? : String, port? : Int32, max_connections? : Int32, reuse_addr? : Bool, install_signal_handlers? : Bool, request_timeout_ms? : Int32, shutdown_timeout_ms? : Int32, public_origin? : String, trust_proxy? : Bool) -> Self
+pub fn NativeServerOptions::NativeServerOptions(host? : String, port? : Int32, max_connections? : Int32, reuse_addr? : Bool, install_signal_handlers? : Bool, request_timeout_ms? : Int32, keep_alive_timeout_ms? : Int32, header_timeout_ms? : Int32, shutdown_timeout_ms? : Int32, public_origin? : String, trust_proxy? : Bool, trusted_proxy_hops? : Int32, real_ip_header? : String) -> Self
 
 pub struct NativeWsConn {
   conn : @websocket.Conn

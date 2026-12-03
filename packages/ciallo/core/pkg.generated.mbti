@@ -2,6 +2,7 @@
 package "unmbt/ciallo/core"
 
 import {
+  "moonbitlang/core/async",
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
   "unmbt/ciallo/openapi",
@@ -104,7 +105,8 @@ pub fn[Req : @json.FromJson + @schema.Schema, Resp : @json.ToJson + @schema.Sche
 pub fn App::register_health_check(Self, &@runtime.HealthCheck) -> Self raise AppBuildError
 pub fn App::register_lifecycle(Self, &@runtime.Lifecycle) -> Self raise AppBuildError
 pub fn App::route(Self, @http.Method, StringView, options? : RouteOptions, async (Context) -> @http.Response) -> Self raise AppBuildError
-pub async fn App::start_lifecycles(Self) -> Unit
+pub fn App::spawn_lifecycle_tasks(Self, @async.TaskGroup) -> Unit
+pub async fn App::start_lifecycles(Self, group? : @async.TaskGroup) -> Unit
 pub async fn App::stop_lifecycles(Self) -> Unit
 pub fn App::use_bundle(Self, &CapabilityBundle) -> Self raise AppBuildError
 pub fn App::use_plugin(Self, meta? : PluginMeta, Self) -> Self raise AppBuildError

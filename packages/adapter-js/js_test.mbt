@@ -244,8 +244,8 @@ async test "JS serve() populates remote_addr_key (socket + trust_proxy) and drai
   let ip1 = js_resp_text(r1).wait()
   assert_true(ip1 == "127.0.0.1" || ip1 == "::1" || ip1 == "::ffff:127.0.0.1")
 
-  // X-Forwarded-For with trust_proxy=true
-  let r2 = js_fetch_with_xff("\{base}/ip", "198.51.100.77, 10.0.0.1").wait()
+  // X-Forwarded-For with trust_proxy=true and default trusted_proxy_hops=1 defeats spoofed leftmost IP
+  let r2 = js_fetch_with_xff("\{base}/ip", "8.8.8.8, 198.51.100.77").wait()
   assert_eq(js_resp_text(r2).wait(), "198.51.100.77")
 
   // Trigger background waitUntil task and immediately close() — close() must drain it!
@@ -253,4 +253,115 @@ async test "JS serve() populates remote_addr_key (socket + trust_proxy) and drai
   assert_eq(js_resp_text(r3).wait(), "scheduled")
   srv.close(shutdown_timeout_ms=2000)
   assert_true(bg_finished.val)
+}
+
+///|
+extern "js" fn js_fetch_with_headers(
+  url : String,
+  xff : String,
+  real_ip : String,
+) -> @js_async.Promise[@ciallo_js.JsResponse] =
+  #| (url, xff, realIp) => {
+  #|   const h = {};
+  #|   if (xff) h["x-forwarded-for"] = xff;
+  #|   if (realIp) h["x-real-ip"] = realIp;
+  #|   return fetch(url, { headers: h });
+  #| }
+
+///|
+async test "JS serve() with JsServeOptions enforces trusted_proxy_hops=2 and real_ip_header priority" {
+  let app = @core.App::App().get("/ip", ctx => {
+    @http.Response::text(ctx.get(@core.remote_addr_key).unwrap_or("none"))
+  })
+  let srv = @ciallo_js.serve(
+    app,
+    options=@ciallo_js.JsServeOptions::JsServeOptions(
+      host="127.0.0.1",
+      port=0,
+      trust_proxy=true,
+      trusted_proxy_hops=2,
+      real_ip_header="x-real-ip",
+    ),
+  )
+  let base = "http://127.0.0.1:\{srv.port()}"
+
+  // 1. real_ip_header takes highest priority over X-Forwarded-For
+  let r1 = js_fetch_with_headers(
+    "\{base}/ip",
+    "8.8.8.8, 203.0.113.9, 10.0.0.1",
+    "198.51.100.88",
+  ).wait()
+  assert_eq(js_resp_text(r1).wait(), "198.51.100.88")
+
+  // 2. Without real_ip_header, trusted_proxy_hops=2 extracts 203.0.113.9 and ignores spoofed 8.8.8.8
+  let r2 = js_fetch_with_headers(
+    "\{base}/ip",
+    "8.8.8.8, 203.0.113.9, 10.0.0.1",
+    "",
+  ).wait()
+  assert_eq(js_resp_text(r2).wait(), "203.0.113.9")
+
+  srv.close(shutdown_timeout_ms=2000)
+
+  // 3. trusted_proxy_hops=0 with no matching real_ip_header MUST NOT fall back to spoofed CF-Connecting-IP
+  let srv0 = @ciallo_js.serve(
+    app,
+    options=@ciallo_js.JsServeOptions::JsServeOptions(
+      host="127.0.0.1",
+      port=0,
+      trust_proxy=true,
+      trusted_proxy_hops=0,
+      real_ip_header="x-real-ip",
+    ),
+  )
+  let base0 = "http://127.0.0.1:\{srv0.port()}"
+  let r0 = js_fetch_with_cf("\{base0}/ip", "1.2.3.4").wait()
+  let ip0 = js_resp_text(r0).wait()
+  assert_true(ip0 == "127.0.0.1" || ip0 == "::1" || ip0 == "::ffff:127.0.0.1")
+  srv0.close(shutdown_timeout_ms=2000)
+}
+
+///|
+extern "js" fn js_fetch_with_cf(
+  url : String,
+  cf_ip : String,
+) -> @js_async.Promise[@ciallo_js.JsResponse] =
+  #| (url, cfIp) => fetch(url, { headers: { "cf-connecting-ip": cfIp } })
+
+///|
+struct JsBgLifecycleProbe {
+  ticks : Ref[Int32]
+}
+
+///|
+impl @runtime.Lifecycle for JsBgLifecycleProbe with fn lifecycle_name(_self) -> String {
+  "js-bg-probe"
+}
+
+///|
+impl @runtime.Lifecycle for JsBgLifecycleProbe with fn on_start(_self) -> Unit {
+  ()
+}
+
+///|
+impl @runtime.Lifecycle for JsBgLifecycleProbe with fn run_background(self) -> Unit {
+  @async.sleep(10)
+  self.ticks.val = self.ticks.val + 1
+}
+
+///|
+impl @runtime.Lifecycle for JsBgLifecycleProbe with fn on_stop(_self) -> Unit {
+  ()
+}
+
+///|
+async test "JS serve() runs Lifecycle::run_background() tasks and stops cleanly on close()" {
+  let ticks = Ref(0)
+  let app = @core.App::App()
+    .register_lifecycle(JsBgLifecycleProbe::{ ticks, })
+    .get("/ok", ctx => ctx.text_response("ok"))
+  let srv = @ciallo_js.serve(app, host="127.0.0.1", port=0)
+  @async.sleep(40)
+  assert_true(ticks.val >= 1)
+  srv.close(shutdown_timeout_ms=1000)
 }

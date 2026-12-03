@@ -200,3 +200,111 @@ test "SseDecoder and NdjsonDecoder enforce bounded buffers, WHATWG lastEventId, 
     _ => fail("expected PayloadTooLarge for unbounded NDJSON line")
   }
 }
+
+///|
+test "Cookie enforces RFC 6265bis __Host- / __Secure- prefixes (case-insensitive) and RFC 9110 token names" {
+  // 1. Valid __Host- cookie (Secure=true, Path="/", no Domain)
+  let valid_host = @http.Cookie::Cookie(
+    "__Host-sid",
+    "tok123",
+    options=@http.CookieOptions::CookieOptions(
+      path="/",
+      secure=true,
+      http_only=true,
+      same_site=@http.SameSite::Lax,
+    ),
+  )
+  assert_eq(
+    valid_host.to_set_cookie_header(),
+    "__Host-sid=tok123; Path=/; HttpOnly; Secure; SameSite=Lax",
+  )
+  assert_eq(
+    @http.Cookie::parse_set_cookie(valid_host.to_set_cookie_header()),
+    Some(valid_host),
+  )
+
+  // 2. __Host- violations (case-insensitive prefix matching)
+  let host_no_secure = @http.Cookie::Cookie(
+    "__HOST-sid",
+    "tok",
+    options=@http.CookieOptions::CookieOptions(path="/", secure=false),
+  )
+  assert_eq(host_no_secure.to_set_cookie_header(), "")
+  assert_eq(@http.Cookie::parse_set_cookie("__HOST-sid=tok; Path=/"), None)
+
+  let host_bad_path = @http.Cookie::Cookie(
+    "__host-sid",
+    "tok",
+    options=@http.CookieOptions::CookieOptions(path="/api", secure=true),
+  )
+  assert_eq(host_bad_path.to_set_cookie_header(), "")
+  assert_eq(
+    @http.Cookie::parse_set_cookie("__host-sid=tok; Path=/api; Secure"),
+    None,
+  )
+
+  let host_missing_path = @http.Cookie::Cookie(
+    "__Host-sid",
+    "tok",
+    options=@http.CookieOptions::CookieOptions(secure=true),
+  )
+  assert_eq(host_missing_path.to_set_cookie_header(), "")
+
+  let host_with_domain = @http.Cookie::Cookie(
+    "__Host-sid",
+    "tok",
+    options=@http.CookieOptions::CookieOptions(
+      path="/",
+      domain="example.com",
+      secure=true,
+    ),
+  )
+  assert_eq(host_with_domain.to_set_cookie_header(), "")
+  assert_eq(
+    @http.Cookie::parse_set_cookie(
+      "__Host-sid=tok; Path=/; Domain=example.com; Secure",
+    ),
+    None,
+  )
+  // RFC 6265bis §5.2.3: trailing empty Domain= MUST NOT erase earlier Domain=example.com
+  assert_eq(
+    @http.Cookie::parse_set_cookie(
+      "__Host-sid=tok; Path=/; Domain=example.com; Domain=; Secure",
+    ),
+    None,
+  )
+
+  // 3. __Secure- prefix (case-insensitive) requires Secure=true
+  let valid_secure = @http.Cookie::Cookie(
+    "__SeCuRe-tok",
+    "abc",
+    options=@http.CookieOptions::CookieOptions(
+      path="/app",
+      domain="example.com",
+      secure=true,
+    ),
+  )
+  assert_eq(
+    valid_secure.to_set_cookie_header(),
+    "__SeCuRe-tok=abc; Path=/app; Domain=example.com; Secure",
+  )
+  let invalid_secure = @http.Cookie::Cookie(
+    "__SECURE-tok",
+    "abc",
+    options=@http.CookieOptions::CookieOptions(secure=false),
+  )
+  assert_eq(invalid_secure.to_set_cookie_header(), "")
+  assert_eq(@http.Cookie::parse_set_cookie("__secure-tok=abc"), None)
+
+  // 4. RFC 9110 token delimiter rejection on cookie name
+  let bad_names = [
+    "a(b", "a)b", "a<b", "a>b", "a@b", "a,b", "a;b", "a:b", "a\\b", "a\"b", "a/b",
+    "a[b", "a]b", "a?b", "a=b", "a{b", "a}b", "a b", "café",
+  ]
+  for bad in bad_names {
+    assert_eq(@http.Cookie::Cookie(bad, "1").to_set_cookie_header(), "")
+    if !bad.contains("=") && !bad.contains(";") {
+      assert_eq(@http.Cookie::parse_set_cookie("\{bad}=1"), None)
+    }
+  }
+}

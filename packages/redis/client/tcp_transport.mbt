@@ -40,14 +40,18 @@ impl RedisTransport for TcpRedisTransport with fn recv_resp(self) -> @resp.RespV
 
 ///|
 impl RedisTransport for TcpRedisTransport with fn close(self) -> Unit {
+  defer self.tcp.close()
   @async.pause()
-  self.tcp.close()
 }
 
 ///|
 async fn open_tcp_transport(
   config : RedisConfig,
 ) -> &RedisTransport raise @codec.DataError {
+  match check_redis_tls_supported(config) {
+    Some(err) => raise err
+    None => ()
+  }
   let tcp = @async.with_timeout(config.connect_timeout_ms, () => {
     @socket.Tcp::connect_to_host(config.host, port=config.port.to_uint16())
   }) catch {
@@ -55,6 +59,9 @@ async fn open_tcp_transport(
       raise @codec.DataError::ConnectionFailed(
         "failed to connect Redis \{config.host}:\{config.port}: \{err}",
       )
+  }
+  if config.tls {
+    return upgrade_redis_tcp_to_tls(tcp, config)
   }
   let t : TcpRedisTransport = {
     tcp,

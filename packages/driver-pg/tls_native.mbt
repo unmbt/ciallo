@@ -1,6 +1,8 @@
 ///|
 /// Native TLS socket wrapper over `moonbitlang/core/async/tls`.
+/// Retains the underlying `@socket.Tcp` handle so `close()` closes TLS strictly before TCP.
 priv struct TlsPgTransport {
+  tcp : @socket.Tcp
   tls : @tls.Tls
 }
 
@@ -26,8 +28,12 @@ impl PgTransport for TlsPgTransport with fn read_chunk(self) -> Bytes? raise @co
 
 ///|
 impl PgTransport for TlsPgTransport with fn close(self) -> Unit {
+  // Always close TLS strictly BEFORE underlying TCP socket, even under sticky cancellation.
+  defer {
+    self.tls.close()
+    self.tcp.close()
+  }
   @async.pause()
-  self.tls.close()
 }
 
 ///|
@@ -35,14 +41,13 @@ async fn upgrade_tcp_to_tls(
   tcp : @socket.Tcp,
   host : String,
 ) -> &PgTransport raise @codec.DataError {
+  errdefer tcp.close()
   let tls_conn = @tls.Tls::client(tcp, host~, sni=true) catch {
-    err => {
-      tcp.close()
+    err =>
       raise @codec.DataError::ConnectionFailed(
         "PG TLS handshake failed for \{host}: \{Repr(err)}",
       )
-    }
   }
-  let t : TlsPgTransport = { tls: tls_conn, }
+  let t : TlsPgTransport = { tcp, tls: tls_conn, }
   t as &PgTransport
 }

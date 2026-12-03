@@ -106,8 +106,10 @@ pub impl @core.CapabilityBundle for OtelBundle with fn meta(_self) -> @core.Plug
 ///|
 pub impl @core.CapabilityBundle for OtelBundle with fn install(self, app) -> Unit raise @core.AppBuildError {
   ignore(app.register_lifecycle(self.exporter))
+  // Stage 1 (Request) captures full end-to-end duration including Request/Parse/Transform
+  // and ensures 400/404/405/413/422 error spans record real non-zero durations.
   ignore(
-    app.on_before_handle(scope=@core.Scope::Global, ctx => {
+    app.on_request(ctx => {
       ctx.set(span_start_key, self.clock.now_micros())
       None
     }),

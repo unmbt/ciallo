@@ -367,22 +367,25 @@ async test "Native server: trust_proxy extracts real client IP and 204/HEAD obey
     let addr = @socket.Addr::parse("127.0.0.1:\{port_ref.val}")
 
     // 1. Forwarded for="[2001:db8::1]:1234" takes precedence over X-Forwarded-For
+    //    and trusted_proxy_hops=1 selects the rightmost hop (defeating spoofed leftmost hop 8.8.8.8)
     let t1 = @socket.Tcp::connect(addr)
     t1.write(
-      b"GET /ip HTTP/1.1\r\nHost: localhost\r\nForwarded: for=\"[2001:db8::1]:1234\";proto=https\r\nX-Forwarded-For: 198.51.100.2\r\nConnection: close\r\n\r\n",
+      b"GET /ip HTTP/1.1\r\nHost: localhost\r\nForwarded: for=8.8.8.8, for=\"[2001:db8::1]:1234\";proto=https\r\nX-Forwarded-For: 198.51.100.2\r\nConnection: close\r\n\r\n",
     )
     let r1 = @utf8.decode_lossy(t1.read_all())
     t1.close()
     assert_true(r1.contains("2001:db8::1"))
+    assert_false(r1.contains("8.8.8.8"))
 
-    // 2. X-Forwarded-For first hop fallback
+    // 2. X-Forwarded-For with default trusted_proxy_hops=1 defeats spoofed leftmost IP
     let t2 = @socket.Tcp::connect(addr)
     t2.write(
-      b"GET /ip HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 203.0.113.9, 10.0.0.1\r\nConnection: close\r\n\r\n",
+      b"GET /ip HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 8.8.8.8, 203.0.113.9\r\nConnection: close\r\n\r\n",
     )
     let r2 = @utf8.decode_lossy(t2.read_all())
     t2.close()
     assert_true(r2.contains("203.0.113.9"))
+    assert_false(r2.contains("8.8.8.8"))
 
     // 3. 204 No Content must NOT include Content-Length header
     let t3 = @socket.Tcp::connect(addr)
@@ -474,5 +477,159 @@ async test "Native server: request_timeout_ms fires and server-level shutdown re
     t1.close()
     t2.close()
     assert_true(exited is Some(_))
+  })
+}
+
+///|
+async test "Native server: sem.acquire before accept, header_timeout_ms / keep_alive_timeout_ms evict slow/idle clients, and trusted_proxy_hops=2 + real_ip_header" {
+  let app = @core.App::App()
+    .get("/ok", _ctx => @http.Response::text("ok"))
+    .get("/ip", ctx => {
+      let ip = ctx.get(@core.remote_addr_key).unwrap_or("none")
+      @http.Response::text(ip)
+    })
+
+  // Part A: max_connections=1 + Slowloris header_timeout_ms + idle keep_alive_timeout_ms + cancel at capacity
+  @async.with_task_group(group => {
+    let port_ref : Ref[Int32] = { val: 0, }
+    let ready = @async.Cond::Cond()
+    let server_task = group.spawn(allow_failure=true, () => {
+      @ciallo_native.serve(
+        app,
+        options=@ciallo_native.NativeServerOptions::NativeServerOptions(
+          host="127.0.0.1",
+          port=0,
+          max_connections=1,
+          install_signal_handlers=false,
+          header_timeout_ms=60,
+          keep_alive_timeout_ms=60,
+          shutdown_timeout_ms=300,
+        ),
+        on_listen=p => {
+          port_ref.val = p
+          ready.broadcast()
+        },
+      )
+    })
+    while port_ref.val == 0 {
+      ready.wait()
+    }
+    let addr = @socket.Addr::parse("127.0.0.1:\{port_ref.val}")
+
+    // 1. Slowloris client sends partial HTTP header and stalls -> evicted by header_timeout_ms,
+    //    freeing the single semaphore slot for the next legitimate client.
+    let slow = @socket.Tcp::connect(addr)
+    slow.write(b"GET /ok HTTP/1.1\r\nX-Slow: ")
+    let leg1 = @socket.Tcp::connect(addr)
+    leg1.write(
+      b"GET /ok HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    let leg1_resp = @async.with_timeout(1500, () => {
+      @utf8.decode_lossy(leg1.read_all())
+    })
+    leg1.close()
+    slow.close()
+    assert_true(leg1_resp.contains("200") && leg1_resp.contains("ok"))
+
+    // 2. Idle Keep-Alive client finishes 1st request then idles -> evicted by keep_alive_timeout_ms,
+    //    freeing semaphore for a subsequent client.
+    let ka = @socket.Tcp::connect(addr)
+    ka.write(b"GET /ok HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    ignore(@async.with_timeout_opt(300, () => ka.read()))
+    let leg2 = @socket.Tcp::connect(addr)
+    leg2.write(
+      b"GET /ok HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    let leg2_resp = @async.with_timeout(1500, () => {
+      @utf8.decode_lossy(leg2.read_all())
+    })
+    leg2.close()
+    ka.close()
+    assert_true(leg2_resp.contains("200") && leg2_resp.contains("ok"))
+
+    // 3. Saturate max_connections=1 and queue another client in kernel backlog; cancel must exit cleanly!
+    let hold1 = @socket.Tcp::connect(addr)
+    let hold2 = @socket.Tcp::connect(addr)
+    @async.sleep(15)
+    server_task.cancel()
+    let exited = @async.with_timeout_opt(1000, () => {
+      ignore(server_task.wait()) catch {
+        _ => ()
+      }
+    })
+    hold1.close()
+    hold2.close()
+    assert_true(exited is Some(_))
+  })
+
+  // Part B: trusted_proxy_hops=2 + real_ip_header="cf-connecting-ip"
+  @async.with_task_group(group => {
+    let port_ref : Ref[Int32] = { val: 0, }
+    let ready = @async.Cond::Cond()
+    let server_task = group.spawn(allow_failure=true, () => {
+      @ciallo_native.serve(
+        app,
+        options=@ciallo_native.NativeServerOptions::NativeServerOptions(
+          host="127.0.0.1",
+          port=0,
+          install_signal_handlers=false,
+          shutdown_timeout_ms=300,
+          trust_proxy=true,
+          trusted_proxy_hops=2,
+          real_ip_header="cf-connecting-ip",
+        ),
+        on_listen=p => {
+          port_ref.val = p
+          ready.broadcast()
+        },
+      )
+    })
+    while port_ref.val == 0 {
+      ready.wait()
+    }
+    let addr = @socket.Addr::parse("127.0.0.1:\{port_ref.val}")
+
+    // real_ip_header overrides spoofed Forwarded & X-Forwarded-For
+    let c1 = @socket.Tcp::connect(addr)
+    c1.write(
+      b"GET /ip HTTP/1.1\r\nHost: localhost\r\nCF-Connecting-IP: 198.51.100.42\r\nForwarded: for=8.8.8.8\r\nX-Forwarded-For: 9.9.9.9, 10.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    let resp1 = @utf8.decode_lossy(c1.read_all())
+    c1.close()
+    assert_true(resp1.contains("198.51.100.42"))
+
+    // Without real_ip_header, trusted_proxy_hops=2 skips 1 right proxy hop -> picks 203.0.113.9
+    let c2 = @socket.Tcp::connect(addr)
+    c2.write(
+      b"GET /ip HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 8.8.8.8, 203.0.113.9, 10.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    let resp2 = @utf8.decode_lossy(c2.read_all())
+    c2.close()
+    assert_true(resp2.contains("203.0.113.9"))
+    assert_false(resp2.contains("8.8.8.8"))
+
+    // Forwarded with quoted comma param (by="proxy,1") parses cleanly without splitting inside quotes
+    let c3 = @socket.Tcp::connect(addr)
+    c3.write(
+      b"GET /ip HTTP/1.1\r\nHost: localhost\r\nForwarded: for=8.8.8.8, for=198.51.100.55;by=\"proxy,1\", for=10.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    let resp3 = @utf8.decode_lossy(c3.read_all())
+    c3.close()
+    assert_true(resp3.contains("198.51.100.55"))
+
+    // Forwarded with `for=unknown` MUST NOT fall through to spoofed X-Forwarded-For (falls back to socket IP 127.0.0.1)
+    let c4 = @socket.Tcp::connect(addr)
+    c4.write(
+      b"GET /ip HTTP/1.1\r\nHost: localhost\r\nForwarded: for=unknown, for=10.0.0.1\r\nX-Forwarded-For: 9.9.9.9, 9.9.9.8\r\nConnection: close\r\n\r\n",
+    )
+    let resp4 = @utf8.decode_lossy(c4.read_all())
+    c4.close()
+    assert_true(resp4.contains("127.0.0.1"))
+    assert_false(resp4.contains("9.9.9.9"))
+
+    server_task.cancel()
+    ignore(server_task.wait()) catch {
+      _ => ()
+    }
   })
 }
