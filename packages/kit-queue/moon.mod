@@ -1,6 +1,6 @@
 name = "unmbt/ciallo-queue"
 
-version = "0.1.1"
+version = "0.3.0"
 
 readme = "README.mbt.md"
 
@@ -24,10 +24,10 @@ preferred_target = "native"
 supported_targets = "-all+native+js+wasm"
 
 import {
-  "unmbt/webstd@0.1.1",
-  "unmbt/ciallo@0.1.1",
-  "unmbt/ciallo-id@0.1.1",
-  "unmbt/ciallo-data@0.1.1",
-  "unmbt/ciallo-orm@0.1.1",
-  "unmbt/ciallo-redis@0.1.1",
+  "unmbt/webstd@0.2.0",
+  "unmbt/ciallo@0.3.0",
+  "unmbt/ciallo-id@0.3.0",
+  "unmbt/ciallo-data@0.2.0",
+  "unmbt/ciallo-orm@0.2.0",
+  "unmbt/ciallo-redis@0.2.0",
 }

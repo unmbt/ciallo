@@ -1,6 +1,6 @@
 name = "unmbt/ciallo-driver-pg"
 
-version = "0.1.1"
+version = "0.2.0"
 
 readme = "README.mbt.md"
 
@@ -25,7 +25,7 @@ preferred_target = "native"
 supported_targets = "-all+native+js+wasm+wasm-gc"
 
 import {
-  "unmbt/webstd@0.1.1",
-  "unmbt/ciallo-data@0.1.1",
-  "unmbt/ciallo-orm@0.1.1",
+  "unmbt/webstd@0.2.0",
+  "unmbt/ciallo-data@0.2.0",
+  "unmbt/ciallo-orm@0.2.0",
 }

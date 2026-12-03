@@ -1,6 +1,6 @@
 name = "unmbt/ciallo-wasi"
 
-version = "0.1.1"
+version = "0.3.0"
 
 readme = "README.mbt.md"
 
@@ -24,6 +24,6 @@ preferred_target = "wasm"
 supported_targets = "-all+native+js+wasm"
 
 import {
-  "unmbt/webstd@0.1.1",
-  "unmbt/ciallo@0.1.1",
+  "unmbt/webstd@0.2.0",
+  "unmbt/ciallo@0.3.0",
 }
