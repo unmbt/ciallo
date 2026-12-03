@@ -38,6 +38,8 @@ pub using @client {type RedisConfig}
 
 pub using @cache {type RedisKey}
 
+pub using @client {type RedisPubSub}
+
 pub using @resp {type RespDecoder}
 
 pub using @resp {type RespValue}

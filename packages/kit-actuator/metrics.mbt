@@ -76,6 +76,7 @@ fn escape_label_value(v : String) -> String {
 /// all 9 LifecyclePhase histograms, and external connection pool stats.
 pub struct MetricsRegistry {
   buckets : Array[Double]
+  max_series : Int32
   http_requests : Map[String, Int64]
   http_duration : HistogramData
   phase_durations : Map[String, HistogramData]
@@ -87,9 +88,15 @@ pub struct MetricsRegistry {
 ///|
 pub fn MetricsRegistry::MetricsRegistry(
   buckets~ : Array[Double] = default_latency_buckets_secs,
+  max_series~ : Int32 = 10_000,
 ) -> MetricsRegistry {
   {
     buckets,
+    max_series: if max_series < 1 {
+      1
+    } else {
+      max_series
+    },
     http_requests: Map([]),
     http_duration: HistogramData::new(buckets),
     phase_durations: Map([]),
@@ -105,6 +112,10 @@ pub fn MetricsRegistry::inc_counter(
   name : String,
   delta~ : Int64 = 1L,
 ) -> Unit {
+  if !self.custom_counters.contains(name) &&
+    self.custom_counters.length() >= self.max_series {
+    return
+  }
   let cur = match self.custom_counters.get(name) {
     Some(v) => v
     None => 0L
@@ -118,6 +129,10 @@ pub fn MetricsRegistry::set_gauge(
   name : String,
   value : Double,
 ) -> Unit {
+  if !self.custom_gauges.contains(name) &&
+    self.custom_gauges.length() >= self.max_series {
+    return
+  }
   self.custom_gauges[name] = value
 }
 
@@ -134,16 +149,20 @@ pub fn MetricsRegistry::record_trace(
   self : MetricsRegistry,
   summary : @core.TraceSummary,
 ) -> Unit {
+  // Never fall back to raw summary.path on 404/405: prevent unbounded label cardinality OOM
   let route = match summary.pattern {
     Some(p) => p
-    None => summary.path
+    None => "<unmatched>"
   }
   let key = "method=\"\{escape_label_value(summary.meth.as_str())}\",route=\"\{escape_label_value(route)}\",status=\"\{summary.status}\""
-  let cur = match self.http_requests.get(key) {
-    Some(v) => v
-    None => 0L
+  if self.http_requests.contains(key) ||
+    self.http_requests.length() < self.max_series {
+    let cur = match self.http_requests.get(key) {
+      Some(v) => v
+      None => 0L
+    }
+    self.http_requests[key] = cur + 1L
   }
-  self.http_requests[key] = cur + 1L
   self.http_duration.observe(summary.total_micros.to_double() / 1000000.0)
   for ev in summary.events {
     let pl = phase_label(ev.phase)
@@ -162,10 +181,8 @@ pub fn MetricsRegistry::record_trace(
 ///|
 pub fn MetricsRegistry::render_openmetrics(self : MetricsRegistry) -> String {
   let sb = StringBuilder()
-  sb.write_string(
-    "# HELP ciallo_http_requests_total Total HTTP requests handled\n",
-  )
-  sb.write_string("# TYPE ciallo_http_requests_total counter\n")
+  sb.write_string("# HELP ciallo_http_requests Total HTTP requests handled\n")
+  sb.write_string("# TYPE ciallo_http_requests counter\n")
   self.http_requests.each((labels, count) => {
     sb.write_string("ciallo_http_requests_total{\{labels}} \{count}\n")
   })

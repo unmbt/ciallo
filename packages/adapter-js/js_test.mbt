@@ -210,3 +210,47 @@ async test "JS serve() runs real loopback HTTP & SSE server on Node.js / Bun wit
   srv.close()
   assert_eq(events, ["start", "stop"])
 }
+
+///|
+extern "js" fn js_fetch_with_xff(
+  url : String,
+  xff : String,
+) -> @js_async.Promise[@ciallo_js.JsResponse] =
+  #| (url, xff) => fetch(url, { headers: { "x-forwarded-for": xff } })
+
+///|
+async test "JS serve() populates remote_addr_key (socket + trust_proxy) and drains waitUntil on close" {
+  let bg_finished = Ref(false)
+  let app = @core.App::App()
+    .get("/ip", ctx => {
+      let ip = ctx.get(@core.remote_addr_key).unwrap_or("none")
+      @http.Response::text(ip)
+    })
+    .get("/bg", ctx => {
+      ctx
+      .exec_ctx()
+      .wait_until(() => {
+        @async.sleep(60)
+        bg_finished.val = true
+      })
+      @http.Response::text("scheduled")
+    })
+
+  let srv = @ciallo_js.serve(app, host="127.0.0.1", port=0, trust_proxy=true)
+  let base = "http://127.0.0.1:\{srv.port()}"
+
+  // Direct loopback socket IP (no proxy header)
+  let r1 = js_fetch_call("\{base}/ip", "GET", "").wait()
+  let ip1 = js_resp_text(r1).wait()
+  assert_true(ip1 == "127.0.0.1" || ip1 == "::1" || ip1 == "::ffff:127.0.0.1")
+
+  // X-Forwarded-For with trust_proxy=true
+  let r2 = js_fetch_with_xff("\{base}/ip", "198.51.100.77, 10.0.0.1").wait()
+  assert_eq(js_resp_text(r2).wait(), "198.51.100.77")
+
+  // Trigger background waitUntil task and immediately close() — close() must drain it!
+  let r3 = js_fetch_call("\{base}/bg", "GET", "").wait()
+  assert_eq(js_resp_text(r3).wait(), "scheduled")
+  srv.close(shutdown_timeout_ms=2000)
+  assert_true(bg_finished.val)
+}

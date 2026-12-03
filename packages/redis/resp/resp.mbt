@@ -1,11 +1,15 @@
 ///|
 /// RESP2 / RESP3 协议值 ADT（四目标纯核）
+#non_exhaustive
 #derive(Debug, Eq)
 pub(all) enum RespValue {
   SimpleString(String)
   SimpleError(String)
+  BlobError(String)
   Integer(Int64)
+  BigNumber(String)
   BulkString(Bytes)
+  VerbatimString(encoding~ : String, data~ : Bytes)
   Null
   Array(Array[RespValue])
   Boolean(Bool)
@@ -61,14 +65,34 @@ fn encode_value_into(buf : Buffer, value : RespValue) -> Unit {
       write_str(buf, s)
       write_crlf(buf)
     }
+    BlobError(s) => {
+      let b = @utf8.encode(s)
+      write_str(buf, "!\{b.length()}\r\n")
+      buf.write_bytesview(b[:])
+      write_crlf(buf)
+    }
     Integer(n) => {
       buf.write_byte(b':')
       write_str(buf, n.to_string())
       write_crlf(buf)
     }
+    BigNumber(s) => {
+      buf.write_byte(b'(')
+      write_str(buf, s)
+      write_crlf(buf)
+    }
     BulkString(b) => {
       write_str(buf, "$\{b.length()}\r\n")
       buf.write_bytesview(b[:])
+      write_crlf(buf)
+    }
+    VerbatimString(encoding~, data~) => {
+      let enc_bytes = @utf8.encode(encoding)
+      let total_len = enc_bytes.length() + 1 + data.length()
+      write_str(buf, "=\{total_len}\r\n")
+      buf.write_bytesview(enc_bytes[:])
+      buf.write_byte(b':')
+      buf.write_bytesview(data[:])
       write_crlf(buf)
     }
     Null => write_str(buf, "_\r\n")
@@ -199,10 +223,10 @@ fn parse_resp_at(
       if blen < 0 {
         return Some((RespValue::Null, next))
       }
-      let end_pos = next + blen
-      if end_pos + 2 > buf.length() {
+      if buf.length() - next < 2 || blen > buf.length() - next - 2 {
         return None
       }
+      let end_pos = next + blen
       if buf[end_pos] != b'\r' || buf[end_pos + 1] != b'\n' {
         raise @codec.DataError::ProtocolError(
           "missing CRLF after RESP bulk string",
@@ -268,6 +292,96 @@ fn parse_resp_at(
         pos = p2
       }
       Some((RespValue::Map(entries), pos))
+    }
+    b'(' => {
+      let s = decode_utf8_slice(buf, offset + 1, line_end)
+      if s.is_empty() {
+        raise @codec.DataError::ProtocolError("empty RESP3 big number")
+      }
+      Some((RespValue::BigNumber(s), next))
+    }
+    b'!' => {
+      let len_str = decode_utf8_slice(buf, offset + 1, line_end)
+      let blen = @string.parse_int(len_str) catch {
+        _ =>
+          raise @codec.DataError::ProtocolError(
+            "invalid RESP3 blob error length: '\{len_str}'",
+          )
+      }
+      if blen < 0 {
+        raise @codec.DataError::ProtocolError(
+          "negative RESP3 blob error length",
+        )
+      }
+      if buf.length() - next < 2 || blen > buf.length() - next - 2 {
+        return None
+      }
+      let end_pos = next + blen
+      if buf[end_pos] != b'\r' || buf[end_pos + 1] != b'\n' {
+        raise @codec.DataError::ProtocolError(
+          "missing CRLF after RESP3 blob error",
+        )
+      }
+      let msg = decode_utf8_slice(buf, next, end_pos)
+      Some((RespValue::BlobError(msg), end_pos + 2))
+    }
+    b'=' => {
+      let len_str = decode_utf8_slice(buf, offset + 1, line_end)
+      let blen = @string.parse_int(len_str) catch {
+        _ =>
+          raise @codec.DataError::ProtocolError(
+            "invalid RESP3 verbatim string length: '\{len_str}'",
+          )
+      }
+      if blen < 4 {
+        raise @codec.DataError::ProtocolError(
+          "RESP3 verbatim string must be at least 4 bytes (enc:)",
+        )
+      }
+      if buf.length() - next < 2 || blen > buf.length() - next - 2 {
+        return None
+      }
+      let end_pos = next + blen
+      if buf[end_pos] != b'\r' || buf[end_pos + 1] != b'\n' {
+        raise @codec.DataError::ProtocolError(
+          "missing CRLF after RESP3 verbatim string",
+        )
+      }
+      if buf[next + 3] != b':' {
+        raise @codec.DataError::ProtocolError(
+          "missing ':' delimiter in RESP3 verbatim string",
+        )
+      }
+      let encoding = decode_utf8_slice(buf, next, next + 3)
+      let data = buf[next + 4:end_pos].to_owned()
+      Some((RespValue::VerbatimString(encoding~, data~), end_pos + 2))
+    }
+    b'|' => {
+      // RESP3 Attribute frame: `|<count>\r\n` followed by `count` key-value pairs and then the primary reply frame
+      let len_str = decode_utf8_slice(buf, offset + 1, line_end)
+      let count = @string.parse_int(len_str) catch {
+        _ =>
+          raise @codec.DataError::ProtocolError(
+            "invalid RESP3 attribute length: '\{len_str}'",
+          )
+      }
+      if count < 0 {
+        raise @codec.DataError::ProtocolError("negative RESP3 attribute length")
+      }
+      let mut pos = next
+      for _ in 0..<count {
+        let (_k, p1) = match parse_resp_at(buf, pos) {
+          None => return None
+          Some(r) => r
+        }
+        let (_v, p2) = match parse_resp_at(buf, p1) {
+          None => return None
+          Some(r) => r
+        }
+        pos = p2
+      }
+      // Transparently parse and return the attached main value frame
+      parse_resp_at(buf, pos)
     }
     _ =>
       raise @codec.DataError::ProtocolError(

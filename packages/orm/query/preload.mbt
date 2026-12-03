@@ -13,6 +13,8 @@ pub async fn[
   child_table~ : String,
   fk_col~ : String,
   child_fk~ : (C) -> K,
+  soft_delete_col? : String,
+  tenant_col? : String,
   loc~ : SourceLoc,
 ) -> Array[(P, Array[C])] raise @codec.DataError {
   if parents.is_empty() {
@@ -30,14 +32,15 @@ pub async fn[
   let sql_keys = unique_keys.map(k => @schema.ToSqlValue::to_sql_value(k))
   let ast = @ast.SelectAst::SelectAst(
     from_table=child_table,
+    soft_delete_col?,
+    tenant_col?,
     where_clause=@ast.Expr::InList(
       expr=@ast.Expr::Column(table=child_table, name=fk_col),
       values=sql_keys,
       negated=false,
     ),
   )
-  let compiled = @dialect.compile_select(exec.dialect(), ast)
-  let rows = exec.exec_query_rows(compiled.sql, compiled.params, loc)
+  let rows = exec.exec_select_ast(ast, loc)
   let grouped : Map[K, Array[C]] = Map([])
   for r in rows {
     let child : C = @schema.FromRow::from_row(r)
@@ -74,6 +77,8 @@ pub async fn[
   parent_table~ : String,
   pk_col~ : String,
   parent_key~ : (P) -> K,
+  soft_delete_col? : String,
+  tenant_col? : String,
   loc~ : SourceLoc,
 ) -> Array[(C, P?)] raise @codec.DataError {
   if children.is_empty() {
@@ -91,14 +96,15 @@ pub async fn[
   let sql_keys = unique_keys.map(k => @schema.ToSqlValue::to_sql_value(k))
   let ast = @ast.SelectAst::SelectAst(
     from_table=parent_table,
+    soft_delete_col?,
+    tenant_col?,
     where_clause=@ast.Expr::InList(
       expr=@ast.Expr::Column(table=parent_table, name=pk_col),
       values=sql_keys,
       negated=false,
     ),
   )
-  let compiled = @dialect.compile_select(exec.dialect(), ast)
-  let rows = exec.exec_query_rows(compiled.sql, compiled.params, loc)
+  let rows = exec.exec_select_ast(ast, loc)
   let by_pk : Map[K, P] = Map([])
   for r in rows {
     let parent : P = @schema.FromRow::from_row(r)

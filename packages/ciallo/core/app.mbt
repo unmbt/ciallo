@@ -93,14 +93,6 @@ fn join_prefix(base : String, sub : String) -> String {
 }
 
 ///|
-priv struct DefaultClock {}
-
-///|
-impl @runtime.Clock for DefaultClock with fn now_micros(_self) -> Int64 {
-  @async.now() * 1000L
-}
-
-///|
 /// ciallo 应用引擎（组装期可变 Builder，首次调用 App::fetch 或显式 App::freeze 后拍平冻结为只读结构，此后篡改抛 AppBuildError::AlreadyFrozen）
 pub struct App {
   priv prefix : String
@@ -132,7 +124,7 @@ pub struct App {
 pub fn App::App(
   prefix? : String,
   options~ : AppOptions = AppOptions::AppOptions(),
-  clock~ : &@runtime.Clock = DefaultClock::{ },
+  clock~ : &@runtime.Clock = @runtime.SystemClock::SystemClock(),
 ) -> App {
   let effective_prefix = match prefix {
     Some(p) => p
@@ -887,6 +879,9 @@ pub fn[Frame : ToJson + @schema.Schema] App::get_sse_typed(
   handler : async (Context) -> async () -> @http.TypedSseEvent[Frame]?,
 ) -> App raise AppBuildError {
   let frame_schema = @schema.Schema::schema_ref((None : Frame?))
+  let needs_norm = @schema.Schema::contains_dynamic_or_sensitive(
+    (None : Frame?),
+  )
   let enriched : RouteOptions = {
     ..options,
     status: Some(200),
@@ -898,15 +893,22 @@ pub fn[Frame : ToJson + @schema.Schema] App::get_sse_typed(
     let next_typed = handler(ctx)
     ctx.sse_events(() => {
       match next_typed() {
-        Some(ev) =>
+        Some(ev) => {
+          let raw_json = ToJson::to_json(ev.data)
+          let safe_json = if needs_norm {
+            @schema.normalize_json(raw_json, frame_schema)
+          } else {
+            raw_json
+          }
           Some(
             @http.SseEvent::SseEvent(
-              data=ToJson::to_json(ev.data).stringify(),
+              data=safe_json.stringify(),
               id?=ev.id,
               event?=ev.event,
               retry_ms?=ev.retry_ms,
             ),
           )
+        }
         None => None
       }
     })
@@ -922,6 +924,9 @@ pub fn[Req : FromJson + @schema.Schema, Frame : ToJson + @schema.Schema] App::po
 ) -> App raise AppBuildError {
   let req_schema = @schema.Schema::schema_ref((None : Req?))
   let frame_schema = @schema.Schema::schema_ref((None : Frame?))
+  let needs_norm = @schema.Schema::contains_dynamic_or_sensitive(
+    (None : Frame?),
+  )
   let enriched : RouteOptions = {
     ..options,
     status: Some(200),
@@ -935,15 +940,54 @@ pub fn[Req : FromJson + @schema.Schema, Frame : ToJson + @schema.Schema] App::po
     let next_typed = handler(ctx, req_body)
     ctx.sse_events(() => {
       match next_typed() {
-        Some(ev) =>
+        Some(ev) => {
+          let raw_json = ToJson::to_json(ev.data)
+          let safe_json = if needs_norm {
+            @schema.normalize_json(raw_json, frame_schema)
+          } else {
+            raw_json
+          }
           Some(
             @http.SseEvent::SseEvent(
-              data=ToJson::to_json(ev.data).stringify(),
+              data=safe_json.stringify(),
               id?=ev.id,
               event?=ev.event,
               retry_ms?=ev.retry_ms,
             ),
           )
+        }
+        None => None
+      }
+    })
+  })
+}
+
+///|
+pub fn[Item : ToJson + @schema.Schema] App::get_ndjson_typed(
+  self : App,
+  path : StringView,
+  options~ : RouteOptions = RouteOptions::RouteOptions(),
+  handler : async (Context) -> async () -> Item?,
+) -> App raise AppBuildError {
+  let item_schema = @schema.Schema::schema_ref((None : Item?))
+  let needs_norm = @schema.Schema::contains_dynamic_or_sensitive((None : Item?))
+  let enriched : RouteOptions = {
+    ..options,
+    status: Some(200),
+    response_kind: Some(@openapi.ResponseKind::Ndjson(item_schema~)),
+  }
+  self.route(@http.Method::Get, path, options=enriched, ctx => {
+    let next_item = handler(ctx)
+    ctx.ndjson(() => {
+      match next_item() {
+        Some(item) => {
+          let raw_json = ToJson::to_json(item)
+          if needs_norm {
+            Some(@schema.normalize_json(raw_json, item_schema))
+          } else {
+            Some(raw_json)
+          }
+        }
         None => None
       }
     })
@@ -959,6 +1003,7 @@ pub fn[Req : FromJson + @schema.Schema, Item : ToJson + @schema.Schema] App::pos
 ) -> App raise AppBuildError {
   let req_schema = @schema.Schema::schema_ref((None : Req?))
   let item_schema = @schema.Schema::schema_ref((None : Item?))
+  let needs_norm = @schema.Schema::contains_dynamic_or_sensitive((None : Item?))
   let enriched : RouteOptions = {
     ..options,
     status: Some(200),
@@ -970,7 +1015,14 @@ pub fn[Req : FromJson + @schema.Schema, Item : ToJson + @schema.Schema] App::pos
     let next_item = handler(ctx, req_body)
     ctx.ndjson(() => {
       match next_item() {
-        Some(item) => Some(ToJson::to_json(item))
+        Some(item) => {
+          let raw_json = ToJson::to_json(item)
+          if needs_norm {
+            Some(@schema.normalize_json(raw_json, item_schema))
+          } else {
+            Some(raw_json)
+          }
+        }
         None => None
       }
     })

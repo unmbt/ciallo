@@ -31,7 +31,9 @@ pub(all) struct Url {
   path : String
   raw_query : String
 }
+pub fn Url::hostname(Self) -> String
 pub fn Url::parse(StringView) -> Self raise UrlError
+pub fn Url::port(Self) -> String
 pub fn Url::query_first(Self, StringView) -> String? raise UrlError
 pub fn Url::query_params(Self) -> Map[String, Array[String]] raise UrlError
 
@@ -39,9 +41,10 @@ pub fn Url::query_params(Self) -> Map[String, Array[String]] raise UrlError
 pub struct UrlPattern {
   protocol : String?
   hostname : String?
+  port : String?
   pathname : String?
 }
-pub fn UrlPattern::UrlPattern(protocol? : String, hostname? : String, pathname? : String) -> Self
+pub fn UrlPattern::UrlPattern(protocol? : String, hostname? : String, port? : String, pathname? : String) -> Self
 pub fn UrlPattern::exec(Self, StringView) -> UrlPatternResult?
 pub fn UrlPattern::exec_url(Self, Url) -> UrlPatternResult?
 pub fn UrlPattern::test_url(Self, StringView) -> Bool

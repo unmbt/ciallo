@@ -236,20 +236,197 @@ fn matches_filter(op : @openapi.OperationSpec, filter : McpFilter) -> Bool {
 }
 
 ///|
+fn apply_mcp_schema_meta(
+  obj : Map[String, Json],
+  meta : @schema.SchemaMeta,
+) -> Unit {
+  match meta.description {
+    Some(d) => obj["description"] = Json::string(d)
+    None => ()
+  }
+  match meta.format {
+    Some(f) => obj["format"] = Json::string(f)
+    None => ()
+  }
+  match meta.pattern {
+    Some(p) => obj["pattern"] = Json::string(p)
+    None => ()
+  }
+  match meta.default {
+    Some(def) => obj["default"] = def
+    None => ()
+  }
+  if meta.deprecated {
+    obj["deprecated"] = Json::boolean(true)
+  }
+}
+
+///|
+/// Converts a `SchemaNode` into self-contained JSON Schema suitable for MCP tools:
+/// non-recursive `SchemaNode::Ref` nodes are inlined directly, while recursive
+/// `SchemaNode::Ref` cycles are hoisted into `defs` and referenced via `#/$defs/<id>`.
+fn export_mcp_schema_node(
+  node : @schema.SchemaNode,
+  defs : Map[String, Json],
+  visiting : Map[String, Bool],
+  used_defs : Map[String, Bool],
+) -> Json {
+  match node {
+    @schema.SchemaNode::Ref(r) => {
+      if visiting.contains(r.id) {
+        used_defs[r.id] = true
+        return Json::object(Map([("$ref", Json::string("#/$defs/\{r.id}"))]))
+      }
+      match defs.get(r.id) {
+        Some(_) =>
+          return Json::object(Map([("$ref", Json::string("#/$defs/\{r.id}"))]))
+        None => ()
+      }
+      visiting[r.id] = true
+      let resolved = export_mcp_schema_node(
+        r.resolve(),
+        defs,
+        visiting,
+        used_defs,
+      )
+      visiting.remove(r.id)
+      if used_defs.contains(r.id) {
+        defs[r.id] = resolved
+        Json::object(Map([("$ref", Json::string("#/$defs/\{r.id}"))]))
+      } else {
+        resolved
+      }
+    }
+    @schema.SchemaNode::Array(items~, min_items~, max_items~, meta~) => {
+      let obj : Map[String, Json] = Map([
+        ("type", Json::string("array")),
+        ("items", export_mcp_schema_node(items, defs, visiting, used_defs)),
+      ])
+      match min_items {
+        Some(v) => obj["minItems"] = Json::number(v.to_double())
+        None => ()
+      }
+      match max_items {
+        Some(v) => obj["maxItems"] = Json::number(v.to_double())
+        None => ()
+      }
+      apply_mcp_schema_meta(obj, meta)
+      Json::object(obj)
+    }
+    @schema.SchemaNode::Record(value~, meta~) => {
+      let obj : Map[String, Json] = Map([
+        ("type", Json::string("object")),
+        (
+          "additionalProperties",
+          export_mcp_schema_node(value, defs, visiting, used_defs),
+        ),
+      ])
+      apply_mcp_schema_meta(obj, meta)
+      Json::object(obj)
+    }
+    @schema.SchemaNode::Object(
+      fields~,
+      additional_properties~,
+      schema_id~,
+      meta~,
+    ) => {
+      let props : Map[String, Json] = Map([])
+      let reqs : Array[Json] = []
+      for f in fields {
+        let field_json = export_mcp_schema_node(
+          f.schema,
+          defs,
+          visiting,
+          used_defs,
+        )
+        let final_field = match (f.description, field_json) {
+          (Some(desc), Object(m)) => {
+            let copied : Map[String, Json] = Map([])
+            m.each((k, v) => copied[k] = v)
+            copied["description"] = Json::string(desc)
+            Json::object(copied)
+          }
+          _ => field_json
+        }
+        props[f.name] = final_field
+        if f.required {
+          reqs.push(Json::string(f.name))
+        }
+      }
+      let obj : Map[String, Json] = Map([
+        ("type", Json::string("object")),
+        ("properties", Json::object(props)),
+        ("additionalProperties", Json::boolean(additional_properties)),
+      ])
+      if !reqs.is_empty() {
+        obj["required"] = Json::array(reqs)
+      }
+      match schema_id {
+        Some(id) => obj["x-ciallo-schema-id"] = Json::string(id)
+        None => ()
+      }
+      apply_mcp_schema_meta(obj, meta)
+      Json::object(obj)
+    }
+    @schema.SchemaNode::Union(variants~, meta~) => {
+      let obj : Map[String, Json] = Map([
+        (
+          "anyOf",
+          Json::array(
+            variants.map(v => {
+              export_mcp_schema_node(v, defs, visiting, used_defs)
+            }),
+          ),
+        ),
+      ])
+      apply_mcp_schema_meta(obj, meta)
+      Json::object(obj)
+    }
+    @schema.SchemaNode::Nullable(inner) =>
+      Json::object(
+        Map([
+          (
+            "anyOf",
+            Json::array([
+              export_mcp_schema_node(inner, defs, visiting, used_defs),
+              Json::object(Map([("type", Json::string("null"))])),
+            ]),
+          ),
+        ]),
+      )
+    leaf => @openapi.schema_to_json(leaf)
+  }
+}
+
+///|
+fn export_standalone_schema(node : @schema.SchemaNode) -> Json {
+  let defs : Map[String, Json] = Map([])
+  let visiting : Map[String, Bool] = Map([])
+  let used_defs : Map[String, Bool] = Map([])
+  let root = export_mcp_schema_node(node, defs, visiting, used_defs)
+  if defs.is_empty() {
+    root
+  } else {
+    match root {
+      Object(m) => {
+        let copied : Map[String, Json] = Map([])
+        m.each((k, v) => copied[k] = v)
+        copied["$defs"] = Json::object(defs)
+        Json::object(copied)
+      }
+      other => other
+    }
+  }
+}
+
+///|
 fn extract_output_schema(op : @openapi.OperationSpec) -> Json? {
   for r in op.responses {
     if r.status >= 200 && r.status < 300 {
       match r.kind {
-        @openapi.ResponseKind::Json(node) => {
-          let js = @openapi.schema_to_json(node)
-          match js {
-            Object(m) =>
-              if m.get("type") == Some(Json::string("object")) {
-                return Some(js)
-              }
-            _ => ()
-          }
-        }
+        @openapi.ResponseKind::Json(@schema.SchemaNode::Empty) => ()
+        @openapi.ResponseKind::Json(node) =>
+          return Some(export_standalone_schema(node))
         _ => ()
       }
     }
@@ -294,6 +471,9 @@ fn infer_tool_annotations(op : @openapi.OperationSpec) -> ToolAnnotations {
 ///|
 fn operation_to_tool(op : @openapi.OperationSpec) -> McpTool {
   let props : Map[String, Json] = Map([])
+  let input_defs : Map[String, Json] = Map([])
+  let input_visiting : Map[String, Bool] = Map([])
+  let input_used_defs : Map[String, Bool] = Map([])
   let required : Array[String] = []
   let param_names : Array[String] = []
   let query_names : Array[String] = []
@@ -315,9 +495,20 @@ fn operation_to_tool(op : @openapi.OperationSpec) -> McpTool {
   for pname in extract_path_params(op.path) {
     param_names.push(pname)
     match explicit_param_fields.get(pname) {
-      Some(f) => props[pname] = @openapi.schema_to_json(f.schema)
+      Some(f) =>
+        props[pname] = export_mcp_schema_node(
+          f.schema,
+          input_defs,
+          input_visiting,
+          input_used_defs,
+        )
       None =>
-        props[pname] = @openapi.schema_to_json(@schema.SchemaNode::string())
+        props[pname] = export_mcp_schema_node(
+          @schema.SchemaNode::string(),
+          input_defs,
+          input_visiting,
+          input_used_defs,
+        )
     }
     required.push(pname)
   }
@@ -330,7 +521,12 @@ fn operation_to_tool(op : @openapi.OperationSpec) -> McpTool {
           for f in fields {
             if !props.contains(f.name) {
               query_names.push(f.name)
-              props[f.name] = @openapi.schema_to_json(f.schema)
+              props[f.name] = export_mcp_schema_node(
+                f.schema,
+                input_defs,
+                input_visiting,
+                input_used_defs,
+              )
               if f.required {
                 required.push(f.name)
               }
@@ -356,12 +552,19 @@ fn operation_to_tool(op : @openapi.OperationSpec) -> McpTool {
           }
           if collision {
             body_is_wrapped = true
-            props["body"] = @openapi.schema_to_json(bs)
+            props["body"] = export_mcp_schema_node(
+              bs, input_defs, input_visiting, input_used_defs,
+            )
             required.push("body")
           } else {
             for f in fields {
               body_fields.push(f.name)
-              props[f.name] = @openapi.schema_to_json(f.schema)
+              props[f.name] = export_mcp_schema_node(
+                f.schema,
+                input_defs,
+                input_visiting,
+                input_used_defs,
+              )
               if f.required {
                 required.push(f.name)
               }
@@ -370,7 +573,9 @@ fn operation_to_tool(op : @openapi.OperationSpec) -> McpTool {
         }
         _ => {
           body_is_wrapped = true
-          props["body"] = @openapi.schema_to_json(bs)
+          props["body"] = export_mcp_schema_node(
+            bs, input_defs, input_visiting, input_used_defs,
+          )
           required.push("body")
         }
       }
@@ -384,6 +589,9 @@ fn operation_to_tool(op : @openapi.OperationSpec) -> McpTool {
   ])
   if !required.is_empty() {
     schema_obj["required"] = Json::array(required.map(r => Json::string(r)))
+  }
+  if !input_defs.is_empty() {
+    schema_obj["$defs"] = Json::object(input_defs)
   }
   let desc = match (op.summary, op.description) {
     (Some(s), Some(d)) => "\{s} - \{d}"

@@ -186,10 +186,129 @@ async fn[Conn] Pool::release_lease(
 }
 
 ///|
+fn[Conn] Pool::remaining_ms(
+  self : Pool[Conn],
+  deadline_ms : Int64,
+) -> Int32 raise @codec.DataError {
+  let rem = deadline_ms - @async.now()
+  if rem <= 0L {
+    raise @codec.DataError::PoolExhausted(
+      timeout_ms=self.config.acquire_timeout_ms,
+    )
+  }
+  if rem > 2147483647L {
+    2147483647
+  } else {
+    rem.to_int()
+  }
+}
+
+///|
+/// 预热并补足空闲连接至 `config.min_idle`（单次按需补齐，失败静默中止不影响主路径）
+pub async fn[Conn] Pool::warm_up(self : Pool[Conn]) -> Unit {
+  let target = if self.config.min_idle > self.config.max_connections {
+    self.config.max_connections
+  } else {
+    self.config.min_idle
+  }
+  while !self.closed &&
+        self.idle.length() < target &&
+        self.total < self.config.max_connections {
+    self.total = self.total + 1
+    let mut ok = false
+    defer (if !ok {
+      self.total = self.total - 1
+      self.cond.signal()
+    })
+    let conn_opt : Conn? = @async.with_timeout_opt(
+      self.config.acquire_timeout_ms,
+      () => (self.connect)(),
+    ) catch {
+      _ => None
+    }
+    match conn_opt {
+      Some(conn) => {
+        ok = true
+        if self.closed {
+          @async.protect_from_cancel(() => {
+            (self.close_conn)(conn) catch {
+              _ => ()
+            }
+            self.total = self.total - 1
+            self.cond.signal()
+          }) catch {
+            _ => ()
+          }
+          break
+        }
+        let now_ms = @async.now()
+        self.idle.push({ conn, created_at_ms: now_ms, last_used_at_ms: now_ms, })
+        self.cond.signal()
+      }
+      None => break
+    }
+  }
+}
+
+///|
+async fn[Conn] Pool::replenish_one(self : Pool[Conn]) -> Unit noraise {
+  if self.closed || self.config.min_idle <= 0 {
+    return
+  }
+  if self.idle.length() >= self.config.min_idle ||
+    self.total >= self.config.max_connections {
+    return
+  }
+  let budget_ms = if self.config.acquire_timeout_ms > 1000 {
+    1000
+  } else {
+    self.config.acquire_timeout_ms
+  }
+  // Spawn a non-shielded child task so connect timeout works even if called from a shielded cleanup path
+  @async.with_task_group(group => {
+    ignore(
+      group.spawn(allow_failure=true, () => {
+        if self.closed ||
+          self.idle.length() >= self.config.min_idle ||
+          self.total >= self.config.max_connections {
+          return
+        }
+        self.total = self.total + 1
+        let mut created = false
+        defer (if !created {
+          self.total = self.total - 1
+          self.cond.signal()
+        })
+        let conn_opt = @async.with_timeout_opt(budget_ms, () => (self.connect)()) catch {
+          _ => None
+        }
+        match conn_opt {
+          Some(conn) =>
+            if self.closed {
+              (self.close_conn)(conn) catch {
+                _ => ()
+              }
+            } else {
+              let now = @async.now()
+              self.idle.push({ conn, created_at_ms: now, last_used_at_ms: now, })
+              created = true
+              self.cond.signal()
+            }
+          None => ()
+        }
+      }),
+    )
+  }) catch {
+    _ => ()
+  }
+}
+
+///|
 async fn[Conn] Pool::acquire_slot(
   self : Pool[Conn],
+  timeout_ms : Int32,
 ) -> SlotResult[Conn] raise @codec.DataError {
-  let waited = @async.with_timeout_opt(self.config.acquire_timeout_ms, () => {
+  let waited = @async.with_timeout_opt(timeout_ms, () => {
     // 严格遵守同步 while 谓词 + Cond::wait 铁律：条件检查与 wait 之间绝不夹杂其他 async 调用
     while !self.closed &&
           self.idle.is_empty() &&
@@ -223,24 +342,41 @@ async fn[Conn] Pool::acquire_slot(
 async fn[Conn] Pool::acquire(
   self : Pool[Conn],
 ) -> Lease[Conn] raise @codec.DataError {
+  let deadline_ms = @async.now() + self.config.acquire_timeout_ms.to_int64()
   while true {
-    match self.acquire_slot() {
+    let rem = self.remaining_ms(deadline_ms)
+    match self.acquire_slot(rem) {
       PoolClosed =>
         raise @codec.DataError::ConnectionFailed("connection pool is closed")
       Reused(entry) => {
+        let mut handed_out = false
+        defer (if !handed_out {
+          @async.protect_from_cancel(() => self.discard_conn(entry.conn)) catch {
+            _ => ()
+          }
+        })
         let now_ms = @async.now()
         if self.is_entry_expired(entry, now_ms) {
+          handed_out = true
           self.discard_conn(entry.conn)
           continue
         }
         let healthy = match self.health_check {
-          Some(check) => check(entry.conn) catch { _ => false }
+          Some(check) => {
+            let hc_rem = self.remaining_ms(deadline_ms)
+            let hc_res = @async.with_timeout_opt(hc_rem, () => check(entry.conn)) catch {
+              _ => Some(false)
+            }
+            hc_res.unwrap_or(false)
+          }
           None => true
         }
         if !healthy {
+          handed_out = true
           self.discard_conn(entry.conn)
           continue
         }
+        handed_out = true
         return {
           conn_val: entry.conn,
           created_at_ms: entry.created_at_ms,
@@ -253,9 +389,42 @@ async fn[Conn] Pool::acquire(
           self.total = self.total - 1
           self.cond.signal()
         })
-        let conn = (self.connect)()
-        created = true
-        return { conn_val: conn, created_at_ms: @async.now(), tainted: false, }
+        let conn_rem = self.remaining_ms(deadline_ms)
+        let conn_res : Result[Conn?, @codec.DataError] = Ok(
+          @async.with_timeout_opt(conn_rem, () => (self.connect)()),
+        ) catch {
+          err =>
+            match err {
+              @codec.DataError::ConnectionFailed(m) =>
+                Err(@codec.DataError::ConnectionFailed(m))
+              @codec.DataError::Timeout(op~, elapsed_ms~) =>
+                Err(@codec.DataError::Timeout(op~, elapsed_ms~))
+              @codec.DataError::PoolExhausted(timeout_ms~) =>
+                Err(@codec.DataError::PoolExhausted(timeout_ms~))
+              @codec.DataError::AuthFailed(m) =>
+                Err(@codec.DataError::AuthFailed(m))
+              @codec.DataError::ProtocolError(m) =>
+                Err(@codec.DataError::ProtocolError(m))
+              @codec.DataError::BackendError(code~, message~) =>
+                Err(@codec.DataError::BackendError(code~, message~))
+              other => Err(@codec.DataError::ConnectionFailed("\{other}"))
+            }
+        }
+        match conn_res {
+          Ok(Some(conn)) => {
+            created = true
+            return {
+              conn_val: conn,
+              created_at_ms: @async.now(),
+              tainted: false,
+            }
+          }
+          Ok(None) =>
+            raise @codec.DataError::PoolExhausted(
+              timeout_ms=self.config.acquire_timeout_ms,
+            )
+          Err(e) => raise e
+        }
       }
     }
   }
@@ -269,10 +438,19 @@ pub async fn[Conn, R] Pool::with_conn(
   task : async (Lease[Conn]) -> R,
 ) -> R {
   let lease = self.acquire()
+  let mut evicted = false
   defer {
-    let should_taint = lease.tainted || @async.is_being_cancelled()
+    let was_cancelled = @async.is_being_cancelled()
+    let should_taint = lease.tainted || was_cancelled
     @async.protect_from_cancel(() => {
+      let now_ms = @async.now()
+      let expired = self.config.max_lifetime_ms > 0L &&
+        now_ms - lease.created_at_ms >= self.config.max_lifetime_ms
+      evicted = should_taint || expired
       self.release_lease(lease, tainted=should_taint)
+      if evicted && !was_cancelled && !self.closed && self.config.min_idle > 0 {
+        self.replenish_one()
+      }
     })
   }
   task(lease)

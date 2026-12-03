@@ -80,6 +80,7 @@ pub using @runtime {
   type MemoryKv,
   type MockHttpClient,
   type FixedClock,
+  type SystemClock,
 }
 
 ///|

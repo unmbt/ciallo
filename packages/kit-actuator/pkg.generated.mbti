@@ -42,6 +42,7 @@ type HistogramData
 
 pub struct MetricsRegistry {
   buckets : Array[Double]
+  max_series : Int32
   http_requests : Map[String, Int64]
   http_duration : HistogramData
   phase_durations : Map[String, HistogramData]
@@ -49,7 +50,7 @@ pub struct MetricsRegistry {
   custom_gauges : Map[String, Double]
   pool_collectors : Array[() -> PoolMetricsSnapshot]
 }
-pub fn MetricsRegistry::MetricsRegistry(buckets? : Array[Double]) -> Self
+pub fn MetricsRegistry::MetricsRegistry(buckets? : Array[Double], max_series? : Int32) -> Self
 pub fn MetricsRegistry::inc_counter(Self, String, delta? : Int64) -> Unit
 pub fn MetricsRegistry::record_trace(Self, @core.TraceSummary) -> Unit
 pub fn MetricsRegistry::register_pool_collector(Self, () -> PoolMetricsSnapshot) -> Unit

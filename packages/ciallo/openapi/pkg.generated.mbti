@@ -11,6 +11,8 @@ import {
 // Values
 pub fn build_document(OpenApiInfo, Array[OperationSpec]) -> OpenApiDocument raise OpenApiError
 
+pub fn escape_inline_script(String) -> String
+
 pub fn scalar_html(title~ : String, spec_url? : String, script_url? : String, custom_css? : String) -> String
 
 pub fn schema_to_json(@schema.SchemaNode) -> @json.Json

@@ -231,3 +231,164 @@ test "contains_dynamic_or_sensitive propagation and recursive normalize_json str
     "page_size": 20,
   })
 }
+
+///|
+test "Schema rejects IEEE-754 2^63 saturation, NaN/Inf, enforces uint64 bounds, formats, and regex pattern" {
+  // 2^63 saturation bug & unsafe integer > 2^53-1
+  let int_schema = @schema.SchemaNode::integer()
+  assert_eq(
+    @schema.validate_json(Json::number(9223372036854775808.0), int_schema).length(),
+    1,
+  )
+  assert_eq(
+    @schema.validate_json(Json::number(9007199254740992.0), int_schema).length(),
+    1,
+  )
+  assert_eq(
+    @schema.validate_json(Json::number(9007199254740991.0), int_schema).length(),
+    0,
+  )
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let neg_inf = -1.0 / 0.0
+  assert_eq(@schema.validate_json(Json::number(nan), int_schema).length(), 1)
+  assert_eq(@schema.validate_json(Json::number(inf), int_schema).length(), 1)
+
+  // Number rejects NaN / Infinity even with min/max
+  let num_schema = @schema.SchemaNode::number(min=0.0, max=100.0)
+  assert_eq(@schema.validate_json(Json::number(nan), num_schema).length(), 1)
+  assert_eq(@schema.validate_json(Json::number(inf), num_schema).length(), 1)
+  assert_eq(
+    @schema.validate_json(Json::number(neg_inf), num_schema).length(),
+    1,
+  )
+  assert_eq(@schema.validate_json(Json::number(42.5), num_schema).length(), 0)
+
+  // uint64 Int64String min/max enforcement
+  let u64_schema = @schema.SchemaNode::int64_string(
+    min=10L,
+    max=100L,
+    meta=@schema.SchemaMeta::SchemaMeta(format="uint64"),
+  )
+  assert_eq(@schema.validate_json(Json::string("5"), u64_schema).length(), 1)
+  assert_eq(@schema.validate_json(Json::string("101"), u64_schema).length(), 1)
+  assert_eq(@schema.validate_json(Json::string("50"), u64_schema).length(), 0)
+
+  // Format validators: email, uuid, date, date-time, ipv4, ipv6, uri
+  let email_s = @schema.SchemaNode::string(
+    meta=@schema.SchemaMeta::SchemaMeta(format="email"),
+  )
+  assert_eq(
+    @schema.validate_json(Json::string("alice+1@example.com"), email_s),
+    [],
+  )
+  assert_eq(
+    @schema.validate_json(Json::string("bad@@example"), email_s).length(),
+    1,
+  )
+
+  let uuid_s = @schema.SchemaNode::string(
+    meta=@schema.SchemaMeta::SchemaMeta(format="uuid"),
+  )
+  assert_eq(
+    @schema.validate_json(
+      Json::string("550e8400-e29b-41d4-a716-446655440000"),
+      uuid_s,
+    ),
+    [],
+  )
+  assert_eq(
+    @schema.validate_json(
+      Json::string("550e8400-e29b-41d4-a716-zzzzzzzzzzzz"),
+      uuid_s,
+    ).length(),
+    1,
+  )
+
+  let dt_s = @schema.SchemaNode::string(
+    meta=@schema.SchemaMeta::SchemaMeta(format="date-time"),
+  )
+  assert_eq(
+    @schema.validate_json(Json::string("2026-02-28T23:59:59.123Z"), dt_s),
+    [],
+  )
+  assert_eq(
+    @schema.validate_json(Json::string("2026-02-29T12:00:00Z"), dt_s).length(),
+    1,
+  )
+  assert_eq(
+    @schema.validate_json(Json::string("2024-02-29T12:00:00+08:00"), dt_s),
+    [],
+  )
+
+  let ipv4_s = @schema.SchemaNode::string(
+    meta=@schema.SchemaMeta::SchemaMeta(format="ipv4"),
+  )
+  assert_eq(@schema.validate_json(Json::string("192.168.0.1"), ipv4_s), [])
+  assert_eq(
+    @schema.validate_json(Json::string("192.168.01.1"), ipv4_s).length(),
+    1,
+  )
+  assert_eq(
+    @schema.validate_json(Json::string("256.0.0.1"), ipv4_s).length(),
+    1,
+  )
+
+  let ipv6_s = @schema.SchemaNode::string(
+    meta=@schema.SchemaMeta::SchemaMeta(format="ipv6"),
+  )
+  assert_eq(@schema.validate_json(Json::string("::1"), ipv6_s), [])
+  assert_eq(
+    @schema.validate_json(Json::string("2001:db8::8a2e:370:7334"), ipv6_s),
+    [],
+  )
+  assert_eq(@schema.validate_json(Json::string("2001:::1"), ipv6_s).length(), 1)
+
+  let uri_s = @schema.SchemaNode::string(
+    meta=@schema.SchemaMeta::SchemaMeta(format="uri"),
+  )
+  assert_eq(
+    @schema.validate_json(Json::string("https://example.com/a?b=1"), uri_s),
+    [],
+  )
+  assert_eq(@schema.validate_json(Json::string("not a uri"), uri_s).length(), 1)
+
+  // Pattern validator (linear-time NFA)
+  let pat_s = @schema.SchemaNode::string(
+    meta=@schema.SchemaMeta::SchemaMeta(pattern="^[a-z]{2,4}-[0-9]+$"),
+  )
+  assert_eq(@schema.validate_json(Json::string("ab-123"), pat_s), [])
+  assert_eq(@schema.validate_json(Json::string("A-123"), pat_s).length(), 1)
+  assert_eq(@schema.validate_json(Json::string("abcde-1"), pat_s).length(), 1)
+
+  // Grouped alternation/optional brace quantifiers (regression for clone_frag entry PC)
+  let grp_alt = @schema.SchemaNode::string(
+    meta=@schema.SchemaMeta::SchemaMeta(pattern="^(a|b){2}$"),
+  )
+  assert_eq(@schema.validate_json(Json::string("aa"), grp_alt), [])
+  assert_eq(@schema.validate_json(Json::string("ab"), grp_alt), [])
+  assert_eq(@schema.validate_json(Json::string("bb"), grp_alt), [])
+  assert_eq(@schema.validate_json(Json::string("a"), grp_alt).length(), 1)
+  assert_eq(@schema.validate_json(Json::string("aba"), grp_alt).length(), 1)
+
+  let grp_opt = @schema.SchemaNode::string(
+    meta=@schema.SchemaMeta::SchemaMeta(pattern="^(a?){2}$"),
+  )
+  assert_eq(@schema.validate_json(Json::string(""), grp_opt), [])
+  assert_eq(@schema.validate_json(Json::string("a"), grp_opt), [])
+  assert_eq(@schema.validate_json(Json::string("aa"), grp_opt), [])
+  assert_eq(@schema.validate_json(Json::string("aaa"), grp_opt).length(), 1)
+
+  // Unsupported ECMA-262 escapes bail out gracefully without false rejection
+  let esc_s = @schema.SchemaNode::string(
+    meta=@schema.SchemaMeta::SchemaMeta(pattern="\\bhello\\b"),
+  )
+  assert_eq(@schema.validate_json(Json::string("hello"), esc_s), [])
+
+  // Strict URI rejects empty authority host and disallowed chars
+  assert_eq(@schema.validate_json(Json::string("http://"), uri_s).length(), 1)
+  assert_eq(
+    @schema.validate_json(Json::string("http://a<script>b"), uri_s).length(),
+    1,
+  )
+}

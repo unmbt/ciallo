@@ -1,8 +1,10 @@
 import {
+  "moonbitlang/core/async",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/json",
   "moonbitlang/core/string",
   "unmbt/ciallo/runtime",
+  "unmbt/ciallo-id" @id,
   "unmbt/ciallo-orm/dialect",
   "unmbt/ciallo-orm/driver",
   "unmbt/ciallo-orm/query",
@@ -12,7 +14,6 @@ import {
 }
 
 import {
-  "moonbitlang/core/async",
   "unmbt/ciallo-data/codec",
   "unmbt/ciallo-queue" @ciallo_queue,
 } for "test"

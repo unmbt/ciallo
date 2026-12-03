@@ -197,24 +197,122 @@ fn block128_to_bytes(blk : FixedArray[UInt64]) -> Bytes {
 }
 
 ///|
-/// Pure MoonBit Argon2id (RFC 9106, p=1) memory-hard password hasher.
+/// RFC 4648 standard Base64 without `=` padding (required by PHC string format spec).
+fn phc_base64_encode(input : BytesView) -> String {
+  let alphabet : FixedArray[Char] = [
+    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P',
+    'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'a', 'b', 'c', 'd', 'e', 'f',
+    'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v',
+    'w', 'x', 'y', 'z', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '+', '/',
+  ]
+  let len = input.length()
+  let sb = StringBuilder()
+  let mut i = 0
+  while i + 3 <= len {
+    let n = (input[i].to_int() << 16) |
+      (input[i + 1].to_int() << 8) |
+      input[i + 2].to_int()
+    sb.write_char(alphabet[(n >> 18) & 0x3F])
+    sb.write_char(alphabet[(n >> 12) & 0x3F])
+    sb.write_char(alphabet[(n >> 6) & 0x3F])
+    sb.write_char(alphabet[n & 0x3F])
+    i += 3
+  }
+  let rem = len - i
+  if rem == 1 {
+    let n = input[i].to_int() << 16
+    sb.write_char(alphabet[(n >> 18) & 0x3F])
+    sb.write_char(alphabet[(n >> 12) & 0x3F])
+  } else if rem == 2 {
+    let n = (input[i].to_int() << 16) | (input[i + 1].to_int() << 8)
+    sb.write_char(alphabet[(n >> 18) & 0x3F])
+    sb.write_char(alphabet[(n >> 12) & 0x3F])
+    sb.write_char(alphabet[(n >> 6) & 0x3F])
+  }
+  sb.to_string()
+}
+
+///|
+/// Decodes standard RFC 4648 PHC Base64 (no padding) with backward-compatible fallback for legacy base64url hashes.
+fn phc_base64_decode(encoded : StringView) -> Bytes raise SecurityError {
+  let s = encoded.to_owned()
+  let url_sb = StringBuilder()
+  for ch in s {
+    if ch == '=' {
+      continue
+    } else if ch == '+' {
+      url_sb.write_char('-')
+    } else if ch == '/' {
+      url_sb.write_char('_')
+    } else {
+      url_sb.write_char(ch)
+    }
+  }
+  @crypto.base64url_decode(url_sb.to_string()) catch {
+    _ => raise SecurityError::InvalidPasswordHash("invalid PHC base64 segment")
+  }
+}
+
+///|
+/// Pure MoonBit Argon2id (RFC 9106) memory-hard password hasher with DoS verification caps.
 #derive(Debug, Eq)
 pub struct Argon2idHasher {
   memory_kib : Int32
   iterations : Int32
+  parallelism : Int32
   tag_len : Int32
+  max_memory_kib : Int32
+  max_iterations : Int32
+  max_parallelism : Int32
 }
 
 ///|
 pub fn Argon2idHasher::Argon2idHasher(
   memory_kib~ : Int32 = 1024,
   iterations~ : Int32 = 2,
+  parallelism~ : Int32 = 1,
   tag_len~ : Int32 = 32,
+  max_memory_kib~ : Int32 = 262_144,
+  max_iterations~ : Int32 = 16,
+  max_parallelism~ : Int32 = 16,
 ) -> Argon2idHasher {
-  let m = if memory_kib < 8 { 8 } else { memory_kib / 4 * 4 }
+  let p = if parallelism < 1 {
+    1
+  } else if parallelism > 16 {
+    16
+  } else {
+    parallelism
+  }
+  let min_m = 8 * p
+  let m = if memory_kib < min_m {
+    min_m
+  } else {
+    memory_kib / (4 * p) * (4 * p)
+  }
   let t = if iterations < 1 { 1 } else { iterations }
   let len = if tag_len < 16 { 16 } else if tag_len > 64 { 64 } else { tag_len }
-  { memory_kib: m, iterations: t, tag_len: len, }
+  let min_cap_m = if m > min_m { m } else { min_m }
+  {
+    memory_kib: m,
+    iterations: t,
+    parallelism: p,
+    tag_len: len,
+    max_memory_kib: if max_memory_kib < min_cap_m {
+      min_cap_m
+    } else {
+      max_memory_kib
+    },
+    max_iterations: if max_iterations < t {
+      t
+    } else {
+      max_iterations
+    },
+    max_parallelism: if max_parallelism < p {
+      p
+    } else {
+      max_parallelism
+    },
+  }
 }
 
 ///|
@@ -223,14 +321,22 @@ fn argon2id_raw(
   salt : BytesView,
   memory_kib : Int32,
   iterations : Int32,
+  parallelism : Int32,
   tag_len : Int32,
 ) -> Bytes raise SecurityError {
-  let m_blocks = if memory_kib < 8 { 8 } else { memory_kib / 4 * 4 }
-  let seg_len = m_blocks / 4
+  let lanes = if parallelism < 1 { 1 } else { parallelism }
+  let min_blocks = 8 * lanes
+  let m_blocks = if memory_kib < min_blocks {
+    min_blocks
+  } else {
+    memory_kib / (4 * lanes) * (4 * lanes)
+  }
+  let lane_len = m_blocks / lanes
+  let seg_len = lane_len / 4
   let h0_buf = Buffer()
-  write_u32_le_buf(h0_buf, 1U) // p = 1
+  write_u32_le_buf(h0_buf, lanes.reinterpret_as_uint())
   write_u32_le_buf(h0_buf, tag_len.reinterpret_as_uint())
-  write_u32_le_buf(h0_buf, m_blocks.reinterpret_as_uint())
+  write_u32_le_buf(h0_buf, memory_kib.reinterpret_as_uint())
   write_u32_le_buf(h0_buf, iterations.reinterpret_as_uint())
   write_u32_le_buf(h0_buf, 0x13U) // version 19
   write_u32_le_buf(h0_buf, 2U) // Argon2id
@@ -247,32 +353,34 @@ fn argon2id_raw(
   for _i in 0..<m_blocks {
     mem.push(FixedArray::make(128, 0UL))
   }
-  // Initialize blocks 0 and 1
-  for idx in 0..<2 {
-    let b = Buffer(capacity=72)
-    b.write_bytesview(h0[:])
-    write_u32_le_buf(b, idx.reinterpret_as_uint())
-    write_u32_le_buf(b, 0U)
-    mem[idx] = bytes_to_block128(argon2_h_prime(b.to_bytes()[:], 1024))
+  // Initialize blocks 0 and 1 for every lane
+  for lane in 0..<lanes {
+    for idx in 0..<2 {
+      let b = Buffer(capacity=72)
+      b.write_bytesview(h0[:])
+      write_u32_le_buf(b, idx.reinterpret_as_uint())
+      write_u32_le_buf(b, lane.reinterpret_as_uint())
+      mem[lane * lane_len + idx] = bytes_to_block128(
+        argon2_h_prime(b.to_bytes()[:], 1024),
+      )
+    }
   }
   let zero_blk : FixedArray[UInt64] = FixedArray::make(128, 0UL)
   for pass in 0..<iterations {
     for slice in 0..<4 {
       let data_independent = pass == 0 && slice < 2
-      let mut addr_ctr : UInt64 = 0UL
-      let mut addr_blk : FixedArray[UInt64] = FixedArray::make(128, 0UL)
-      for idx_in_seg in 0..<seg_len {
-        let cur = slice * seg_len + idx_in_seg
-        if pass == 0 && slice == 0 && idx_in_seg < 2 {
-          continue
-        }
-        let prev = if cur == 0 { m_blocks - 1 } else { cur - 1 }
-        let j1 : UInt64 = if data_independent {
-          if idx_in_seg % 128 == 0 {
+      for lane in 0..<lanes {
+        let mut addr_ctr : UInt64 = 0UL
+        let mut addr_blk : FixedArray[UInt64] = FixedArray::make(128, 0UL)
+        for idx_in_seg in 0..<seg_len {
+          let cur_col = slice * seg_len + idx_in_seg
+          // RFC 9106 §3.4.1.2: generate address block at idx_in_seg % 128 == 0 BEFORE
+          // skipping blocks 0 and 1 in pass=0, slice=0, so addr_blk[2..127] is populated!
+          if data_independent && idx_in_seg % 128 == 0 {
             addr_ctr = addr_ctr + 1UL
             let in_blk : FixedArray[UInt64] = FixedArray::make(128, 0UL)
             in_blk[0] = pass.to_uint64()
-            in_blk[1] = 0UL
+            in_blk[1] = lane.to_uint64()
             in_blk[2] = slice.to_uint64()
             in_blk[3] = m_blocks.to_uint64()
             in_blk[4] = iterations.to_uint64()
@@ -283,36 +391,64 @@ fn argon2id_raw(
               argon2_compress_block(zero_blk, in_blk),
             )
           }
-          addr_blk[idx_in_seg % 128] & 0xFFFFFFFFUL
-        } else {
-          mem[prev][0] & 0xFFFFFFFFUL
-        }
-        let ref_area = if pass == 0 {
-          if slice == 0 {
-            idx_in_seg - 1
-          } else {
-            slice * seg_len + idx_in_seg - 1
+          if pass == 0 && slice == 0 && idx_in_seg < 2 {
+            continue
           }
-        } else {
-          m_blocks - seg_len + idx_in_seg - 1
-        }
-        let x = (j1 * j1) >> 32
-        let y = (ref_area.to_uint64() * x) >> 32
-        let rel = (ref_area.to_uint64() - 1UL - y).to_int()
-        let start_pos = if pass == 0 { 0 } else { (slice + 1) % 4 * seg_len }
-        let ref_idx = (start_pos + rel) % m_blocks
-        let next_blk = argon2_compress_block(mem[prev], mem[ref_idx])
-        if pass == 0 {
-          mem[cur] = next_blk
-        } else {
-          for k in 0..<128 {
-            mem[cur][k] = mem[cur][k] ^ next_blk[k]
+          let cur_pos = lane * lane_len + cur_col
+          let prev_col = if cur_col == 0 { lane_len - 1 } else { cur_col - 1 }
+          let prev_pos = lane * lane_len + prev_col
+          let pseudo_rand : UInt64 = if data_independent {
+            addr_blk[idx_in_seg % 128]
+          } else {
+            mem[prev_pos][0]
+          }
+          let j1 = pseudo_rand & 0xFFFFFFFFUL
+          let j2 = pseudo_rand >> 32
+          let ref_lane = if pass == 0 && slice == 0 {
+            lane
+          } else {
+            (j2 % lanes.to_uint64()).to_int()
+          }
+          let same_lane = ref_lane == lane
+          let ref_area = if pass == 0 {
+            if slice == 0 {
+              idx_in_seg - 1
+            } else if same_lane {
+              slice * seg_len + idx_in_seg - 1
+            } else {
+              slice * seg_len - (if idx_in_seg == 0 { 1 } else { 0 })
+            }
+          } else if same_lane {
+            lane_len - seg_len + idx_in_seg - 1
+          } else {
+            lane_len - seg_len - (if idx_in_seg == 0 { 1 } else { 0 })
+          }
+          let x = (j1 * j1) >> 32
+          let y = (ref_area.to_uint64() * x) >> 32
+          let rel = (ref_area.to_uint64() - 1UL - y).to_int()
+          let start_pos = if pass == 0 { 0 } else { (slice + 1) % 4 * seg_len }
+          let ref_col = (start_pos + rel) % lane_len
+          let ref_pos = ref_lane * lane_len + ref_col
+          let next_blk = argon2_compress_block(mem[prev_pos], mem[ref_pos])
+          if pass == 0 {
+            mem[cur_pos] = next_blk
+          } else {
+            for k in 0..<128 {
+              mem[cur_pos][k] = mem[cur_pos][k] ^ next_blk[k]
+            }
           }
         }
       }
     }
   }
-  let final_bytes = block128_to_bytes(mem[m_blocks - 1])
+  let final_blk : FixedArray[UInt64] = FixedArray::make(128, 0UL)
+  for lane in 0..<lanes {
+    let last_in_lane = mem[lane * lane_len + lane_len - 1]
+    for k in 0..<128 {
+      final_blk[k] = final_blk[k] ^ last_in_lane[k]
+    }
+  }
+  let final_bytes = block128_to_bytes(final_blk)
   argon2_h_prime(final_bytes[:], tag_len)
 }
 
@@ -327,16 +463,17 @@ pub impl PasswordHasher for Argon2idHasher with fn hash_password(
     salt,
     self.memory_kib,
     self.iterations,
+    self.parallelism,
     self.tag_len,
   )
-  let s_b64 = @crypto.base64url_encode(salt)
-  let t_b64 = @crypto.base64url_encode(tag[:])
-  "$argon2id$v=19$m=\{self.memory_kib},t=\{self.iterations},p=1$\{s_b64}$\{t_b64}"
+  let s_b64 = phc_base64_encode(salt)
+  let t_b64 = phc_base64_encode(tag[:])
+  "$argon2id$v=19$m=\{self.memory_kib},t=\{self.iterations},p=\{self.parallelism}$\{s_b64}$\{t_b64}"
 }
 
 ///|
 pub impl PasswordHasher for Argon2idHasher with fn verify_password(
-  _self,
+  self,
   password,
   encoded,
 ) -> Bool raise SecurityError {
@@ -344,12 +481,16 @@ pub impl PasswordHasher for Argon2idHasher with fn verify_password(
   for p in encoded.split("$") {
     parts.push(p.to_owned())
   }
-  // ["", "argon2id", "v=19", "m=...,t=...,p=1", salt, tag]
-  if parts.length() != 6 || parts[1] != "argon2id" || parts[2] != "v=19" {
+  // ["", "argon2id", "v=19", "m=...,t=...,p=...", salt, tag]
+  if parts.length() != 6 ||
+    parts[0] != "" ||
+    parts[1] != "argon2id" ||
+    parts[2] != "v=19" {
     raise SecurityError::InvalidPasswordHash("malformed argon2id PHC string")
   }
   let mut m = 0
   let mut t = 0
+  let mut p = 0
   for kv in parts[3].split(",") {
     match kv.find("=") {
       Some(idx) => {
@@ -364,22 +505,34 @@ pub impl PasswordHasher for Argon2idHasher with fn verify_password(
           m = v
         } else if k == "t" {
           t = v
+        } else if k == "p" {
+          p = v
         }
       }
       None => ()
     }
   }
-  let salt = @crypto.base64url_decode(parts[4]) catch {
-    _ => raise SecurityError::InvalidPasswordHash("invalid argon2id salt")
+  if p < 1 ||
+    p > self.max_parallelism ||
+    t < 1 ||
+    t > self.max_iterations ||
+    m < 8 * p ||
+    m > self.max_memory_kib {
+    raise SecurityError::InvalidPasswordHash(
+      "argon2id parameters out of allowed safety bounds (m=\{m}, t=\{t}, p=\{p})",
+    )
   }
-  let expected = @crypto.base64url_decode(parts[5]) catch {
-    _ => raise SecurityError::InvalidPasswordHash("invalid argon2id tag")
+  let salt = phc_base64_decode(parts[4])
+  let expected = phc_base64_decode(parts[5])
+  if expected.length() < 16 || expected.length() > 64 {
+    raise SecurityError::InvalidPasswordHash("invalid argon2id tag length")
   }
   let actual = argon2id_raw(
     @utf8.encode(password)[:],
     salt[:],
     m,
     t,
+    p,
     expected.length(),
   )
   @crypto.constant_time_equal(actual[:], expected[:])

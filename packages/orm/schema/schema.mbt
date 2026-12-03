@@ -107,6 +107,14 @@ pub impl FromSqlValue for Int64 with fn from_sql_value(v) -> Int64 raise @codec.
   match v {
     Int64(n) => n
     Int32(n) => n.to_int64()
+    Text(s) =>
+      @string.parse_int64(s) catch {
+        _ =>
+          raise @codec.DataError::DecodeFailed(
+            field="<int64>",
+            message="invalid Int64 text SqlValue: '\{s}'",
+          )
+      }
     _ =>
       raise @codec.DataError::DecodeFailed(
         field="<int64>",

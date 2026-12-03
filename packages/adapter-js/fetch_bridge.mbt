@@ -23,6 +23,10 @@ extern "js" fn js_req_url(req : JsRequest) -> String =
   #| (req) => req.url || "/"
 
 ///|
+extern "js" fn js_req_remote_addr(req : JsRequest) -> String =
+  #| (req) => (req && typeof req.__cialloRemoteAddr === "string") ? req.__cialloRemoteAddr : ""
+
+///|
 /// FFI boundary strictly uses FixedArray[String] (flat [k0, v0, k1, v1, ...]) — never Array[T]
 extern "js" fn js_req_headers_flat(req : JsRequest) -> FixedArray[String] =
   #| (req) => {
@@ -178,14 +182,126 @@ fn js_request_to_webstd(js_req : JsRequest) -> @http.Request raise {
 }
 
 ///|
+fn is_safe_ip_token_js(s : String) -> Bool {
+  if s.is_empty() || s.length() > 128 {
+    return false
+  }
+  for ch in s {
+    let c = ch.to_int()
+    if c <= 32 || c >= 127 {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn normalize_forwarded_ip_js(raw : String) -> String? {
+  let mut v = raw.trim().to_owned()
+  if v.length() >= 2 && v.has_prefix("\"") && v.has_suffix("\"") {
+    v = v[1:v.length() - 1].to_owned()
+  }
+  let lower = v.to_lower()
+  if v.is_empty() || lower == "unknown" || v.has_prefix("_") {
+    return None
+  }
+  if v.has_prefix("[") {
+    match v.find("]") {
+      Some(close_idx) if close_idx > 1 => {
+        let inner = v[1:close_idx].to_owned()
+        if is_safe_ip_token_js(inner) {
+          Some(inner)
+        } else {
+          None
+        }
+      }
+      _ => None
+    }
+  } else {
+    let stripped = match v.find(":") {
+      Some(idx) => {
+        let rest = v[idx + 1:].to_owned()
+        if rest.contains(":") {
+          v
+        } else {
+          v[:idx].to_owned()
+        }
+      }
+      None => v
+    }
+    if is_safe_ip_token_js(stripped) {
+      Some(stripped)
+    } else {
+      None
+    }
+  }
+}
+
+///|
+fn extract_js_client_ip(
+  headers : @http.Headers,
+  socket_addr : String,
+  trust_proxy : Bool,
+) -> String {
+  if trust_proxy {
+    match headers.get("forwarded") {
+      Some(fwd) => {
+        let first_hop = match fwd.find(",") {
+          Some(idx) => fwd[:idx].to_owned()
+          None => fwd
+        }
+        for part in first_hop.split(";") {
+          let trimmed = part.trim().to_owned()
+          match trimmed.find("=") {
+            Some(eq_idx) =>
+              if trimmed[:eq_idx].trim().to_lower() == "for" {
+                match
+                  normalize_forwarded_ip_js(trimmed[eq_idx + 1:].to_owned()) {
+                  Some(ip) => return ip
+                  None => ()
+                }
+              }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+    match headers.get("x-forwarded-for") {
+      Some(xff) => {
+        let first_hop = match xff.find(",") {
+          Some(idx) => xff[:idx].to_owned()
+          None => xff
+        }
+        match normalize_forwarded_ip_js(first_hop) {
+          Some(ip) => return ip
+          None => ()
+        }
+      }
+      None => ()
+    }
+    match headers.get("cf-connecting-ip") {
+      Some(cf_ip) =>
+        match normalize_forwarded_ip_js(cf_ip) {
+          Some(ip) => return ip
+          None => ()
+        }
+      None => ()
+    }
+  }
+  socket_addr
+}
+
+///|
 pub fn to_fetch_handler(
   app : @core.App,
   env_mapper? : (JsEnv) -> @runtime.Env,
+  trust_proxy~ : Bool = false,
 ) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse] {
   ignore(app.freeze())
   (js_req, js_env, js_ctx) => {
     @js_async.Promise::from_async(() => {
-      let env = match env_mapper {
+      let base_env = match env_mapper {
         Some(mapper) => mapper(js_env)
         None => @runtime.Env::Env()
       }
@@ -206,6 +322,16 @@ pub fn to_fetch_handler(
             err_resp.body.read_all_text(),
           )
         }
+      }
+      let client_ip = extract_js_client_ip(
+        web_req.headers,
+        js_req_remote_addr(js_req),
+        trust_proxy,
+      )
+      let env = if client_ip.is_empty() {
+        base_env
+      } else {
+        base_env.with_binding(@core.remote_addr_key, client_ip)
       }
       let resp = app.fetch(web_req, env~, exec_ctx~)
       let flat = flatten_response_headers(resp)

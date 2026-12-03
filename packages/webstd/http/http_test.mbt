@@ -129,3 +129,74 @@ test "NdjsonDecoder handles chunk splitting and rejects malformed JSON" {
     _ => fail("expected StreamReadError")
   }
 }
+
+///|
+test "Headers and Response::redirect guard against CRLF/NUL header injection" {
+  let h = @http.Headers::Headers()
+  try h.try_set("X-Bad\r\nInjected", "val") catch {
+    @http.HeaderError::InvalidHeaderName(_) => ()
+    other => fail("expected InvalidHeaderName, got \{Repr(other)}")
+  } noraise {
+    _ => fail("expected InvalidHeaderName")
+  }
+  try h.try_set("Location", "https://ok.dev\r\nSet-Cookie: evil=1") catch {
+    @http.HeaderError::InvalidHeaderValue(_) => ()
+    other => fail("expected InvalidHeaderValue, got \{Repr(other)}")
+  } noraise {
+    _ => fail("expected InvalidHeaderValue")
+  }
+  // Non-raising set & Response::redirect strip CR/LF/NUL safely
+  let redir = @http.Response::redirect("https://ok.dev\r\nSet-Cookie: evil=1")
+  assert_eq(
+    redir.headers.get("location"),
+    Some("https://ok.devSet-Cookie: evil=1"),
+  )
+}
+
+///|
+test "SseDecoder and NdjsonDecoder enforce bounded buffers, WHATWG lastEventId, and strip UTF-8 BOM" {
+  // UTF-8 BOM split across chunks + persistent lastEventId + reset on empty id:
+  let dec = @http.SseDecoder::SseDecoder()
+  let ev1 = dec.feed(b"\xef\xbb")
+  assert_eq(ev1.length(), 0)
+  let ev2 = dec.feed(
+    b"\xbfid: evt-1\ndata: first\n\ndata: second\n\nid:\ndata: third\n\n",
+  )
+  assert_eq(ev2.length(), 3)
+  assert_eq(ev2[0].id, Some("evt-1"))
+  assert_eq(ev2[0].data, "first")
+  assert_eq(ev2[1].id, Some("evt-1"))
+  assert_eq(ev2[1].data, "second")
+  assert_eq(ev2[2].id, Some(""))
+  assert_eq(ev2[2].data, "third")
+  assert_eq(dec.last_event_id(), Some(""))
+
+  // Bounded buffer protection
+  let tiny_sse = @http.SseDecoder::SseDecoder(max_buffer_bytes=8)
+  try ignore(tiny_sse.feed(b"data: 1234567890")) catch {
+    @http.StreamError::PayloadTooLarge(limit) => assert_eq(limit, 8L)
+    other => fail("expected PayloadTooLarge, got \{Repr(other)}")
+  } noraise {
+    _ => fail("expected PayloadTooLarge for unbounded SSE line")
+  }
+
+  // Multi-line data: without \n\n must ALSO enforce max_buffer_bytes (prevent OOM)
+  let multi_sse = @http.SseDecoder::SseDecoder(max_buffer_bytes=20)
+  try ignore(multi_sse.feed(b"data: 123456\ndata: 123456\n")) catch {
+    @http.StreamError::PayloadTooLarge(limit) => assert_eq(limit, 20L)
+    other =>
+      fail("expected PayloadTooLarge for multi-line SSE, got \{Repr(other)}")
+  } noraise {
+    _ => fail("expected PayloadTooLarge for multi-line SSE without blank line")
+  }
+
+  let nd = @http.NdjsonDecoder::NdjsonDecoder(max_line_bytes=16)
+  let items = nd.feed(b"\xef\xbb\xbf{\"ok\":true}\n")
+  assert_eq(items, [{ "ok": true }])
+  try ignore(nd.feed(b"{\"too_long_key\":1234567890}")) catch {
+    @http.StreamError::PayloadTooLarge(limit) => assert_eq(limit, 16L)
+    other => fail("expected PayloadTooLarge, got \{Repr(other)}")
+  } noraise {
+    _ => fail("expected PayloadTooLarge for unbounded NDJSON line")
+  }
+}

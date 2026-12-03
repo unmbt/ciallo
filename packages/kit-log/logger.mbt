@@ -214,7 +214,7 @@ pub fn Logger::Logger(
   min_level~ : LogLevel = LogLevel::Info,
   format~ : LogFormat = LogFormat::Jsonl,
   sink~ : &LogSink = ConsoleSink::ConsoleSink(),
-  clock~ : &@runtime.Clock = @runtime.FixedClock::FixedClock(),
+  clock~ : &@runtime.Clock = @runtime.SystemClock::SystemClock(),
   extra_sensitive_keys~ : Array[String] = [],
 ) -> Logger {
   {
@@ -235,7 +235,7 @@ pub fn Logger::Logger(
 pub fn Logger::stderr(
   min_level~ : LogLevel = LogLevel::Info,
   format~ : LogFormat = LogFormat::Jsonl,
-  clock~ : &@runtime.Clock = @runtime.FixedClock::FixedClock(),
+  clock~ : &@runtime.Clock = @runtime.SystemClock::SystemClock(),
   extra_sensitive_keys~ : Array[String] = [],
 ) -> Logger {
   Logger::Logger(

@@ -149,10 +149,10 @@ pub async fn serve_io(
   let active_stdio_subs : Map[String, (Json, @ciallo_mcp.SubscriptionFilter)] = Map([],
   )
 
-  // On Legacy/Unpinned era, forward unsolicited notifications to stdout;
-  // once pinned to Modern (2026-07-28), subscription-gated change notifications are delivered
-  // exclusively via `subscriptions/listen` stamped with `_meta["io.modelcontextprotocol/subscriptionId"]`.
-  server.set_notification_sink(msg => {
+  // Isolate per-connection session state (subscribed URIs, log level, notification sink,
+  // negotiated protocol version) so concurrent Stdio / HTTP connections never collide.
+  let session = server.new_session()
+  session.set_notification_sink(msg => {
     match conn_era.val {
       Modern(_) =>
         if !is_subscription_gated_change_notification(msg) {
@@ -161,6 +161,7 @@ pub async fn serve_io(
       _ => enqueue_frame(outbox, msg)
     }
   })
+  let session_token = server.register_session(session)
 
   // Subscribe to server event bus for 2026 `subscriptions/listen` streams over Stdio
   let bus_sub_token = server.subscribe_events(event => {
@@ -197,18 +198,53 @@ pub async fn serve_io(
       Some(p) => req_obj["params"] = p
       None => ()
     }
-    let enqueued = outbox.try_put(encode_jsonrpc_frame(Json::object(req_obj))) catch {
-      _ => false
-    }
-    if !enqueued {
+    let deadline_ms = @async.now() +
+      options.client_request_timeout_ms.to_int64()
+    let send_rem = (deadline_ms - @async.now()).to_int()
+    if send_rem <= 0 {
       raise @ciallo_mcp.McpProtocolError::internal_error(
-        "Stdio outbox closed while sending client request '\{meth}'",
+        "Client request '\{meth}' timed out after \{options.client_request_timeout_ms}ms",
       )
     }
-    let reply = reply_q.get() catch {
+    let sent = @async.with_timeout_opt(send_rem, () => {
+      outbox.put(encode_jsonrpc_frame(Json::object(req_obj))) catch {
+        _ => return false
+      }
+      true
+    }) catch {
+      err =>
+        raise @ciallo_mcp.McpProtocolError::internal_error(
+          "Failed enqueueing client request '\{meth}': \{Repr(err)}",
+        )
+    }
+    match sent {
+      Some(true) => ()
+      Some(false) =>
+        raise @ciallo_mcp.McpProtocolError::internal_error(
+          "Stdio outbox closed while sending client request '\{meth}'",
+        )
+      None =>
+        raise @ciallo_mcp.McpProtocolError::internal_error(
+          "Timed out enqueueing client request '\{meth}' after \{options.client_request_timeout_ms}ms",
+        )
+    }
+    let recv_rem = (deadline_ms - @async.now()).to_int()
+    if recv_rem <= 0 {
+      raise @ciallo_mcp.McpProtocolError::internal_error(
+        "Client request '\{meth}' timed out after \{options.client_request_timeout_ms}ms",
+      )
+    }
+    let reply_opt = @async.with_timeout_opt(recv_rem, () => reply_q.get()) catch {
       err =>
         raise @ciallo_mcp.McpProtocolError::internal_error(
           "Client request '\{meth}' failed: \{Repr(err)}",
+        )
+    }
+    let reply = match reply_opt {
+      Some(r) => r
+      None =>
+        raise @ciallo_mcp.McpProtocolError::internal_error(
+          "Client request '\{meth}' timed out after \{options.client_request_timeout_ms}ms",
         )
     }
     match reply {
@@ -247,7 +283,8 @@ pub async fn serve_io(
   defer @async.protect_from_cancel(() => {
     server.unsubscribe_events(bus_sub_token)
     active_stdio_subs.clear()
-    server.clear_notification_sink()
+    server.unregister_session(session_token)
+    session.clear_notification_sink()
     pending_client_requests.each((_k, q) => q.close())
     pending_client_requests.clear()
     outbox.close()
@@ -516,6 +553,7 @@ pub async fn serve_io(
                       headers=base_headers,
                       transport=@ciallo_mcp.McpTransport::Stdio,
                       era_override?=notif_override,
+                      session~,
                       on_notification=n => enqueue_frame(outbox, n),
                     ),
                   )
@@ -829,6 +867,7 @@ pub async fn serve_io(
                             headers=base_headers,
                             transport=@ciallo_mcp.McpTransport::Stdio,
                             era_override=req_era_override,
+                            session~,
                             on_notification=n => {
                               match conn_era.val {
                                 Modern(_) =>

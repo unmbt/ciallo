@@ -18,6 +18,7 @@ pub(all) struct UrlPatternResult {
 pub struct UrlPattern {
   protocol : String?
   hostname : String?
+  port : String?
   pathname : String?
 }
 
@@ -25,9 +26,10 @@ pub struct UrlPattern {
 pub fn UrlPattern::UrlPattern(
   protocol? : String,
   hostname? : String,
+  port? : String,
   pathname? : String,
 ) -> UrlPattern {
-  { protocol, hostname, pathname, }
+  { protocol, hostname, port, pathname, }
 }
 
 ///|
@@ -119,8 +121,28 @@ pub fn UrlPattern::exec_url(self : UrlPattern, url : Url) -> UrlPatternResult? {
     Some(g) => g
     None => return None
   }
-  let hostname = match match_component(self.hostname, url.host, '.') {
+  let hostname = match
+    match_component(
+      self.hostname.map(p => p.to_lower()),
+      url.hostname().to_lower(),
+      '.',
+    ) {
     Some(g) => g
+    None => return None
+  }
+  let eff_port_pat : String? = match self.port {
+    Some(p) => {
+      let def = default_port_for_scheme(url.scheme)
+      if !def.is_empty() && p == def {
+        Some("")
+      } else {
+        Some(p)
+      }
+    }
+    None => None
+  }
+  match match_component(eff_port_pat, url.port(), '.') {
+    Some(_) => ()
     None => return None
   }
   let pathname = match match_component(self.pathname, url.path, '/') {

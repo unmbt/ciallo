@@ -618,12 +618,14 @@ pub fn generate_orm_source(
     sb.write_string(
       "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::insert_\{snake}(\n  self : \{sname}Queries[E],\n  \{ins_sig},\n  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
     )
+    let tenant_arg = match t.tenant_col {
+      Some(tc) => ", tenant_col=\"\{tc}\""
+      None => ""
+    }
     sb.write_string(
-      "  let ast = @ast.InsertAst::InsertAst(table=\"\{t.table_name}\", columns=[\{cols_lit}], values=[[\{vals_lit}]])\n",
+      "  let ast = @ast.InsertAst::InsertAst(table=\"\{t.table_name}\"\{tenant_arg}, columns=[\{cols_lit}], values=[[\{vals_lit}]])\n",
     )
-    sb.write_string(
-      "  let compiled = @dialect.compile_insert(self.exec.dialect(), ast)\n  self.exec.exec_mutate(compiled.sql, compiled.params, loc)\n}\n\n",
-    )
+    sb.write_string("  self.exec.exec_insert_ast(ast, loc)\n}\n\n")
 
     // update_*_by_id using Patch[T] if a PK exists
     let mut pk_field : OrmFieldMeta? = None
@@ -665,12 +667,14 @@ pub fn generate_orm_source(
         sb.write_string(
           "  if sets.is_empty() { return @driver.ExecResult::ExecResult(rows_affected=0L) }\n",
         )
+        let upd_tenant_arg = match t.tenant_col {
+          Some(tc) => ", tenant_col=\"\{tc}\""
+          None => ""
+        }
         sb.write_string(
-          "  let ast = @ast.UpdateAst::UpdateAst(table=\"\{t.table_name}\", assignments=sets, where_clause=\{snake}_col_\{pk.field_name}.eq(id))\n",
+          "  let ast = @ast.UpdateAst::UpdateAst(table=\"\{t.table_name}\"\{upd_tenant_arg}, assignments=sets, where_clause=\{snake}_col_\{pk.field_name}.eq(id))\n",
         )
-        sb.write_string(
-          "  let compiled = @dialect.compile_update(self.exec.dialect(), ast)\n  self.exec.exec_mutate(compiled.sql, compiled.params, loc)\n}\n\n",
-        )
+        sb.write_string("  self.exec.exec_update_ast(ast, loc)\n}\n\n")
       }
       None => ()
     }
@@ -679,22 +683,36 @@ pub fn generate_orm_source(
     for rel in t.relations {
       if rel.kind == "has_many" {
         let target_snake = to_snake_case(rel.target)
+        let mut target_table_name = "\{target_snake}s"
+        let mut target_tenant_col : String? = None
+        let mut target_soft_delete_col : String? = None
+        for cand in tables {
+          if cand.struct_name == rel.target {
+            target_table_name = cand.table_name
+            target_tenant_col = cand.tenant_col
+            target_soft_delete_col = cand.soft_delete_col
+            break
+          }
+        }
+        let target_tenant_arg = match target_tenant_col {
+          Some(tc) => ", tenant_col=\"\{tc}\""
+          None => ""
+        }
+        let target_sd_arg = match target_soft_delete_col {
+          Some(sd) => ", soft_delete_col=\"\{sd}\""
+          None => ""
+        }
         sb.write_string(
           "///|\n/// Anti-N+1 batch IN preloader for \{sname}.\{rel.field_name} -> \{rel.target}\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::preload_\{rel.field_name}(\n  self : \{sname}Queries[E],\n  parent_ids : Array[Int64],\n  loc~ : SourceLoc,\n) -> Array[\{rel.target}] raise @codec.DataError {\n",
         )
         sb.write_string("  if parent_ids.is_empty() { return [] }\n")
         sb.write_string(
-          "  let fk_col : @ast.Col[\{rel.target}, Int64] = @ast.Col::Col(table=\"\{target_snake}s\", name=\"\{rel.fk}\")\n",
+          "  let fk_col : @ast.Col[\{rel.target}, Int64] = @ast.Col::Col(table=\"\{target_table_name}\", name=\"\{rel.fk}\")\n",
         )
         sb.write_string(
-          "  let ast = @ast.SelectAst::SelectAst(from_table=\"\{target_snake}s\", where_clause=fk_col.in_list(parent_ids))\n",
+          "  let ast = @ast.SelectAst::SelectAst(from_table=\"\{target_table_name}\"\{target_tenant_arg}\{target_sd_arg}, where_clause=fk_col.in_list(parent_ids))\n",
         )
-        sb.write_string(
-          "  let compiled = @dialect.compile_select(self.exec.dialect(), ast)\n",
-        )
-        sb.write_string(
-          "  let rows = self.exec.exec_query_rows(compiled.sql, compiled.params, loc)\n",
-        )
+        sb.write_string("  let rows = self.exec.exec_select_ast(ast, loc)\n")
         sb.write_string(
           "  let out : Array[\{rel.target}] = []\n  for r in rows { out.push(@orm_schema.FromRow::from_row(r)) }\n  out\n}\n\n",
         )

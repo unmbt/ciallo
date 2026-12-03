@@ -75,3 +75,83 @@ async test "D1Driver executes SQLite dialect queries and maps UNIQUE constraint 
   }
   assert_true(caught_unique)
 }
+
+///|
+extern "js" fn create_strict_d1_mock() -> @d1.D1Database =
+  #| () => {
+  #|   const committed = [];
+  #|   const store = [];
+  #|   return {
+  #|     prepare(sql) {
+  #|       if (/^\s*(BEGIN|COMMIT|ROLLBACK|SAVEPOINT)/i.test(sql)) {
+  #|         throw new Error("D1_ERROR: Cannot use manual transaction SQL: " + sql);
+  #|       }
+  #|       let bound = [];
+  #|       return {
+  #|         __sql: sql,
+  #|         __getBound: () => bound,
+  #|         bind(...args) {
+  #|           bound = args;
+  #|           return this;
+  #|         },
+  #|         async all() {
+  #|           return { results: store.slice() };
+  #|         },
+  #|         async run() {
+  #|           store.push({ id: bound[0], val: bound[1] });
+  #|           return { meta: { changes: 1, last_row_id: 1 } };
+  #|         },
+  #|       };
+  #|     },
+  #|     async batch(stmts) {
+  #|       for (const s of stmts) {
+  #|         const b = s.__getBound();
+  #|         committed.push({ sql: s.__sql, bound: b });
+  #|         store.push({ id: b[0], val: b[1] });
+  #|       }
+  #|       return stmts.map(() => ({ success: true, results: [] }));
+  #|     },
+  #|   };
+  #| }
+
+///|
+async test "D1Driver preserves 64-bit Snowflake Int64 precision and executes transactions via atomic d1.batch() without BEGIN" {
+  let drv = @d1.D1Driver::D1Driver(create_strict_d1_mock())
+  let db = @query.Db::Db(drv)
+  let snowflake_id = 7234567890123456789L
+
+  // Buffered batch transaction (must NOT emit BEGIN/COMMIT, must support savepoint rollback)
+  db.transaction(tx => {
+    ignore(
+      @query.raw_exec(tx, "INSERT INTO events (id, val) VALUES (:id, :val)", params=[
+        ("id", @orm_schema.SqlValue::Int64(snowflake_id)),
+        ("val", @orm_schema.SqlValue::Text("kept")),
+      ]),
+    )
+    ignore(
+      tx.transaction(inner => {
+        ignore(
+          @query.raw_exec(
+            inner,
+            "INSERT INTO events (id, val) VALUES (:id, :val)",
+            params=[
+              ("id", @orm_schema.SqlValue::Int64(999L)),
+              ("val", @orm_schema.SqlValue::Text("rolled-back")),
+            ],
+          ),
+        )
+        raise @codec.DataError::BackendError(code="ABORT", message="undo inner")
+      }) catch {
+        _ => ()
+      },
+    )
+  })
+
+  let rows : Array[@orm_schema.SqlRow] = @query.raw_query(
+    db, "SELECT id, val FROM events",
+  )
+  assert_eq(rows.length(), 1)
+  // Bound as exact base-10 string for > 2^53-1 so zero low-bit corruption
+  assert_eq(rows[0].decode_by_name("id"), "7234567890123456789")
+  assert_eq(rows[0].decode_by_name("val"), "kept")
+}

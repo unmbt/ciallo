@@ -842,3 +842,55 @@ async test "Phase 10.5 Gate 5 & Audit: Stdio cancel drains in-flight + flushes c
     assert_eq(frames.length(), 0)
   })
 }
+
+///|
+async test "Stdio serve_io bounds reverse client RPC with client_request_timeout_ms without leaking worker" {
+  let srv = @ciallo_mcp.McpServer::McpServer(
+    info=@ciallo_mcp.McpImplementation::McpImplementation(
+      name="rpc-timeout-srv",
+      version="1.0.0",
+    ),
+  ).register_tool(name="ask_client", description="Calls client roots/list", handler=(
+    _args,
+    ctx,
+  ) => {
+    let _ = ctx.list_roots()
+    @ciallo_mcp.CallToolResult::text("got-roots")
+  })
+  let (in_r, in_w) = @io.memory_pipe()
+  let (out_r, out_w) = @io.memory_pipe()
+  @async.with_task_group(group => {
+    let srv_task = group.spawn(() => {
+      defer out_w.close()
+      @mcp_stdio.serve_io(
+        srv,
+        in_r,
+        out_w,
+        options=@mcp_stdio.StdioServerOptions::StdioServerOptions(
+          client_request_timeout_ms=50,
+          shutdown_timeout_ms=200,
+        ),
+      )
+    })
+    // Initialize legacy session
+    in_w.write(
+      b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"c\",\"version\":\"1\"}}}\n",
+    )
+    let _init = read_json_line(out_r).unwrap()
+    // Invoke tool that triggers reverse client RPC (`roots/list`), then NEVER answer from client!
+    in_w.write(
+      b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"ask_client\",\"arguments\":{}}}\n",
+    )
+    // First outbound frame is the server->client `roots/list` request
+    let req_to_client = read_json_line(out_r).unwrap().stringify()
+    assert_true(req_to_client.contains("roots/list"))
+    // Within ~50ms the reverse RPC times out cleanly and returns a JSON-RPC error/tool error for id=2
+    let resp = @async.with_timeout_opt(1000, () => read_json_line(out_r))
+    guard resp is Some(Some(r)) else {
+      fail("expected reverse client RPC timeout response")
+    }
+    assert_true(r.stringify().contains("timed out"))
+    in_w.close()
+    ignore(srv_task.wait())
+  })
+}

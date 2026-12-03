@@ -55,3 +55,15 @@ test "Snowflake decomposition and clock rollback guard" {
   }
   assert_true(rolled_back)
 }
+
+///|
+test "default-seeded UuidV7Generator and UlidGenerator produce distinct random bits" {
+  let fixed_now = 1735689600123L
+  let g1 = @ciallo_id.UuidV7Generator::UuidV7Generator(now_ms=() => fixed_now)
+  let g2 = @ciallo_id.UuidV7Generator::UuidV7Generator(now_ms=() => fixed_now)
+  assert_not_eq(g1.next().to_string(), g2.next().to_string())
+
+  let u1 = @ciallo_id.UlidGenerator::UlidGenerator(now_ms=() => fixed_now)
+  let u2 = @ciallo_id.UlidGenerator::UlidGenerator(now_ms=() => fixed_now)
+  assert_not_eq(u1.next().to_string(), u2.next().to_string())
+}

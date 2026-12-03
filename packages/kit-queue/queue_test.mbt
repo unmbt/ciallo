@@ -190,3 +190,130 @@ async test "Scheduler, CronExpr, and Cloudflare Queue/Cron bridges" {
   assert_eq(outcome.acked, ["m1"])
   assert_eq(outcome.retried, ["m2"])
 }
+
+///|
+priv struct RecordingRedisTransport {
+  sent : Array[String]
+  replies : Array[@resp.RespValue]
+  mut idx : Int32
+}
+
+///|
+impl @redis_client.RedisTransport for RecordingRedisTransport with fn send_raw(
+  self,
+  payload,
+) -> Unit raise @codec.DataError {
+  self.sent.push(@utf8.decode(payload[:]) catch { _ => "" })
+}
+
+///|
+impl @redis_client.RedisTransport for RecordingRedisTransport with fn recv_resp(
+  self,
+) -> @resp.RespValue raise @codec.DataError {
+  if self.idx < self.replies.length() {
+    let v = self.replies[self.idx]
+    self.idx = self.idx + 1
+    v
+  } else {
+    @resp.RespValue::Null
+  }
+}
+
+///|
+impl @redis_client.RedisTransport for RecordingRedisTransport with fn close(
+  _self,
+) -> Unit {
+
+}
+
+///|
+async test "RedisJobQueue uses UUIDv7, SET NX dedup, delayed ZSET, LMOVE processing, ack LREM, and nack DLQ" {
+  let clock = @runtime.FixedClock::FixedClock(
+    start_micros=100_000_000L,
+    step_micros=0L,
+  )
+  let mock_job_json = "{\"id\":\"job-fixed-1\",\"queue\":\"mail\",\"payload\":\"hi\",\"attempts\":0,\"max_attempts\":1,\"available_at_ms\":100000,\"idempotency_key\":null}"
+  let transport : RecordingRedisTransport = {
+    sent: [],
+    replies: [
+      // 1. enqueue with idempotency_key + delay_ms: SET NX -> OK, ZADD -> 1
+      @resp.RespValue::SimpleString("OK"),
+      @resp.RespValue::Integer(1L),
+      // 2. duplicate enqueue with same idempotency_key: SET NX -> Null, GET -> existing-id
+      @resp.RespValue::Null,
+      @resp.RespValue::BulkString(@utf8.encode("existing-uuidv7")),
+      // 3. poll: single atomic EVAL (promote + LMOVE + ZADD lease) -> BulkString(job)
+      @resp.RespValue::BulkString(@utf8.encode(mock_job_json)),
+      // 4. nack (attempts=1 >= max_attempts=1): single atomic EVAL (LREM + ZREM + RPUSH dlq) -> 1
+      @resp.RespValue::Integer(1L),
+      // 5. requeue_processing: lease-aware EVAL -> 1
+      @resp.RespValue::Integer(1L),
+    ],
+    idx: 0,
+  }
+  let client = @redis_client.RedisClient::from_transport(transport)
+  let rq = @ciallo_queue.RedisJobQueue::RedisJobQueue(client~, clock~)
+
+  let id1 = rq.enqueue(
+    queue="mail",
+    payload=Json::string("hi"),
+    options=@ciallo_queue.EnqueueOptions::EnqueueOptions(
+      delay_ms=5000L,
+      max_attempts=1,
+      idempotency_key="k1",
+    ),
+  )
+  // UUIDv7 format: 36 chars with 4 dashes
+  assert_eq(id1.length(), 36)
+
+  let id_dup = rq.enqueue(
+    queue="mail",
+    payload=Json::string("hi"),
+    options=@ciallo_queue.EnqueueOptions::EnqueueOptions(idempotency_key="k1"),
+  )
+  assert_eq(id_dup, "existing-uuidv7")
+
+  guard rq.poll(queue="mail") is Some(leased) else {
+    fail("expected leased job from atomic Lua poll")
+  }
+  assert_eq(leased.id, "job-fixed-1")
+  assert_eq(leased.attempts, 1)
+
+  rq.nack(job_id=leased.id)
+  assert_eq(rq.requeue_processing(queue="mail"), 1)
+  let all_cmds = transport.sent.join("\n")
+  assert_true(all_cmds.contains("SET"))
+  assert_true(all_cmds.contains("NX"))
+  assert_true(all_cmds.contains("ZADD"))
+  assert_true(all_cmds.contains("ciallo:q:{mail}:delayed"))
+  assert_true(all_cmds.contains("EVAL"))
+  assert_true(all_cmds.contains("LMOVE"))
+  assert_true(all_cmds.contains("ciallo:q:{mail}:processing"))
+  assert_true(all_cmds.contains("ciallo:q:{mail}:leases"))
+  assert_true(all_cmds.contains("LREM"))
+  assert_true(all_cmds.contains("ciallo:q:{mail}:dlq"))
+}
+
+///|
+async test "OutboxQueue DDL includes composite index and Postgres poll uses FOR UPDATE SKIP LOCKED" {
+  let pg_ddl = @ciallo_queue.outbox_table_ddl(@dialect.DialectKind::Postgres)
+  assert_true(pg_ddl.contains("available_at_ms"))
+  assert_true(pg_ddl.contains("locked_at_ms"))
+  assert_true(pg_ddl.contains("idx_ciallo_outbox_poll"))
+
+  let seen_sql : Array[String] = []
+  let drv = @driver.MemoryMockDriver::MemoryMockDriver(
+    dialect=@dialect.DialectKind::Postgres,
+  )
+  drv.set_query_handler((sql, _params, _tables) => {
+    seen_sql.push(sql)
+    []
+  })
+  let db = @query.Db::Db(drv)
+  let outbox = @ciallo_queue.OutboxQueue::OutboxQueue()
+  assert_eq(outbox.poll_and_dispatch(db, _rec => ()), 0)
+  assert_eq(seen_sql.length(), 1)
+  assert_true(seen_sql[0].contains("FOR UPDATE SKIP LOCKED"))
+  assert_true(seen_sql[0].contains("status = 'PROCESSING'"))
+  assert_true(seen_sql[0].contains("RETURNING"))
+}

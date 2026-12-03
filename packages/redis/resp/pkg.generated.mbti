@@ -23,12 +23,16 @@ pub fn RespDecoder::RespDecoder() -> Self
 pub fn RespDecoder::feed(Self, BytesView) -> Unit
 pub fn RespDecoder::next_frame(Self) -> RespValue? raise @codec.DataError
 
+#non_exhaustive
 #derive(Eq, @debug.Debug)
 pub(all) enum RespValue {
   SimpleString(String)
   SimpleError(String)
+  BlobError(String)
   Integer(Int64)
+  BigNumber(String)
   BulkString(Bytes)
+  VerbatimString(encoding~ : String, data~ : Bytes)
   Null
   Array(Array[RespValue])
   Boolean(Bool)

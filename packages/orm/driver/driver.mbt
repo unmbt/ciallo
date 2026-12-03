@@ -37,10 +37,16 @@ pub(open) trait SqlTx {
   async fn rollback_to_savepoint(Self, name : String) -> Unit raise @codec.DataError
   async fn commit(Self) -> Unit raise @codec.DataError
   async fn rollback(Self) -> Unit raise @codec.DataError
+  fn is_buffered_batch(Self) -> Bool = _
 }
 
 ///|
-/// 统一 SQL 执行器抽象（Db 与 DbTx 均实现此 Trait，供 UserQueries[E] 无缝切换普通查询与事务）
+impl SqlTx with fn is_buffered_batch(_self) -> Bool {
+  false
+}
+
+///|
+/// 统一 SQL 执行器抽象（Db 与 DbTx 均实现此 Trait，供 UserQueries[E]、SelectBuilder 与 preload 无缝走统一 QueryHook 管道）
 pub(open) trait SqlExecutor {
   fn dialect(Self) -> @dialect.DialectKind
   async fn exec_query_rows(
@@ -55,6 +61,38 @@ pub(open) trait SqlExecutor {
     params : Array[@schema.SqlValue],
     loc : SourceLoc,
   ) -> ExecResult raise @codec.DataError
+  async fn exec_select_ast(Self, ast : @ast.SelectAst, loc : SourceLoc) -> Array[
+    @schema.SqlRow,
+  ] raise @codec.DataError = _
+  async fn exec_insert_ast(Self, ast : @ast.InsertAst, loc : SourceLoc) -> ExecResult raise @codec.DataError = _
+  async fn exec_update_ast(Self, ast : @ast.UpdateAst, loc : SourceLoc) -> ExecResult raise @codec.DataError = _
+  async fn exec_delete_ast(Self, ast : @ast.DeleteAst, loc : SourceLoc) -> ExecResult raise @codec.DataError = _
+}
+
+///|
+impl SqlExecutor with fn exec_select_ast(self, ast, loc) -> Array[
+  @schema.SqlRow,
+] raise @codec.DataError {
+  let compiled = @dialect.compile_select(self.dialect(), ast)
+  self.exec_query_rows(compiled.sql, compiled.params, loc)
+}
+
+///|
+impl SqlExecutor with fn exec_insert_ast(self, ast, loc) -> ExecResult raise @codec.DataError {
+  let compiled = @dialect.compile_insert(self.dialect(), ast)
+  self.exec_mutate(compiled.sql, compiled.params, loc)
+}
+
+///|
+impl SqlExecutor with fn exec_update_ast(self, ast, loc) -> ExecResult raise @codec.DataError {
+  let compiled = @dialect.compile_update(self.dialect(), ast)
+  self.exec_mutate(compiled.sql, compiled.params, loc)
+}
+
+///|
+impl SqlExecutor with fn exec_delete_ast(self, ast, loc) -> ExecResult raise @codec.DataError {
+  let compiled = @dialect.compile_delete(self.dialect(), ast)
+  self.exec_mutate(compiled.sql, compiled.params, loc)
 }
 
 ///|

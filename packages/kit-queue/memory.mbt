@@ -11,7 +11,7 @@ pub struct MemoryJobQueue {
 
 ///|
 pub fn MemoryJobQueue::MemoryJobQueue(
-  clock~ : &@runtime.Clock = @runtime.FixedClock::FixedClock(),
+  clock~ : &@runtime.Clock = @runtime.SystemClock::SystemClock(),
 ) -> MemoryJobQueue {
   {
     clock,

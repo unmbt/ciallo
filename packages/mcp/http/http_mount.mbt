@@ -84,7 +84,16 @@ fn jsonrpc_from_protocol_error(id : Json, err : McpProtocolError) -> Json {
 fn is_valid_jsonrpc_id(v : Json) -> Bool {
   match v {
     String(_) => true
-    Number(n, ..) => n.to_int64().to_double() == n
+    Number(n, ..) =>
+      if n.is_nan() ||
+        n.is_inf() ||
+        n >= 9223372036854775808.0 ||
+        n < -9223372036854775808.0 ||
+        n.abs() > 9007199254740991.0 {
+        false
+      } else {
+        n.to_int64().to_double() == n
+      }
     _ => false
   }
 }
@@ -833,6 +842,7 @@ async fn dispatch_with_live_sse_or_json(
             headers=fwd_headers,
             transport=McpTransport::StreamableHttp,
             era_override~,
+            session=server.new_session(),
             on_notification=n => {
               if !upgraded.val {
                 upgraded.val = true
@@ -981,6 +991,7 @@ async fn dispatch_with_live_sse_or_json(
         headers=fwd_headers,
         transport=McpTransport::StreamableHttp,
         era_override~,
+        session=server.new_session(),
         on_notification=n => emitted_notifications.push(n),
       )
     } else {
@@ -991,6 +1002,7 @@ async fn dispatch_with_live_sse_or_json(
         headers=fwd_headers,
         transport=McpTransport::StreamableHttp,
         era_override~,
+        session=server.new_session(),
       )
     }
     let out_ver = if meth == "initialize" && detailed.era == McpEra::Legacy {
@@ -1100,6 +1112,7 @@ pub fn mount_http(
   path~ : String = "/mcp",
   options~ : McpHttpOptions = McpHttpOptions::McpHttpOptions(),
 ) -> @core.App raise @core.AppBuildError {
+  ignore(server.exclude_path(path))
   target_app
   .get(path, ctx => {
     method_not_allowed_mcp_response(ctx.request().headers, options)
@@ -1192,6 +1205,7 @@ pub fn mount_http(
             headers=fwd_headers,
             transport=McpTransport::StreamableHttp,
             era_override=(McpEra::Modern, claimed_version),
+            session=server.new_session(),
           ),
         )
         let resp_headers = @whttp.Headers::Headers(entries=[
@@ -1393,6 +1407,7 @@ pub fn mount_http(
                 headers=fwd_headers,
                 transport=McpTransport::StreamableHttp,
                 era_override=(McpEra::Legacy, header_leg_ver),
+                session=server.new_session(),
               )
               match res.response {
                 Some(rj) => responses.push(rj)

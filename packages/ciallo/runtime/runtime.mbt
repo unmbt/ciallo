@@ -491,26 +491,87 @@ pub fn TraceContext::child_span(
 }
 
 ///|
-pub struct MemoryKv {
-  priv data : Map[String, String]
+/// 跨平台真实墙钟时钟（Native / JS / Wasm 三目标开箱即用，底层复用 `@async.now()` 毫秒时间戳）
+pub struct SystemClock {}
+
+///|
+pub fn SystemClock::SystemClock() -> SystemClock {
+  SystemClock::{ }
 }
 
 ///|
-pub fn MemoryKv::MemoryKv() -> MemoryKv {
-  { data: Map([]), }
+pub impl Clock for SystemClock with fn now_micros(_self) -> Int64 {
+  @async.now() * 1000L
+}
+
+///|
+pub impl Clock for SystemClock with fn now_ms(_self) -> Int64 {
+  @async.now()
+}
+
+///|
+pub struct MemoryKv {
+  priv data : Map[String, (String, Int64?)]
+  priv clock : &Clock
+  priv mut write_ops : Int32
+}
+
+///|
+pub fn MemoryKv::MemoryKv(
+  clock~ : &Clock = SystemClock::SystemClock(),
+) -> MemoryKv {
+  { data: Map([]), clock, write_ops: 0, }
+}
+
+///|
+fn MemoryKv::sweep_expired(self : MemoryKv, now_ms : Int64) -> Unit {
+  let expired : Array[String] = []
+  self.data.each((k, entry) => {
+    match entry.1 {
+      Some(exp) if now_ms >= exp => expired.push(k)
+      _ => ()
+    }
+  })
+  for k in expired {
+    self.data.remove(k)
+  }
 }
 
 ///|
 pub impl KvStore for MemoryKv with fn get(self, key) -> String? raise RuntimeError {
   @async.pause()
-  self.data.get(key.to_owned())
+  let k = key.to_owned()
+  match self.data.get(k) {
+    None => None
+    Some((val, exp_opt)) =>
+      match exp_opt {
+        Some(exp) if self.clock.now_ms() >= exp => {
+          self.data.remove(k)
+          None
+        }
+        _ => Some(val)
+      }
+  }
 }
 
 ///|
 pub impl KvStore for MemoryKv with fn put(self, key, value, ttl_sec?) -> Unit raise RuntimeError {
-  ignore(ttl_sec)
   @async.pause()
-  self.data[key.to_owned()] = value.to_owned()
+  let now_ms = self.clock.now_ms()
+  let expires_at : Int64? = match ttl_sec {
+    Some(sec) if sec > 0 => Some(now_ms + sec.to_int64() * 1000L)
+    Some(_) => {
+      // Non-positive TTL immediately expires / removes key
+      self.data.remove(key.to_owned())
+      return
+    }
+    None => None
+  }
+  self.data[key.to_owned()] = (value.to_owned(), expires_at)
+  self.write_ops += 1
+  if self.write_ops % 256 == 0 {
+    self.sweep_expired(now_ms)
+  }
 }
 
 ///|

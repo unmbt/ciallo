@@ -85,15 +85,26 @@ fn materialize_replayed_response(cached : CachedIdemResponse) -> @http.Response 
 }
 
 ///|
+fn default_idempotency_scope(ctx : @core.Context) -> String {
+  let auth_hash = match ctx.header("authorization") {
+    Some(a) if !a.is_empty() => @crypto.sha256_hex(@utf8.encode(a)[:])
+    _ => "anon"
+  }
+  "\{auth_hash}:\{ctx.request().meth.as_str()}:\{ctx.request().url.path}"
+}
+
+///|
 /// Stripe-style `Idempotency-Key` middleware bundle:
+/// - Scopes keys per authenticated caller + method + path (`scope_key_fn`) to prevent cross-user leakage
 /// - Coalesces concurrent in-flight requests with the same key via `@async.Cond`
-/// - Persists completed response in `@runtime.KvStore`
-/// - Detects payload fingerprint conflicts (`409 Conflict`)
+/// - Guarantees lock release on cancellation via `ctx.on_cleanup` (zero in-flight deadlock)
+/// - Persists deterministic 2xx/4xx responses (never caches 5xx transient errors)
 pub struct IdempotencyBundle {
   kv : &@runtime.KvStore
   header_name : String
   key_prefix : String
   ttl_secs : Int32
+  scope_key_fn : (@core.Context) -> String
   in_flight : Map[String, @async.Cond]
 }
 
@@ -103,8 +114,9 @@ pub fn IdempotencyBundle::IdempotencyBundle(
   header_name~ : String = "idempotency-key",
   key_prefix~ : String = "ciallo:idem:",
   ttl_secs~ : Int32 = 86400,
+  scope_key_fn~ : (@core.Context) -> String = default_idempotency_scope,
 ) -> IdempotencyBundle {
-  { kv, header_name, key_prefix, ttl_secs, in_flight: Map([]), }
+  { kv, header_name, key_prefix, ttl_secs, scope_key_fn, in_flight: Map([]), }
 }
 
 ///|
@@ -140,7 +152,8 @@ pub impl @core.CapabilityBundle for IdempotencyBundle with fn install(self, app)
       fp_buf.write_byte(b'|')
       fp_buf.write_bytesview(body_bytes[:])
       let fingerprint = @crypto.sha256_hex(fp_buf.to_bytes()[:])
-      let store_key = "\{self.key_prefix}\{idem_key}"
+      let scope = (self.scope_key_fn)(ctx)
+      let store_key = "\{self.key_prefix}\{scope}:\{idem_key}"
       // Wait for any concurrent peer executing the same key, then immediately
       // claim the in-flight lock synchronously before any async suspension.
       while self.in_flight.get(store_key) is Some(cond) {
@@ -148,10 +161,20 @@ pub impl @core.CapabilityBundle for IdempotencyBundle with fn install(self, app)
       }
       let my_cond = @async.Cond::Cond()
       self.in_flight[store_key] = my_cond
-      let release_lock = () => {
-        self.in_flight.remove(store_key)
-        my_cond.broadcast()
+      let pending : IdempotencyPending = {
+        store_key,
+        fingerprint,
+        finished: false,
       }
+      let release_lock = () => {
+        if !pending.finished {
+          pending.finished = true
+          self.in_flight.remove(store_key)
+          my_cond.broadcast()
+        }
+      }
+      // Guarantee release even if the request coroutine is cancelled mid-handler OR during kv.put
+      ctx.on_cleanup(release_lock)
       // Check persisted store while holding the in-flight lock
       match (self.kv.get(store_key) catch { _ => None }) {
         Some(raw) =>
@@ -174,11 +197,7 @@ pub impl @core.CapabilityBundle for IdempotencyBundle with fn install(self, app)
           }
         None => ()
       }
-      ctx.set(idempotency_pending_key, {
-        store_key,
-        fingerprint,
-        finished: false,
-      })
+      ctx.set(idempotency_pending_key, pending)
       None
     }),
   )
@@ -186,34 +205,41 @@ pub impl @core.CapabilityBundle for IdempotencyBundle with fn install(self, app)
     app.on_after_handle(scope=@core.Scope::Global, (ctx, resp) => {
       match ctx.get(idempotency_pending_key) {
         Some(pending) if !pending.finished => {
-          pending.finished = true
+          defer (if !pending.finished {
+            pending.finished = true
+            match self.in_flight.get(pending.store_key) {
+              Some(cond) => {
+                self.in_flight.remove(pending.store_key)
+                cond.broadcast()
+              }
+              None => ()
+            }
+          })
           let raw_bytes : Bytes = match resp.body {
             @http.Body::Empty => b""
             @http.Body::Text(s) => @utf8.encode(s)
             @http.Body::Bytes(b) => b
             @http.Body::Stream(_) => b""
           }
-          if !(resp.body is @http.Body::Stream(_)) {
+          // Only cache deterministic 2xx/3xx/4xx responses; never cache 5xx transient server failures
+          if !(resp.body is @http.Body::Stream(_)) && resp.status < 500 {
             let entry : CachedIdemResponse = {
               fingerprint: pending.fingerprint,
               status: resp.status,
               headers: resp.headers.entries(),
               body_b64: @crypto.base64url_encode(raw_bytes[:]),
             }
-            self.kv.put(
-              pending.store_key,
-              encode_cached_resp(entry),
-              ttl_sec=self.ttl_secs,
-            ) catch {
+            @async.protect_from_cancel(() => {
+              self.kv.put(
+                pending.store_key,
+                encode_cached_resp(entry),
+                ttl_sec=self.ttl_secs,
+              ) catch {
+                _ => ()
+              }
+            }) catch {
               _ => ()
             }
-          }
-          match self.in_flight.get(pending.store_key) {
-            Some(cond) => {
-              self.in_flight.remove(pending.store_key)
-              cond.broadcast()
-            }
-            None => ()
           }
           resp
         }

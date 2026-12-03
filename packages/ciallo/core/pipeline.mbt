@@ -7,7 +7,7 @@ fn extract_trace_context(
   match req.headers.get("traceparent") {
     Some(tp) =>
       match @runtime.parse_traceparent(tp) {
-        Some(parsed) => { ..parsed, tracestate, }
+        Some(parsed) => { ..parsed.child_span(clock), tracestate, }
         None => { ..@runtime.TraceContext::new_root(clock), tracestate, }
       }
     None => { ..@runtime.TraceContext::new_root(clock), tracestate, }
@@ -224,6 +224,7 @@ pub async fn App::fetch(
     self.options.default_max_body_bytes,
     self.options.default_sse_heartbeat_ms,
   )
+  defer ctx.run_cleanups()
   match env.get_binding(remote_addr_key) {
     Some(addr) => ctx.set(remote_addr_key, addr)
     None => ()
@@ -243,6 +244,7 @@ pub async fn App::fetch(
   let mut trace_listeners = root_trace_listeners
   let mut route_resp_schema : @schema.SchemaNode? = None
   let mut route_allow_sparse_fields = false
+  let mut parsed_fields_param : String? = None
 
   let mut response : @http.Response = @http.Response::empty(status=500)
   let mut failed_err : Error? = None
@@ -293,6 +295,7 @@ pub async fn App::fetch(
           Some(rm) => {
             matched_entry = Some(rm.value)
             matched_pattern = Some(rm.pattern)
+            ctx.matched_route_pattern = Some(rm.pattern)
             ctx.params = rm.params
             ctx.route_max_body_bytes = rm.value.options.max_body_bytes
             ctx.route_response_schema = rm.value.options.response_schema
@@ -384,6 +387,9 @@ pub async fn App::fetch(
           }
           None => ()
         }
+        if entry.options.allow_sparse_fields {
+          parsed_fields_param = ctx.query("fields")
+        }
       } catch {
         err => failed_err = Some(err)
       }
@@ -451,9 +457,7 @@ pub async fn App::fetch(
     response = ctx.apply_response_metadata(response)
     if route_allow_sparse_fields {
       response = apply_sparse_field_mask(
-        response,
-        route_resp_schema,
-        ctx.query("fields"),
+        response, route_resp_schema, parsed_fields_param,
       )
     }
     response = normalize_response_body_track2(response, route_resp_schema)
@@ -469,13 +473,37 @@ pub async fn App::fetch(
       record_phase(events, OnError, s9, clock.now_micros())
     }
   }
-  // Ensure 204 No Content has empty body & no content-type; HEAD strips body preserving headers/status
+  // Ensure 204/304/1xx have empty body & no content-length; HEAD strips body while preserving exact UTF-8 Content-Length
+  let cancel_if_stream = (b : @http.Body) => {
+    match b {
+      @http.Body::Stream(s) => (s.cancel)("body_stripped")
+      _ => ()
+    }
+  }
   if response.status == 204 {
+    cancel_if_stream(response.body)
     let h = response.headers.clone()
     h.remove("content-type")
+    h.remove("content-length")
+    response = { ..response, headers: h, body: @http.Body::Empty, }
+  } else if response.status == 304 ||
+    (response.status >= 100 && response.status < 200) {
+    cancel_if_stream(response.body)
+    let h = response.headers.clone()
+    h.remove("content-length")
     response = { ..response, headers: h, body: @http.Body::Empty, }
   } else if req.meth == @http.Method::Head {
-    response = { ..response, body: @http.Body::Empty, }
+    cancel_if_stream(response.body)
+    let h = response.headers.clone()
+    if !h.has("content-length") {
+      match response.body {
+        @http.Body::Text(s) =>
+          h.set("content-length", @utf8.encode(s).length().to_string())
+        @http.Body::Bytes(b) => h.set("content-length", b.length().to_string())
+        _ => ()
+      }
+    }
+    response = { ..response, headers: h, body: @http.Body::Empty, }
   }
   record_phase(events, MapResponse, s7, clock.now_micros())
 

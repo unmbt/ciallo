@@ -46,7 +46,7 @@ pub impl @runtime.HttpClient for TracingHttpClient with fn send(self, req) -> @h
   }
   let end_us = self.clock.now_micros()
   match self.exporter {
-    Some(exp) => {
+    Some(exp) if child.sampled => {
       let attrs : Map[String, String] = Map([
         ("http.method", req.meth.as_str()),
         ("url.path", req.url.path),
@@ -74,7 +74,7 @@ pub impl @runtime.HttpClient for TracingHttpClient with fn send(self, req) -> @h
         attributes: attrs,
       })
     }
-    None => ()
+    _ => ()
   }
   match result {
     Ok(resp) => resp
@@ -114,14 +114,19 @@ pub impl @core.CapabilityBundle for OtelBundle with fn install(self, app) -> Uni
   )
   ignore(
     app.on_after_response(scope=@core.Scope::Global, (ctx, resp) => {
+      let tc = ctx.trace_ctx()
+      if !tc.sampled {
+        return
+      }
       let start_us = match ctx.get(span_start_key) {
         Some(t) => t
         None => self.clock.now_micros()
       }
       let end_us = self.clock.now_micros()
-      let tc = ctx.trace_ctx()
+      let route_tmpl = ctx.route_pattern().unwrap_or("<unmatched>")
       let attrs : Map[String, String] = Map([
         ("http.method", ctx.request().meth.as_str()),
+        ("http.route", route_tmpl),
         ("url.path", ctx.request().url.path),
         ("http.response.status_code", resp.status.to_string()),
       ])
@@ -134,7 +139,7 @@ pub impl @core.CapabilityBundle for OtelBundle with fn install(self, app) -> Uni
         trace_id: tc.trace_id,
         span_id: tc.span_id,
         parent_span_id: tc.parent_span_id,
-        name: "\{ctx.request().meth.as_str()} \{ctx.request().url.path}",
+        name: "\{ctx.request().meth.as_str()} \{route_tmpl}",
         kind: SpanKind::Server,
         start_time_unix_nano: start_us * 1000L,
         end_time_unix_nano: end_us * 1000L,

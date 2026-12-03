@@ -17,6 +17,8 @@ pub fn[Table, Val] count(Col[Table, Val]) -> Projection[Int64]
 
 pub fn count_all() -> Projection[Int64]
 
+pub fn escape_like_pattern(String) -> String
+
 pub fn or_all(Array[Expr?]) -> Expr?
 
 pub fn[Table] sum_i64(Col[Table, Int64]) -> Projection[Int64?]
@@ -141,6 +143,13 @@ pub(all) enum JoinKind {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct JoinTableMeta {
+  join_index : Int32
+  soft_delete_col : String?
+  tenant_col : String?
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct OnConflict {
   target_columns : Array[String]
   action : ConflictAction
@@ -175,6 +184,7 @@ pub(all) struct SelectAst {
   soft_delete_col : String?
   tenant_col : String?
   joins : Array[JoinClause]
+  join_metas : Array[JoinTableMeta]
   where_clause : Expr?
   group_by : Array[Expr]
   having : Expr?
@@ -183,7 +193,7 @@ pub(all) struct SelectAst {
   offset : Int32?
   distinct : Bool
 }
-pub fn SelectAst::SelectAst(from_table~ : String, from_alias? : String, columns? : Array[SelectColumn], soft_delete_col? : String, tenant_col? : String, joins? : Array[JoinClause], where_clause? : Expr, group_by? : Array[Expr], having? : Expr, order_by? : Array[OrderBy], limit? : Int32, offset? : Int32, distinct? : Bool) -> Self
+pub fn SelectAst::SelectAst(from_table~ : String, from_alias? : String, columns? : Array[SelectColumn], soft_delete_col? : String, tenant_col? : String, joins? : Array[JoinClause], join_metas? : Array[JoinTableMeta], where_clause? : Expr, group_by? : Array[Expr], having? : Expr, order_by? : Array[OrderBy], limit? : Int32, offset? : Int32, distinct? : Bool) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct SelectColumn {

@@ -17,6 +17,13 @@ pub fn status_reason(Int32) -> String
 // Errors
 #non_exhaustive
 #derive(Eq, @debug.Debug)
+pub(all) suberror HeaderError {
+  InvalidHeaderName(String)
+  InvalidHeaderValue(String)
+}
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
 pub(all) suberror StreamError {
   StreamReadError(String)
   StreamAborted(String)
@@ -93,7 +100,7 @@ pub fn FormData::entries(Self) -> Array[(String, FormEntry)]
 pub fn FormData::get(Self, StringView) -> FormEntry?
 pub fn FormData::get_all(Self, StringView) -> Array[FormEntry]
 pub fn FormData::get_text(Self, StringView) -> String?
-pub fn FormData::parse_multipart(StringView, BytesView) -> Self raise StreamError
+pub fn FormData::parse_multipart(StringView, BytesView, max_parts? : Int32, max_part_headers_bytes? : Int32) -> Self raise StreamError
 pub fn FormData::parse_urlencoded(StringView) -> Self raise @url.UrlError
 
 #derive(Eq, @debug.Debug)
@@ -116,6 +123,8 @@ pub fn Headers::get_set_cookie(Self) -> Array[String]
 pub fn Headers::has(Self, StringView) -> Bool
 pub fn Headers::remove(Self, StringView) -> Unit
 pub fn Headers::set(Self, StringView, StringView) -> Unit
+pub fn Headers::try_append(Self, StringView, StringView) -> Unit raise HeaderError
+pub fn Headers::try_set(Self, StringView, StringView) -> Unit raise HeaderError
 
 #derive(Eq, Hash, @debug.Debug)
 pub(all) enum Method {
@@ -136,7 +145,7 @@ pub fn Method::parse(StringView) -> Self
 pub struct NdjsonDecoder {
   // private fields
 }
-pub fn NdjsonDecoder::NdjsonDecoder() -> Self
+pub fn NdjsonDecoder::NdjsonDecoder(max_line_bytes? : Int32) -> Self
 pub fn NdjsonDecoder::feed(Self, BytesView) -> Array[@json.Json] raise StreamError
 pub fn NdjsonDecoder::finish(Self) -> Array[@json.Json] raise StreamError
 
@@ -178,9 +187,10 @@ pub(all) enum SameSite {
 pub struct SseDecoder {
   // private fields
 }
-pub fn SseDecoder::SseDecoder() -> Self
-pub fn SseDecoder::feed(Self, BytesView) -> Array[SseEvent]
+pub fn SseDecoder::SseDecoder(max_buffer_bytes? : Int32) -> Self
+pub fn SseDecoder::feed(Self, BytesView) -> Array[SseEvent] raise StreamError
 pub fn SseDecoder::finish(Self) -> Array[SseEvent]
+pub fn SseDecoder::last_event_id(Self) -> String?
 
 #derive(Eq, @debug.Debug)
 pub(all) struct SseEvent {

@@ -198,6 +198,233 @@ fn ascii_lower_str(s : StringView) -> String {
 }
 
 ///|
+fn default_port_for_scheme(scheme : String) -> String {
+  match scheme {
+    "http" | "ws" => "80"
+    "https" | "wss" => "443"
+    _ => ""
+  }
+}
+
+///|
+fn parse_valid_port(port_str : StringView) -> String raise UrlError {
+  if port_str.is_empty() {
+    return ""
+  }
+  let mut val = 0
+  for ch in port_str {
+    let code = ch.to_int()
+    if code < 48 || code > 57 {
+      raise UrlError::InvalidUrl("invalid port number")
+    }
+    val = val * 10 + (code - 48)
+    if val > 65535 {
+      raise UrlError::InvalidUrl("port out of range (0..65535)")
+    }
+  }
+  val.to_string()
+}
+
+///|
+/// Validates and splits authority host into (hostname, normalized_port, normalized_host)
+fn is_valid_ipv6_literal(s : String) -> Bool {
+  if s.is_empty() || s.contains(":::") {
+    return false
+  }
+  let mut double_colon = 0
+  let mut i = 0
+  while i + 1 < s.length() {
+    if s.code_unit_at(i) == ':' && s.code_unit_at(i + 1) == ':' {
+      double_colon += 1
+      i += 2
+    } else {
+      i += 1
+    }
+  }
+  if double_colon > 1 {
+    return false
+  }
+  if s.has_prefix(":") && !s.has_prefix("::") {
+    return false
+  }
+  if s.has_suffix(":") && !s.has_suffix("::") {
+    return false
+  }
+  let mut groups = 0
+  let mut has_colon = false
+  for ch in s {
+    if ch == ':' {
+      has_colon = true
+    }
+  }
+  if !has_colon {
+    return false
+  }
+  for part in s.split(":") {
+    let seg = part.to_owned()
+    if seg.is_empty() {
+      continue
+    }
+    if seg.contains(".") {
+      // Embedded IPv4 tail (must be 4 decimal octets)
+      let mut octs = 0
+      for op in seg.split(".") {
+        let o = op.to_owned()
+        if o.is_empty() || o.length() > 3 {
+          return false
+        }
+        let mut n = 0
+        for ch in o {
+          let c = ch.to_int()
+          if c < 48 || c > 57 {
+            return false
+          }
+          n = n * 10 + (c - 48)
+        }
+        if n > 255 {
+          return false
+        }
+        octs += 1
+      }
+      if octs != 4 {
+        return false
+      }
+      groups += 2
+    } else {
+      if seg.length() > 4 {
+        return false
+      }
+      for ch in seg {
+        let c = ch.to_int()
+        let ok = (c >= 48 && c <= 57) ||
+          (c >= 65 && c <= 70) ||
+          (c >= 97 && c <= 102)
+        if !ok {
+          return false
+        }
+      }
+      groups += 1
+    }
+  }
+  if double_colon == 1 {
+    groups < 8
+  } else {
+    groups == 8
+  }
+}
+
+///|
+fn parse_and_normalize_host(
+  raw_host : String,
+  scheme : String,
+) -> (String, String, String) raise UrlError {
+  if raw_host.is_empty() {
+    raise UrlError::InvalidUrl("missing host in absolute URL")
+  }
+  let (raw_hostname, raw_port) = if raw_host.has_prefix("[") {
+    match raw_host.find("]") {
+      None => raise UrlError::InvalidUrl("unclosed IPv6 bracket in host")
+      Some(close_idx) => {
+        if close_idx <= 1 {
+          raise UrlError::InvalidUrl("empty IPv6 literal in host")
+        }
+        let inner = raw_host[1:close_idx].to_owned()
+        if !is_valid_ipv6_literal(inner) {
+          raise UrlError::InvalidUrl("invalid IPv6 literal in host")
+        }
+        let host_part = raw_host[:close_idx + 1].to_owned()
+        if close_idx + 1 == raw_host.length() {
+          (host_part, "")
+        } else if raw_host.code_unit_at(close_idx + 1) == ':' {
+          (host_part, raw_host[close_idx + 2:].to_owned())
+        } else {
+          raise UrlError::InvalidUrl(
+            "unexpected trailing characters after IPv6 bracket",
+          )
+        }
+      }
+    }
+  } else {
+    match raw_host.find(":") {
+      None => (raw_host, "")
+      Some(colon_idx) => {
+        let rest = raw_host[colon_idx + 1:].to_owned()
+        if rest.contains(":") {
+          raise UrlError::InvalidUrl("IPv6 host must be enclosed in brackets")
+        }
+        let host_part = raw_host[:colon_idx].to_owned()
+        if host_part.is_empty() {
+          raise UrlError::InvalidUrl("missing hostname before port")
+        }
+        (host_part, rest)
+      }
+    }
+  }
+  let hostname = raw_hostname
+  let port = parse_valid_port(raw_port)
+  let def_port = default_port_for_scheme(scheme)
+  let norm_port = if !port.is_empty() && port == def_port { "" } else { port }
+  let norm_host = if norm_port.is_empty() {
+    hostname
+  } else {
+    "\{hostname}:\{norm_port}"
+  }
+  (hostname, norm_port, norm_host)
+}
+
+///|
+fn split_host_components(host : String, scheme : String) -> (String, String) {
+  if host.is_empty() {
+    return ("", "")
+  }
+  let (hostname, raw_port) = if host.has_prefix("[") {
+    match host.find("]") {
+      Some(close_idx) => {
+        let h = host[:close_idx + 1].to_owned()
+        if close_idx + 1 < host.length() &&
+          host.code_unit_at(close_idx + 1) == ':' {
+          (h, host[close_idx + 2:].to_owned())
+        } else {
+          (h, "")
+        }
+      }
+      None => (host, "")
+    }
+  } else {
+    match host.find(":") {
+      Some(colon_idx) => {
+        let rest = host[colon_idx + 1:].to_owned()
+        if rest.contains(":") {
+          (host, "")
+        } else {
+          (host[:colon_idx].to_owned(), rest)
+        }
+      }
+      None => (host, "")
+    }
+  }
+  let def_port = default_port_for_scheme(scheme)
+  let port = if !raw_port.is_empty() && raw_port == def_port {
+    ""
+  } else {
+    raw_port
+  }
+  (hostname, port)
+}
+
+///|
+/// Returns the hostname portion of the URL (retaining brackets for IPv6 literals per WHATWG URL, without `:port`).
+pub fn Url::hostname(self : Url) -> String {
+  split_host_components(self.host, self.scheme).0
+}
+
+///|
+/// Returns the non-default port string of the URL (or `""` when omitted or equal to scheme default port).
+pub fn Url::port(self : Url) -> String {
+  split_host_components(self.host, self.scheme).1
+}
+
+///|
 pub fn Url::parse(raw : StringView) -> Url raise UrlError {
   let s = raw.to_owned()
   if s.is_empty() {
@@ -233,16 +460,15 @@ pub fn Url::parse(raw : StringView) -> Url raise UrlError {
       if !is_valid_scheme(scheme_part) {
         raise UrlError::InvalidUrl("invalid URL scheme")
       }
+      let scheme = ascii_lower_str(scheme_part)
       let rest = before_query[sep_idx + 3:].to_owned()
-      let (host, path) = match rest.find("/") {
+      let (raw_host, path) = match rest.find("/") {
         Some(slash_idx) =>
           (rest[:slash_idx].to_owned(), rest[slash_idx:].to_owned())
         None => (rest, "/")
       }
-      if host.is_empty() {
-        raise UrlError::InvalidUrl("missing host in absolute URL")
-      }
-      { scheme: ascii_lower_str(scheme_part), host, path, raw_query, }
+      let (_hostname, _port, host) = parse_and_normalize_host(raw_host, scheme)
+      { scheme, host, path, raw_query, }
     }
     None =>
       if before_query.has_prefix("/") {

@@ -315,7 +315,7 @@ pub async fn RedisClient::send_command(
   let payload = @resp.encode_command(args)
   let reply = self.enqueue_raw(payload, 1, op)
   match reply {
-    @resp.RespValue::SimpleError(msg) =>
+    @resp.RespValue::SimpleError(msg) | @resp.RespValue::BlobError(msg) =>
       raise @codec.DataError::BackendError(code="REDIS_ERROR", message=msg)
     other => other
   }
@@ -325,8 +325,9 @@ pub async fn RedisClient::send_command(
 fn decode_opt_string(v : @resp.RespValue) -> String? raise @codec.DataError {
   match v {
     @resp.RespValue::Null => None
-    @resp.RespValue::SimpleString(s) => Some(s)
-    @resp.RespValue::BulkString(b) => {
+    @resp.RespValue::SimpleString(s) | @resp.RespValue::BigNumber(s) => Some(s)
+    @resp.RespValue::BulkString(b)
+    | @resp.RespValue::VerbatimString(data=b, ..) => {
       let s = @utf8.decode(b) catch {
         err =>
           raise @codec.DataError::DecodeFailed(
@@ -336,7 +337,7 @@ fn decode_opt_string(v : @resp.RespValue) -> String? raise @codec.DataError {
       }
       Some(s)
     }
-    @resp.RespValue::SimpleError(msg) =>
+    @resp.RespValue::SimpleError(msg) | @resp.RespValue::BlobError(msg) =>
       raise @codec.DataError::BackendError(code="REDIS_ERROR", message=msg)
     _ =>
       raise @codec.DataError::DecodeFailed(
@@ -350,9 +351,11 @@ fn decode_opt_string(v : @resp.RespValue) -> String? raise @codec.DataError {
 fn decode_opt_bytes(v : @resp.RespValue) -> Bytes? raise @codec.DataError {
   match v {
     @resp.RespValue::Null => None
-    @resp.RespValue::BulkString(b) => Some(b)
-    @resp.RespValue::SimpleString(s) => Some(@utf8.encode(s))
-    @resp.RespValue::SimpleError(msg) =>
+    @resp.RespValue::BulkString(b)
+    | @resp.RespValue::VerbatimString(data=b, ..) => Some(b)
+    @resp.RespValue::SimpleString(s) | @resp.RespValue::BigNumber(s) =>
+      Some(@utf8.encode(s))
+    @resp.RespValue::SimpleError(msg) | @resp.RespValue::BlobError(msg) =>
       raise @codec.DataError::BackendError(code="REDIS_ERROR", message=msg)
     _ =>
       raise @codec.DataError::DecodeFailed(
@@ -366,7 +369,7 @@ fn decode_opt_bytes(v : @resp.RespValue) -> Bytes? raise @codec.DataError {
 fn decode_int64(v : @resp.RespValue) -> Int64 raise @codec.DataError {
   match v {
     @resp.RespValue::Integer(n) => n
-    @resp.RespValue::SimpleError(msg) =>
+    @resp.RespValue::SimpleError(msg) | @resp.RespValue::BlobError(msg) =>
       raise @codec.DataError::BackendError(code="REDIS_ERROR", message=msg)
     _ =>
       raise @codec.DataError::DecodeFailed(
@@ -384,7 +387,7 @@ fn decode_ok_bool(v : @resp.RespValue) -> Bool raise @codec.DataError {
     @resp.RespValue::Boolean(b) => b
     @resp.RespValue::Integer(n) => n != 0L
     @resp.RespValue::Null => false
-    @resp.RespValue::SimpleError(msg) =>
+    @resp.RespValue::SimpleError(msg) | @resp.RespValue::BlobError(msg) =>
       raise @codec.DataError::BackendError(code="REDIS_ERROR", message=msg)
     _ => false
   }
@@ -653,7 +656,7 @@ async fn RedisClient::exec_pipeline_cmds(
               code="REDIS_TX_ABORTED",
               message="MULTI/EXEC transaction aborted",
             )
-          @resp.RespValue::SimpleError(msg) =>
+          @resp.RespValue::SimpleError(msg) | @resp.RespValue::BlobError(msg) =>
             raise @codec.DataError::BackendError(
               code="REDIS_ERROR",
               message=msg,
@@ -769,13 +772,93 @@ pub async fn[R] LuaScript::eval(
 }
 
 ///|
-/// 结构化并发 Pub/Sub：退出作用域、抛错或被取消时经 defer + protect_from_cancel 自动发送 UNSUBSCRIBE
-pub async fn RedisClient::subscribe(
+/// 独占连接 Pub/Sub 会话（与命令 Auto-Pipelining 通道物理隔离，严禁与普通 GET/SET 争抢同一 TCP 流）
+pub struct RedisPubSub {
+  priv transport : &RedisTransport
+  priv mut subscribed_count : Int32
+  priv mut closed : Bool
+}
+
+///|
+pub fn RedisPubSub::from_transport(transport : &RedisTransport) -> RedisPubSub {
+  { transport, subscribed_count: 0, closed: false, }
+}
+
+///|
+pub fn RedisPubSub::subscribed_count(self : RedisPubSub) -> Int32 {
+  self.subscribed_count
+}
+
+///|
+pub async fn RedisPubSub::close(self : RedisPubSub) -> Unit {
+  if self.closed {
+    return
+  }
+  self.closed = true
+  self.subscribed_count = 0
+  self.transport.close()
+}
+
+///|
+/// 基于当前客户端配置创建一条独占的 Pub/Sub 连接（自动完成 HELLO 3 / AUTH / SELECT 握手）
+pub async fn RedisClient::connect_pubsub(
   self : RedisClient,
+) -> RedisPubSub raise @codec.DataError {
+  let transport = open_tcp_transport(self.config)
+  errdefer (@async.protect_from_cancel(() => transport.close()) catch {
+    _ => ()
+  })
+  let handshake_client = RedisClient::from_transport(
+    transport,
+    config=self.config,
+    telemetry=self.telemetry,
+  )
+  if self.config.protocol_version >= 3 {
+    let args : Array[Bytes] = [b"HELLO", b"3"]
+    match self.config.password {
+      Some(pw) => {
+        args.push(b"AUTH")
+        args.push(b"default")
+        args.push(@utf8.encode(pw))
+      }
+      None => ()
+    }
+    ignore(handshake_client.send_command(args))
+  } else {
+    match self.config.password {
+      Some(pw) =>
+        ignore(handshake_client.send_command([b"AUTH", @utf8.encode(pw)]))
+      None => ()
+    }
+  }
+  if self.config.db > 0 {
+    ignore(
+      handshake_client.send_command([
+        b"SELECT",
+        @utf8.encode(self.config.db.to_string()),
+      ]),
+    )
+  }
+  RedisPubSub::from_transport(transport)
+}
+
+///|
+fn extract_pubsub_kind(item : @resp.RespValue) -> String {
+  match item {
+    @resp.RespValue::BulkString(b) => @utf8.decode(b) catch { _ => "" }
+    @resp.RespValue::SimpleString(s) => s
+    _ => ""
+  }
+}
+
+///|
+/// 结构化并发 Pub/Sub：严格追踪活跃订阅计数 `subscribed_count`，退订时消费完所有确认帧至归零
+pub async fn RedisPubSub::subscribe(
+  self : RedisPubSub,
   channels : Array[String],
   on_message : async (String, Bytes) -> Unit,
 ) -> Unit {
-  if channels.is_empty() {
+  if channels.is_empty() || self.closed {
     return
   }
   let sub_args : Array[Bytes] = [b"SUBSCRIBE"]
@@ -783,36 +866,76 @@ pub async fn RedisClient::subscribe(
     sub_args.push(@utf8.encode(ch))
   }
   self.transport.send_raw(@resp.encode_command(sub_args))
-  defer {
+  self.subscribed_count = self.subscribed_count + channels.length()
+  defer (if !self.closed && self.subscribed_count > 0 {
     let unsub_args : Array[Bytes] = [b"UNSUBSCRIBE"]
     for ch in channels {
       unsub_args.push(@utf8.encode(ch))
     }
     @async.protect_from_cancel(() => {
-      self.transport.send_raw(@resp.encode_command(unsub_args))
+      // ADR-012: run bounded unsubscribe drain in a NON-SHIELDED child task so timeouts never hang!
+      let drained = Ref(false)
+      @async.with_task_group(cleanup_group => {
+        let t = cleanup_group.spawn(allow_failure=true, () => {
+          let ok = @async.with_timeout_opt(5000, () => {
+            self.transport.send_raw(@resp.encode_command(unsub_args))
+            while self.subscribed_count > 0 {
+              let frame = self.transport.recv_resp()
+              let items = match frame {
+                @resp.RespValue::Array(arr) | @resp.RespValue::Push(arr) => arr
+                _ => continue
+              }
+              if items.length() >= 3 &&
+                extract_pubsub_kind(items[0]) == "unsubscribe" {
+                match items[2] {
+                  @resp.RespValue::Integer(rem) =>
+                    self.subscribed_count = rem.to_int()
+                  _ => self.subscribed_count = self.subscribed_count - 1
+                }
+              }
+            }
+            true
+          }) catch {
+            _ => None
+          }
+          if ok == Some(true) {
+            drained.val = true
+          }
+        })
+        ignore(t.wait())
+      }) catch {
+        _ => ()
+      }
+      if !drained.val {
+        self.subscribed_count = 0
+        self.closed = true
+        self.transport.close()
+      }
     }) catch {
-      _ => ()
+      _ => {
+        self.subscribed_count = 0
+        self.closed = true
+        @async.protect_from_cancel(() => self.transport.close()) catch {
+          _ => ()
+        }
+      }
     }
-  }
+  })
   while true {
     let frame = self.transport.recv_resp()
     let items = match frame {
-      @resp.RespValue::Array(arr) => arr
-      @resp.RespValue::Push(arr) => arr
+      @resp.RespValue::Array(arr) | @resp.RespValue::Push(arr) => arr
       _ => continue
     }
     if items.length() >= 3 {
-      let kind = match items[0] {
-        @resp.RespValue::BulkString(b) => @utf8.decode(b) catch { _ => "" }
-        @resp.RespValue::SimpleString(s) => s
-        _ => ""
-      }
-      if kind == "message" {
-        let ch_name = match items[1] {
-          @resp.RespValue::BulkString(b) => @utf8.decode(b) catch { _ => "" }
-          @resp.RespValue::SimpleString(s) => s
-          _ => ""
+      let kind = extract_pubsub_kind(items[0])
+      if kind == "subscribe" {
+        match items[2] {
+          @resp.RespValue::Integer(cnt) => self.subscribed_count = cnt.to_int()
+          _ => ()
         }
+      } else if kind == "message" {
+        let ch_name = extract_pubsub_kind(items[1])
         let payload = match items[2] {
           @resp.RespValue::BulkString(b) => b
           @resp.RespValue::SimpleString(s) => @utf8.encode(s)
@@ -820,8 +943,26 @@ pub async fn RedisClient::subscribe(
         }
         on_message(ch_name, payload)
       } else if kind == "unsubscribe" {
-        break
+        match items[2] {
+          @resp.RespValue::Integer(rem) => self.subscribed_count = rem.to_int()
+          _ => self.subscribed_count = self.subscribed_count - 1
+        }
+        if self.subscribed_count <= 0 {
+          self.subscribed_count = 0
+          break
+        }
       }
     }
   }
+}
+
+///|
+/// 结构化并发 Pub/Sub（兼容入口；生产多路并发命令场景请使用 `connect_pubsub()` 独占连接）
+pub async fn RedisClient::subscribe(
+  self : RedisClient,
+  channels : Array[String],
+  on_message : async (String, Bytes) -> Unit,
+) -> Unit {
+  let ps = RedisPubSub::from_transport(self.transport)
+  ps.subscribe(channels, on_message)
 }

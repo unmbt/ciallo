@@ -315,11 +315,25 @@ pub fn[TableA, TableB, Val] Col::eq_col(
 }
 
 ///|
+/// 转义 SQL LIKE 通配符（`\`, `%`, `_`），配合 `ESCAPE '\'` 防止用户输入通配符注入
+pub fn escape_like_pattern(input : String) -> String {
+  let sb = StringBuilder()
+  for ch in input {
+    if ch == '\\' || ch == '%' || ch == '_' {
+      sb.write_char('\\')
+    }
+    sb.write_char(ch)
+  }
+  sb.to_string()
+}
+
+///|
 pub fn[Table] Col::contains(self : Col[Table, String], sub : String) -> Expr {
+  let escaped = escape_like_pattern(sub)
   Binary(
     left=self.to_expr(),
     op=Like,
-    right=Param(@schema.SqlValue::Text("%\{sub}%")),
+    right=Param(@schema.SqlValue::Text("%\{escaped}%")),
   )
 }
 
@@ -328,10 +342,11 @@ pub fn[Table] Col::starts_with(
   self : Col[Table, String],
   prefix : String,
 ) -> Expr {
+  let escaped = escape_like_pattern(prefix)
   Binary(
     left=self.to_expr(),
     op=Like,
-    right=Param(@schema.SqlValue::Text("\{prefix}%")),
+    right=Param(@schema.SqlValue::Text("\{escaped}%")),
   )
 }
 
@@ -340,10 +355,11 @@ pub fn[Table] Col::ends_with(
   self : Col[Table, String],
   suffix : String,
 ) -> Expr {
+  let escaped = escape_like_pattern(suffix)
   Binary(
     left=self.to_expr(),
     op=Like,
-    right=Param(@schema.SqlValue::Text("%\{suffix}")),
+    right=Param(@schema.SqlValue::Text("%\{escaped}")),
   )
 }
 
@@ -529,6 +545,15 @@ pub(all) struct SelectColumn {
 }
 
 ///|
+/// JOIN 目标表的横切安全元数据（多租户与软删除列，供 QueryHook 自动注入 ON 谓词）
+#derive(Debug, Eq)
+pub(all) struct JoinTableMeta {
+  join_index : Int32
+  soft_delete_col : String?
+  tenant_col : String?
+}
+
+///|
 #derive(Debug, Eq)
 pub(all) struct SelectAst {
   columns : Array[SelectColumn]
@@ -537,6 +562,7 @@ pub(all) struct SelectAst {
   soft_delete_col : String?
   tenant_col : String?
   joins : Array[JoinClause]
+  join_metas : Array[JoinTableMeta]
   where_clause : Expr?
   group_by : Array[Expr]
   having : Expr?
@@ -554,6 +580,7 @@ pub fn SelectAst::SelectAst(
   soft_delete_col? : String,
   tenant_col? : String,
   joins~ : Array[JoinClause] = [],
+  join_metas~ : Array[JoinTableMeta] = [],
   where_clause? : Expr,
   group_by~ : Array[Expr] = [],
   having? : Expr,
@@ -569,6 +596,7 @@ pub fn SelectAst::SelectAst(
     soft_delete_col,
     tenant_col,
     joins,
+    join_metas,
     where_clause,
     group_by,
     having,

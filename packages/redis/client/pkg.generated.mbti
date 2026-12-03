@@ -35,6 +35,7 @@ pub struct RedisClient {
 }
 pub async fn RedisClient::close(Self) -> Unit
 pub async fn RedisClient::connect(config? : RedisConfig, telemetry? : @telemetry.TelemetryConfig) -> Self raise @codec.DataError
+pub async fn RedisClient::connect_pubsub(Self) -> RedisPubSub raise @codec.DataError
 pub async fn RedisClient::del(Self, Array[String]) -> Int64 raise @codec.DataError
 pub async fn RedisClient::expire(Self, StringView, Int32) -> Bool raise @codec.DataError
 pub fn RedisClient::from_transport(&RedisTransport, config? : RedisConfig, telemetry? : @telemetry.TelemetryConfig) -> Self
@@ -64,6 +65,14 @@ pub(all) struct RedisConfig {
   connect_timeout_ms : Int32
 }
 pub fn RedisConfig::RedisConfig(host? : String, port? : Int32, password? : String, db? : Int32, protocol_version? : Int32, auto_pipeline? : Bool, connect_timeout_ms? : Int32) -> Self
+
+pub struct RedisPubSub {
+  // private fields
+}
+pub async fn RedisPubSub::close(Self) -> Unit
+pub fn RedisPubSub::from_transport(&RedisTransport) -> Self
+pub async fn RedisPubSub::subscribe(Self, Array[String], async (String, Bytes) -> Unit) -> Unit
+pub fn RedisPubSub::subscribed_count(Self) -> Int32
 
 pub struct TypedCmd[R] {
   args : Array[Bytes]

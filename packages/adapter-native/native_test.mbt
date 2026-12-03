@@ -328,3 +328,85 @@ async test "Native server: unshielded SSE keepalive ticks under active request a
     assert_true(exited is Some(_))
   })
 }
+
+///|
+async test "Native server: trust_proxy extracts real client IP and 204/HEAD obey RFC 9110" {
+  let app = @core.App::App()
+    .get("/ip", ctx => {
+      let ip = ctx.get(@core.remote_addr_key).unwrap_or("none")
+      @http.Response::text(ip)
+    })
+    .get("/no-content", _ctx => @http.Response::empty(status=204))
+    .get("/hello", _ctx => @http.Response::text("你好世界"))
+    .route(@http.Method::Head, "/hello", _ctx => {
+      @http.Response::text("你好世界")
+    })
+
+  @async.with_task_group(group => {
+    let port_ref : Ref[Int32] = { val: 0, }
+    let ready = @async.Cond::Cond()
+    let server_task = group.spawn(allow_failure=true, () => {
+      @ciallo_native.serve(
+        app,
+        options=@ciallo_native.NativeServerOptions::NativeServerOptions(
+          host="127.0.0.1",
+          port=0,
+          install_signal_handlers=false,
+          shutdown_timeout_ms=500,
+          trust_proxy=true,
+        ),
+        on_listen=p => {
+          port_ref.val = p
+          ready.broadcast()
+        },
+      )
+    })
+    while port_ref.val == 0 {
+      ready.wait()
+    }
+    let addr = @socket.Addr::parse("127.0.0.1:\{port_ref.val}")
+
+    // 1. Forwarded for="[2001:db8::1]:1234" takes precedence over X-Forwarded-For
+    let t1 = @socket.Tcp::connect(addr)
+    t1.write(
+      b"GET /ip HTTP/1.1\r\nHost: localhost\r\nForwarded: for=\"[2001:db8::1]:1234\";proto=https\r\nX-Forwarded-For: 198.51.100.2\r\nConnection: close\r\n\r\n",
+    )
+    let r1 = @utf8.decode_lossy(t1.read_all())
+    t1.close()
+    assert_true(r1.contains("2001:db8::1"))
+
+    // 2. X-Forwarded-For first hop fallback
+    let t2 = @socket.Tcp::connect(addr)
+    t2.write(
+      b"GET /ip HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 203.0.113.9, 10.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    let r2 = @utf8.decode_lossy(t2.read_all())
+    t2.close()
+    assert_true(r2.contains("203.0.113.9"))
+
+    // 3. 204 No Content must NOT include Content-Length header
+    let t3 = @socket.Tcp::connect(addr)
+    t3.write(
+      b"GET /no-content HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    let r3 = @utf8.decode_lossy(t3.read_all()).to_lower()
+    t3.close()
+    assert_true(r3.contains("204"))
+    assert_false(r3.contains("content-length"))
+
+    // 4. HEAD preserves exact UTF-8 Content-Length (12 bytes for "你好世界") with empty body
+    let t4 = @socket.Tcp::connect(addr)
+    t4.write(
+      b"HEAD /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    let r4 = @utf8.decode_lossy(t4.read_all())
+    t4.close()
+    assert_true(r4.to_lower().contains("content-length: 12"))
+    assert_false(r4.contains("你好世界"))
+
+    server_task.cancel()
+    ignore(server_task.wait()) catch {
+      _ => ()
+    }
+  })
+}

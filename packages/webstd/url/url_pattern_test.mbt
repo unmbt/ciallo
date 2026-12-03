@@ -27,3 +27,28 @@ test "UrlPattern supports pathname-only relative URLs" {
   }
   assert_false(pat.test_url("https://ciallo.dev/other/hello"))
 }
+
+///|
+test "UrlPattern matches hostname and port separately including IPv6 URLs" {
+  let pat_host = @url.UrlPattern::UrlPattern(
+    hostname="localhost",
+    pathname="/api/:id",
+  )
+  assert_true(pat_host.test_url("http://localhost:8080/api/7"))
+  assert_true(pat_host.test_url("http://localhost/api/7"))
+
+  let pat_port = @url.UrlPattern::UrlPattern(
+    hostname="localhost",
+    port="8080",
+    pathname="/api/:id",
+  )
+  assert_true(pat_port.test_url("http://localhost:8080/api/7"))
+  assert_false(pat_port.test_url("http://localhost:9090/api/7"))
+
+  let pat_v6 = @url.UrlPattern::UrlPattern(
+    hostname="[::1]",
+    port="8080",
+    pathname="/v6",
+  )
+  assert_true(pat_v6.test_url("http://[::1]:8080/v6"))
+}

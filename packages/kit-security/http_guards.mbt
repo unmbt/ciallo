@@ -36,7 +36,8 @@ pub fn CorsOptions::CorsOptions(
 fn resolve_cors_origin(opts : CorsOptions, origin : String) -> String? {
   for allowed in opts.allowed_origins {
     if allowed == "*" {
-      return if opts.allow_credentials { Some(origin) } else { Some("*") }
+      // Never reflect arbitrary Origin with credentials; wildcard + credentials is forbidden
+      return if opts.allow_credentials { None } else { Some("*") }
     }
     if allowed == origin {
       return Some(origin)
@@ -81,10 +82,21 @@ fn apply_cors_headers(
 
 ///|
 /// Mounts root-level CORS preflight (`OPTIONS` -> `204`) and response headers onto `app`.
+/// Rejects insecure `allow_credentials=true` combined with wildcard `"*"` origin at build time.
 pub fn mount_cors(
   app : @core.App,
   options~ : CorsOptions = CorsOptions::CorsOptions(),
 ) -> @core.App raise @core.AppBuildError {
+  if options.allow_credentials {
+    for allowed in options.allowed_origins {
+      if allowed == "*" {
+        raise @core.AppBuildError::InvalidGuardConfig(
+          reason="CORS allow_credentials=true cannot be combined with wildcard '*' in allowed_origins",
+          loc=None,
+        )
+      }
+    }
+  }
   ignore(
     app.on_request(ctx => {
       if ctx.request().meth == @http.Method::Options {
@@ -320,9 +332,10 @@ pub let principal_key : @runtime.ContextKey[AuthPrincipal] = @runtime.ContextKey
 
 ///|
 /// Creates an EarlyHook that verifies `Authorization: Bearer <jwt>` and sets `principal_key`.
+/// Always enforces `exp`/`nbf` using `clock` (defaults to `@runtime.SystemClock::SystemClock()`).
 pub fn jwt_auth_guard(
   secret~ : Bytes,
-  clock? : &@runtime.Clock,
+  clock~ : &@runtime.Clock = @runtime.SystemClock::SystemClock(),
   issuer? : String,
   audience? : String,
   leeway_secs~ : Int64 = 0L,
@@ -345,14 +358,11 @@ pub fn jwt_auth_guard(
       )
     }
     let token = auth[7:].trim()
-    let now_secs = match clock {
-      Some(c) => Some(c.now_ms() / 1000L)
-      None => None
-    }
+    let now_secs = clock.now_ms() / 1000L
     let claims = verify_jwt_hs256(
       token,
       secret=secret[:],
-      now_secs?,
+      now_secs~,
       issuer?,
       audience?,
       leeway_secs~,

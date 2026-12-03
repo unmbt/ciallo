@@ -183,3 +183,98 @@ async test "CORS, Helmet, CSRF, JWT Auth, and RBAC/ABAC Guard short-circuit RFC 
   assert_eq(r200.status, 200)
   assert_eq(r200.body.read_all_text(), "ok:alice")
 }
+
+///|
+async test "mount_cors rejects credentials+wildcard, jwt_auth_guard defaults to SystemClock, Argon2id PHC & DoS caps" {
+  // 1. CORS allow_credentials + "*" must fail fast at mount time
+  let mut invalid_cors = false
+  ignore(
+    @ciallo_security.mount_cors(
+      @core.App::App(),
+      options=@ciallo_security.CorsOptions::CorsOptions(
+        allowed_origins=["*"],
+        allow_credentials=true,
+      ),
+    ),
+  ) catch {
+    @core.AppBuildError::InvalidGuardConfig(..) => invalid_cors = true
+    _ => ()
+  }
+  assert_true(invalid_cors)
+
+  // 2. jwt_auth_guard without explicit clock uses SystemClock and rejects already-expired JWT
+  let secret = b"default-clock-secret-key"
+  let expired_tok = @ciallo_security.sign_jwt_hs256(
+    @ciallo_security.JwtClaims::JwtClaims(sub="bob", exp=1L),
+    secret=secret[:],
+  )
+  let app = @core.App::App().guard_group(
+    prefix="/secure",
+    before_handle=[@ciallo_security.jwt_auth_guard(secret~)],
+    sub => ignore(sub.get("/me", ctx => ctx.text_response("hi"))),
+  )
+  let r401 = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="http://localhost/secure/me",
+      headers=@http.Headers::Headers(entries=[
+        ("authorization", "Bearer \{expired_tok}"),
+      ]),
+    ),
+  )
+  assert_eq(r401.status, 401)
+
+  // 3. Argon2id standard Base64 no-padding PHC, multi-lane p=2, and DoS parameter rejection
+  let salt = b"\xfb\xff\xfe\xfd0123456789ab"
+  let argon_p2 = @ciallo_security.Argon2idHasher::Argon2idHasher(
+    memory_kib=32,
+    iterations=1,
+    parallelism=2,
+  )
+  let phc = argon_p2.hash_password("hunter2", salt=salt[:])
+  assert_true(phc.has_prefix("$argon2id$v=19$m=32,t=1,p=2$"))
+  // Standard Base64 without padding on salt & hash segments: no '=', no base64url '_'/'-'
+  let phc_parts : Array[String] = []
+  for seg in phc.split("$") {
+    phc_parts.push(seg.to_owned())
+  }
+  assert_eq(phc_parts.length(), 6)
+  assert_false(phc_parts[4].contains("="))
+  assert_false(phc_parts[5].contains("="))
+  assert_false(phc_parts[4].contains("_"))
+  assert_false(phc_parts[5].contains("_"))
+  assert_true(phc_parts[4].contains("+") || phc_parts[4].contains("/"))
+  assert_true(argon_p2.verify_password("hunter2", phc))
+  assert_false(argon_p2.verify_password("wrong", phc))
+  // DoS hash claiming 4 GiB memory must be rejected immediately without OOM
+  let dos_hash = "$argon2id$v=19$m=4194304,t=1,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  let mut dos_rejected = false
+  ignore(argon_p2.verify_password("hunter2", dos_hash)) catch {
+    @ciallo_security.SecurityError::InvalidPasswordHash(_) =>
+      dos_rejected = true
+    _ => ()
+  }
+  assert_true(dos_rejected)
+
+  // 4. Official RFC 9106 / OpenSSL Argon2id bit-for-bit interoperability vectors (p=1 and p=2)
+  let rfc_p1 = @ciallo_security.Argon2idHasher::Argon2idHasher(
+    memory_kib=32,
+    iterations=3,
+    parallelism=1,
+    tag_len=32,
+  )
+  let got_p1 = rfc_p1.hash_password("password", salt=b"somesalt"[:])
+  assert_eq(
+    got_p1, "$argon2id$v=19$m=32,t=3,p=1$c29tZXNhbHQ$bUxfomoFfCPjpPcq40xk5xOYyFHyx5Rk4+Zw7UG1Q/k",
+  )
+  let rfc_p2 = @ciallo_security.Argon2idHasher::Argon2idHasher(
+    memory_kib=64,
+    iterations=2,
+    parallelism=2,
+    tag_len=32,
+  )
+  let got_p2 = rfc_p2.hash_password("password", salt=b"somesalt"[:])
+  assert_eq(
+    got_p2, "$argon2id$v=19$m=64,t=2,p=2$c29tZXNhbHQ$lDh0Fd+4TtGXdGWh6GJgc630K9Turh+qHdTiOh/2hZ8",
+  )
+}

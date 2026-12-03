@@ -38,25 +38,112 @@ fn insert_path(mask : FieldMask, parts : Array[String], idx : Int32) -> Unit {
 }
 
 ///|
-/// 从查询参数解析稀疏字段掩码（例如 "?fields=id,name,profile.avatar"）
-pub fn FieldMask::parse(raw : StringView) -> FieldMask {
-  let mask = FieldMask::empty()
-  for token in raw.split(",") {
-    let trimmed = token.trim().to_owned()
+fn insert_group_into(
+  mask : FieldMask,
+  raw : StringView,
+  depth_left : Int32,
+) -> Unit {
+  if depth_left <= 0 {
+    return
+  }
+  let len = raw.length()
+  let mut i = 0
+  let mut depth = 0
+  let mut seg_start = 0
+  let process_token = (tok : StringView) => {
+    let trimmed = tok.trim()
     if trimmed.is_empty() {
-      continue
+      return
     }
-    let parts : Array[String] = []
-    for seg in trimmed.split(".") {
-      let s = seg.trim().to_owned()
-      if !s.is_empty() {
-        parts.push(s)
+    // Check for parenthesized nested sub-mask: e.g. "items(id,name)" or "a.b(x,y)"
+    let mut open_idx = -1
+    let mut close_idx = -1
+    let mut malformed = false
+    let mut d = 0
+    for k in 0..<trimmed.length() {
+      let c = trimmed.code_unit_at(k)
+      if c == '(' {
+        if close_idx != -1 {
+          malformed = true
+          break
+        }
+        if d == 0 && open_idx == -1 {
+          open_idx = k
+        }
+        d += 1
+      } else if c == ')' {
+        d -= 1
+        if d < 0 {
+          malformed = true
+          break
+        }
+        if d == 0 && open_idx != -1 {
+          close_idx = k
+        }
       }
     }
-    if !parts.is_empty() {
-      insert_path(mask, parts, 0)
+    if !malformed && d == 0 && open_idx > 0 && close_idx == trimmed.length() - 1 {
+      let prefix = trimmed[:open_idx].trim()
+      let inner = trimmed[open_idx + 1:close_idx]
+      let parts : Array[String] = []
+      for seg in prefix.split(".") {
+        let s = seg.trim().to_owned()
+        if !s.is_empty() {
+          parts.push(s)
+        }
+      }
+      if !parts.is_empty() {
+        let mut target = mask
+        for part in parts {
+          let child = match target.root_fields.get(part) {
+            Some(existing) => existing
+            None => {
+              let created = FieldMask::empty()
+              target.root_fields[part] = created
+              created
+            }
+          }
+          target = child
+        }
+        insert_group_into(target, inner, depth_left - 1)
+      }
+    } else if !malformed && open_idx == -1 && close_idx == -1 {
+      let parts : Array[String] = []
+      for seg in trimmed.split(".") {
+        let s = seg.trim().to_owned()
+        if !s.is_empty() {
+          parts.push(s)
+        }
+      }
+      if !parts.is_empty() {
+        insert_path(mask, parts, 0)
+      }
     }
   }
+  while i < len {
+    let c = raw.code_unit_at(i)
+    if c == '(' {
+      depth += 1
+    } else if c == ')' {
+      if depth > 0 {
+        depth -= 1
+      }
+    } else if c == ',' && depth == 0 {
+      process_token(raw[seg_start:i])
+      seg_start = i + 1
+    }
+    i += 1
+  }
+  if seg_start <= len {
+    process_token(raw[seg_start:len])
+  }
+}
+
+///|
+/// 从查询参数解析稀疏字段掩码（支持逗号分隔、点分嵌套与括号分组，如 "id,name,profile.avatar" 或 "total,items(id,name)"）
+pub fn FieldMask::parse(raw : StringView) -> FieldMask {
+  let mask = FieldMask::empty()
+  insert_group_into(mask, raw, 16)
   mask
 }
 
@@ -71,7 +158,73 @@ pub fn FieldMask::sub_mask(self : FieldMask, field : StringView) -> FieldMask? {
 }
 
 ///|
-/// 安全稀疏字段投影：严格求 `FieldMask ∩ response_schema` 交集，绝不透出未在 Schema 声明的敏感字段
+fn is_pagination_envelope(
+  schema_id : String?,
+  fields : Array[ObjectField],
+) -> Bool {
+  match schema_id {
+    Some(id) if id.has_prefix("ciallo.Page<") ||
+      id.has_prefix("ciallo.CursorPage<") => return true
+    _ => ()
+  }
+  // Also recognize Page[T] / CursorPage[T] when inner T has no schema_id
+  let mut has_items_array = false
+  let mut has_total = false
+  let mut has_page = false
+  let mut has_page_size = false
+  let mut has_next_cursor = false
+  let mut has_has_more = false
+  for f in fields {
+    match f.name {
+      "items" =>
+        match f.schema {
+          Array(..) => has_items_array = true
+          Ref(r) =>
+            match r.resolve() {
+              Array(..) => has_items_array = true
+              _ => ()
+            }
+          _ => ()
+        }
+      "total" => has_total = true
+      "page" => has_page = true
+      "page_size" => has_page_size = true
+      "next_cursor" => has_next_cursor = true
+      "has_more" => has_has_more = true
+      _ => return false
+    }
+  }
+  if !has_items_array {
+    return false
+  }
+  (fields.length() == 4 && has_total && has_page && has_page_size) ||
+  (fields.length() == 3 && has_next_cursor && has_has_more)
+}
+
+///|
+fn mask_targets_only_envelope_fields(
+  mask : FieldMask,
+  fields : Array[ObjectField],
+) -> Bool {
+  let mut all_in_envelope = true
+  mask.root_fields.each((k, _v) => {
+    let mut found = false
+    for f in fields {
+      if f.name == k {
+        found = true
+        break
+      }
+    }
+    if !found {
+      all_in_envelope = false
+    }
+  })
+  all_in_envelope
+}
+
+///|
+/// 安全稀疏字段投影：严格求 `FieldMask ∩ response_schema` 交集，绝不透出未在 Schema 声明的敏感字段；
+/// 对 `Page[T]` / `CursorPage[T]` 分页包装器，若未显式指定 `items` 路径且请求了元素字段，则自动保留分页元数据并将掩码下推至 `items` 元素。
 pub fn project_json(
   value : Json,
   schema : SchemaNode,
@@ -92,10 +245,26 @@ pub fn project_json(
         Array(arr) => Json::array(arr.map(el => project_json(el, items, mask)))
         other => other
       }
-    Object(fields~, ..) =>
+    Object(fields~, schema_id~, ..) =>
       match value {
         Object(map) => {
           let out : Map[String, Json] = Map([])
+          if is_pagination_envelope(schema_id, fields) &&
+            !mask.contains("items") &&
+            !mask_targets_only_envelope_fields(mask, fields) {
+            for f in fields {
+              match map.get(f.name) {
+                Some(v) =>
+                  if f.name == "items" {
+                    out[f.name] = project_json(v, f.schema, mask)
+                  } else {
+                    out[f.name] = normalize_json(v, f.schema)
+                  }
+                None => ()
+              }
+            }
+            return Json::object(out)
+          }
           // 仅遍历 response_schema 显式声明的白名单字段，彻底拦截任何未声明敏感键
           for f in fields {
             match mask.sub_mask(f.name) {
@@ -145,4 +314,14 @@ pub fn project_json(
     }
     _ => normalize_json(value, schema)
   }
+}
+
+///|
+/// 分页包装器感知的稀疏字段投影（`project_json` 的方法形式别名）
+pub fn FieldMask::project_envelope_aware(
+  self : FieldMask,
+  value : Json,
+  schema : SchemaNode,
+) -> Json {
+  project_json(value, schema, self)
 }

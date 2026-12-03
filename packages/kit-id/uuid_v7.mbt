@@ -148,9 +148,13 @@ pub struct UuidV7Generator {
 ///|
 pub fn UuidV7Generator::UuidV7Generator(
   now_ms~ : () -> Int64,
-  seed~ : UInt64 = 0x9e3779b97f4a7c15UL,
+  seed? : UInt64,
 ) -> UuidV7Generator {
-  let init_seed = if seed == 0UL { 0x9e3779b97f4a7c15UL } else { seed }
+  let raw_seed = match seed {
+    Some(s) => s
+    None => host_random_u64()
+  }
+  let init_seed = if raw_seed == 0UL { 0x9e3779b97f4a7c15UL } else { raw_seed }
   { now_ms, last_ms: -1L, seq: 0, rng_state: init_seed, }
 }
 

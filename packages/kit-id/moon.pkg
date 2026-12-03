@@ -1,3 +1,12 @@
 import {
   "unmbt/ciallo-id" @ciallo_id,
 } for "test"
+
+options(
+  "native-stub": [ "entropy_stub.c" ],
+  targets: {
+    "entropy_native.mbt": [ "native" ],
+    "entropy_js.mbt": [ "js" ],
+    "entropy_wasm.mbt": [ "wasm", "wasm-gc" ],
+  },
+)

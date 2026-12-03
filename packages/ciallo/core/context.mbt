@@ -42,6 +42,8 @@ pub struct Context {
   priv mut route_response_schema : @schema.SchemaNode?
   priv mut route_status_default : Int32?
   priv mut effective_sse_heartbeat_ms : Int32?
+  priv mut matched_route_pattern : String?
+  priv cleanup_hooks : Array[() -> Unit]
 }
 
 ///|
@@ -75,7 +77,32 @@ fn Context::new(
     route_response_schema: None,
     route_status_default: None,
     effective_sse_heartbeat_ms: default_sse_heartbeat_ms,
+    matched_route_pattern: None,
+    cleanup_hooks: [],
   }
+}
+
+///|
+/// Registers a synchronous request-end cleanup callback guaranteed to run via `defer`
+/// even when the request coroutine is cancelled mid-flight (prevents lock/resource deadlocks).
+pub fn Context::on_cleanup(self : Context, cleanup : () -> Unit) -> Unit {
+  self.cleanup_hooks.push(cleanup)
+}
+
+///|
+fn Context::run_cleanups(self : Context) -> Unit {
+  let mut i = self.cleanup_hooks.length() - 1
+  while i >= 0 {
+    self.cleanup_hooks[i]()
+    i -= 1
+  }
+  self.cleanup_hooks.clear()
+}
+
+///|
+/// Returns the matched low-cardinality route pattern (e.g. `/users/:id`) if routing succeeded.
+pub fn Context::route_pattern(self : Context) -> String? {
+  self.matched_route_pattern
 }
 
 ///|
@@ -562,27 +589,47 @@ pub fn Context::sse_events(
       )
       let cancelled : Ref[Bool] = { val: false, }
       let finished : Ref[Bool] = { val: false, }
+      let producer_cancel : Ref[(() -> Unit)?] = { val: None, }
+      let cancelled_early : Ref[Bool] = { val: false, }
       self.exec_ctx.wait_until(() => {
-        try {
-          for ;; {
-            if cancelled.val {
-              break
-            }
-            match next_event() {
-              Some(ev) => {
+        defer {
+          producer_cancel.val = None
+          queue.close()
+        }
+        if cancelled.val {
+          return
+        }
+        @async.with_task_group(bg_group => {
+          let task = bg_group.spawn(allow_failure=true, () => {
+            try {
+              for ;; {
                 if cancelled.val {
                   break
                 }
-                queue.put(Chunk(ev.encode()))
+                match next_event() {
+                  Some(ev) => {
+                    if cancelled.val {
+                      break
+                    }
+                    queue.put(Chunk(ev.encode()))
+                  }
+                  None => {
+                    queue.put(End)
+                    break
+                  }
+                }
               }
-              None => {
-                queue.put(End)
-                break
-              }
+            } catch {
+              err => if !cancelled.val { queue.put(Err(err)) catch { _ => () } }
             }
+          })
+          producer_cancel.val = Some(() => task.cancel())
+          if cancelled_early.val || cancelled.val {
+            task.cancel()
           }
-        } catch {
-          err => if !cancelled.val { queue.put(Err(err)) catch { _ => () } }
+          ignore(task.wait())
+        }) catch {
+          _ => ()
         }
       })
       let stream = @http.ByteStream::ByteStream(
@@ -593,6 +640,13 @@ pub fn Context::sse_events(
           let item_opt = @async.with_timeout_opt(hb_ms, () => queue.get()) catch {
             _ => {
               finished.val = true
+              cancelled.val = true
+              cancelled_early.val = true
+              match producer_cancel.val {
+                Some(cancel_fn) => cancel_fn()
+                None => ()
+              }
+              queue.close(clear=true)
               return None
             }
           }
@@ -611,7 +665,12 @@ pub fn Context::sse_events(
         },
         cancel=_reason => {
           cancelled.val = true
+          cancelled_early.val = true
           finished.val = true
+          match producer_cancel.val {
+            Some(cancel_fn) => cancel_fn()
+            None => ()
+          }
           queue.close(clear=true)
         },
       )

@@ -1,6 +1,7 @@
 import {
   "unmbt/ciallo-data/codec",
   "moonbitlang/core/json",
+  "moonbitlang/core/string",
 }
 
 supported_targets = "-all+native+js+wasm+wasm-gc"

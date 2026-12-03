@@ -613,17 +613,28 @@ fn parse_decimal_double(s : String) -> Double? {
 }
 
 ///|
+fn is_safe_exact_int64(n : Double) -> Bool {
+  if n.is_nan() ||
+    n.is_inf() ||
+    n >= 9223372036854775808.0 ||
+    n < -9223372036854775808.0 ||
+    n.abs() > 9007199254740991.0 {
+    false
+  } else {
+    n.to_int64().to_double() == n
+  }
+}
+
+///|
 pub fn json_scalar_to_string(v : Json) -> String {
   match v {
     String(s) => s
-    Number(n, ..) => {
-      let i = n.to_int64()
-      if i.to_double() == n {
-        i.to_string()
+    Number(n, ..) =>
+      if is_safe_exact_int64(n) {
+        n.to_int64().to_string()
       } else {
         n.to_string()
       }
-    }
     True => "true"
     False => "false"
     Null => ""
@@ -964,17 +975,44 @@ pub fn http_status_for_modern_error(code : Int32, is_ladder : Bool) -> Int32 {
 }
 
 ///|
-/// Lightweight runtime JSON Schema validator for programmatic `register_tool` `input_schema`.
-/// Checks `required`, property `type` (`string`, `number`, `integer`, `boolean`, `array`, `object`, `null`),
-/// `enum`, and `additionalProperties: false`. Returns `Some(reason)` on first violation.
-pub fn validate_value_against_schema(
+fn validate_value_with_defs(
   path : String,
   value : Json,
   schema : Json,
+  defs : Map[String, Json]?,
+  depth_left : Int32,
 ) -> String? {
+  if depth_left <= 0 {
+    return None
+  }
   let obj = match schema {
     Object(m) => m
     _ => return None
+  }
+  let eff_defs : Map[String, Json]? = match obj.get("$defs") {
+    Some(Object(d)) => Some(d)
+    _ => defs
+  }
+  match obj.get("$ref") {
+    Some(String(ref_str)) if ref_str.has_prefix("#/$defs/") => {
+      let def_name = ref_str[8:].to_owned()
+      match eff_defs {
+        Some(d) =>
+          match d.get(def_name) {
+            Some(target_schema) =>
+              return validate_value_with_defs(
+                path,
+                value,
+                target_schema,
+                eff_defs,
+                depth_left - 1,
+              )
+            None => ()
+          }
+        None => ()
+      }
+    }
+    _ => ()
   }
   match obj.get("enum") {
     Some(Array(allowed)) => {
@@ -997,8 +1035,8 @@ pub fn validate_value_against_schema(
         ("string", String(_)) => true
         ("boolean", True) | ("boolean", False) => true
         ("null", Null) => true
-        ("number", Number(_, ..)) => true
-        ("integer", Number(n, ..)) => n.to_int64().to_double() == n
+        ("number", Number(n, ..)) => !(n.is_nan() || n.is_inf())
+        ("integer", Number(n, ..)) => is_safe_exact_int64(n)
         ("array", Array(_)) => true
         ("object", Object(_)) => true
         _ => false
@@ -1016,8 +1054,8 @@ pub fn validate_value_against_schema(
               ("string", String(_)) => true
               ("boolean", True) | ("boolean", False) => true
               ("null", Null) => true
-              ("number", Number(_, ..)) => true
-              ("integer", Number(n, ..)) => n.to_int64().to_double() == n
+              ("number", Number(n, ..)) => !(n.is_nan() || n.is_inf())
+              ("integer", Number(n, ..)) => is_safe_exact_int64(n)
               ("array", Array(_)) => true
               ("object", Object(_)) => true
               _ => false
@@ -1089,7 +1127,13 @@ pub fn validate_value_against_schema(
               match props.get(k) {
                 Some(prop_schema) => {
                   let full = if path.is_empty() { k } else { "\{path}.\{k}" }
-                  err = validate_value_against_schema(full, v, prop_schema)
+                  err = validate_value_with_defs(
+                    full,
+                    v,
+                    prop_schema,
+                    eff_defs,
+                    depth_left - 1,
+                  )
                 }
                 None => ()
               }
@@ -1107,10 +1151,12 @@ pub fn validate_value_against_schema(
         Some(item_schema) =>
           for i = 0; i < items.length(); i = i + 1 {
             match
-              validate_value_against_schema(
+              validate_value_with_defs(
                 "\{path}[\{i}]",
                 items[i],
                 item_schema,
+                eff_defs,
+                depth_left - 1,
               ) {
               Some(e) => return Some(e)
               None => ()
@@ -1121,6 +1167,18 @@ pub fn validate_value_against_schema(
     _ => ()
   }
   None
+}
+
+///|
+/// Lightweight runtime JSON Schema validator for programmatic `register_tool` `input_schema`.
+/// Checks `required`, property `type` (`string`, `number`, `integer`, `boolean`, `array`, `object`, `null`),
+/// `enum`, local `#/$defs/<id>` `$ref`, and `additionalProperties: false`. Returns `Some(reason)` on first violation.
+pub fn validate_value_against_schema(
+  path : String,
+  value : Json,
+  schema : Json,
+) -> String? {
+  validate_value_with_defs(path, value, schema, None, 32)
 }
 
 ///|

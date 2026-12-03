@@ -4,6 +4,7 @@ package "unmbt/ciallo-queue"
 import {
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
+  "unmbt/ciallo-id",
   "unmbt/ciallo-orm/dialect",
   "unmbt/ciallo-orm/driver",
   "unmbt/ciallo-orm/query",
@@ -123,11 +124,12 @@ pub impl JobQueue for MemoryJobQueue
 
 pub struct OutboxQueue {
   clock : &@runtime.Clock
-  mut next_id : Int64
+  id_gen : @ciallo-id.UuidV7Generator
+  lease_timeout_ms : Int64
 }
-pub fn OutboxQueue::OutboxQueue(clock? : &@runtime.Clock) -> Self
+pub fn OutboxQueue::OutboxQueue(clock? : &@runtime.Clock, lease_timeout_ms? : Int64) -> Self
 #callsite(autofill(loc))
-pub async fn[E : @driver.SqlExecutor] OutboxQueue::enqueue_in_tx(Self, E, queue~ : String, payload~ : @json.Json, loc~ : SourceLoc) -> String raise QueueError
+pub async fn[E : @driver.SqlExecutor] OutboxQueue::enqueue_in_tx(Self, E, queue~ : String, payload~ : @json.Json, delay_ms? : Int64, loc~ : SourceLoc) -> String raise QueueError
 #callsite(autofill(loc))
 pub async fn OutboxQueue::poll_and_dispatch(Self, @query.Db, async (OutboxRecord) -> Unit, limit? : Int32, loc~ : SourceLoc) -> Int32 raise QueueError
 
@@ -144,14 +146,17 @@ pub struct RedisJobQueue {
   client : @client.RedisClient
   clock : &@runtime.Clock
   key_prefix : String
-  mut next_id : Int64
-  in_flight : Map[String, Job]
+  id_gen : @ciallo-id.UuidV7Generator
+  idempotency_ttl_sec : Int64
+  lease_timeout_ms : Int64
+  in_flight : Map[String, (Job, String)]
 }
-pub fn RedisJobQueue::RedisJobQueue(client~ : @client.RedisClient, clock? : &@runtime.Clock, key_prefix? : String) -> Self
+pub fn RedisJobQueue::RedisJobQueue(client~ : @client.RedisClient, clock? : &@runtime.Clock, key_prefix? : String, idempotency_ttl_sec? : Int64, lease_timeout_ms? : Int64) -> Self
 pub async fn RedisJobQueue::ack(Self, job_id~ : String) -> Unit raise QueueError
 pub async fn RedisJobQueue::enqueue(Self, queue~ : String, payload~ : @json.Json, options? : EnqueueOptions) -> String raise QueueError
 pub async fn RedisJobQueue::nack(Self, job_id~ : String, delay_ms? : Int64) -> Unit raise QueueError
 pub async fn RedisJobQueue::poll(Self, queue~ : String) -> Job? raise QueueError
+pub async fn RedisJobQueue::requeue_processing(Self, queue~ : String, max_count? : Int32) -> Int32 raise QueueError
 pub impl JobQueue for RedisJobQueue
 
 type ScheduledEntry

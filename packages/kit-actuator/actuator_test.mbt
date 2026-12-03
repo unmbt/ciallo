@@ -120,3 +120,33 @@ async test "Actuator /healthz, parallel timeout-guarded /readyz 503, and OpenMet
   assert_eq(dbg_cfg.status, 200)
   assert_true(dbg_cfg.body.read_all_text().contains("[REDACTED]"))
 }
+
+///|
+async test "MetricsRegistry collapses 404 routes to <unmatched>, enforces max_series, and emits OpenMetrics TYPE" {
+  let reg = @ciallo_actuator.MetricsRegistry::MetricsRegistry(max_series=3)
+  let app = @core.App::App().get("/ok", ctx => ctx.text_response("ok"))
+  ignore(@ciallo_actuator.mount_actuator(app, registry=reg))
+
+  // Fire 20 distinct random 404 paths -> must collapse into a single route="<unmatched>" series
+  for i in 0..<20 {
+    let r = app.fetch(
+      @http.Request::Request(
+        meth=@http.Method::Get,
+        url="http://localhost/random-404-scan-\{i}",
+      ),
+    )
+    assert_eq(r.status, 404)
+  }
+
+  // Test max_series cap on custom counters
+  reg.inc_counter("custom_c{a=\"1\"}")
+  reg.inc_counter("custom_c{a=\"2\"}")
+  reg.inc_counter("custom_c{a=\"3\"}")
+  reg.inc_counter("custom_c{a=\"4\"}") // should be dropped by max_series=3
+
+  let text = reg.render_openmetrics()
+  assert_true(text.contains("# TYPE ciallo_http_requests counter\n"))
+  assert_true(text.contains("route=\"<unmatched>\",status=\"404\"} 20"))
+  assert_false(text.contains("random-404-scan-"))
+  assert_false(text.contains("custom_c{a=\"4\"}"))
+}

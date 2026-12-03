@@ -1,6 +1,7 @@
 import {
   "moonbitlang/core/async",
   "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-orm/ast",
   "unmbt/ciallo-orm/schema",
   "unmbt/ciallo-orm/dialect",
 }

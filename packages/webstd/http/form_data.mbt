@@ -138,13 +138,83 @@ fn sanitize_header_quote(s : String) -> String {
 }
 
 ///|
+fn payload_contains_boundary(
+  entries : Array[(String, FormEntry)],
+  boundary : String,
+) -> Bool {
+  let needle = @utf8.encode(boundary)
+  for pair in entries {
+    if bytes_find_sub(@utf8.encode(pair.0)[:], needle[:], 0) is Some(_) {
+      return true
+    }
+    match pair.1 {
+      FormEntry::Text(v) =>
+        if bytes_find_sub(@utf8.encode(v)[:], needle[:], 0) is Some(_) {
+          return true
+        }
+      FormEntry::File(filename~, content_type~, bytes~) =>
+        if bytes_find_sub(@utf8.encode(filename)[:], needle[:], 0) is Some(_) ||
+          bytes_find_sub(@utf8.encode(content_type)[:], needle[:], 0) is Some(_) ||
+          bytes_find_sub(bytes[:], needle[:], 0) is Some(_) {
+          return true
+        }
+    }
+  }
+  false
+}
+
+///|
+fn sanitize_boundary_base(requested : String) -> String {
+  let sb = StringBuilder()
+  for ch in requested {
+    let c = ch.to_int()
+    if c >= 33 &&
+      c <= 126 &&
+      ch != '"' &&
+      ch != '\\' &&
+      sb.to_string().length() < 60 {
+      sb.write_char(ch)
+    }
+  }
+  let cleaned = sb.to_string()
+  if cleaned.is_empty() {
+    "----cialloFormBoundary7MA4YWxkTrZu0gW"
+  } else {
+    cleaned
+  }
+}
+
+///|
+fn choose_collision_free_boundary(
+  entries : Array[(String, FormEntry)],
+  requested : String,
+) -> String {
+  let safe_base = sanitize_boundary_base(requested)
+  let mut candidate = safe_base
+  let mut attempt = 1
+  while payload_contains_boundary(entries, candidate) {
+    // Keep within RFC 2046 70-char boundary limit
+    let suffix = "x\{attempt}"
+    let base = if safe_base.length() + suffix.length() > 70 {
+      safe_base[:70 - suffix.length()].to_owned()
+    } else {
+      safe_base
+    }
+    candidate = "\{base}\{suffix}"
+    attempt += 1
+  }
+  candidate
+}
+
+///|
 pub fn FormData::encode_multipart(
   self : FormData,
   boundary~ : String = "----cialloFormBoundary7MA4YWxkTrZu0gW",
 ) -> (String, Bytes) {
+  let eff_boundary = choose_collision_free_boundary(self.entries, boundary)
   let buf = Buffer()
   for pair in self.entries {
-    buf.write_bytesview(@utf8.encode("--\{boundary}\r\n")[:])
+    buf.write_bytesview(@utf8.encode("--\{eff_boundary}\r\n")[:])
     let safe_name = sanitize_header_quote(pair.0)
     match pair.1 {
       FormEntry::Text(v) => {
@@ -158,9 +228,10 @@ pub fn FormData::encode_multipart(
       }
       FormEntry::File(filename~, content_type~, bytes~) => {
         let safe_file = sanitize_header_quote(filename)
+        let safe_ct = sanitize_header_value(content_type)
         buf.write_bytesview(
           @utf8.encode(
-            "Content-Disposition: form-data; name=\"\{safe_name}\"; filename=\"\{safe_file}\"\r\nContent-Type: \{content_type}\r\n\r\n",
+            "Content-Disposition: form-data; name=\"\{safe_name}\"; filename=\"\{safe_file}\"\r\nContent-Type: \{safe_ct}\r\n\r\n",
           )[:],
         )
         buf.write_bytesview(bytes[:])
@@ -168,8 +239,8 @@ pub fn FormData::encode_multipart(
       }
     }
   }
-  buf.write_bytesview(@utf8.encode("--\{boundary}--\r\n")[:])
-  ("multipart/form-data; boundary=\{boundary}", buf.to_bytes())
+  buf.write_bytesview(@utf8.encode("--\{eff_boundary}--\r\n")[:])
+  ("multipart/form-data; boundary=\{eff_boundary}", buf.to_bytes())
 }
 
 ///|
@@ -223,20 +294,68 @@ fn bytes_find_sub(hay : BytesView, needle : BytesView, start : Int32) -> Int32? 
 }
 
 ///|
+/// Quote-aware Content-Disposition parameter extractor (RFC 6266 / RFC 9110):
+/// never splits on `;` inside double-quoted values, preventing `filename*` injection.
 fn extract_disposition_param(header : String, key : String) -> String? {
-  for part in header.split(";") {
-    let trimmed = part.trim()
+  let len = header.length()
+  let mut i = 0
+  let mut seg_start = 0
+  let mut in_quotes = false
+  let mut escaped = false
+  fn check_seg(seg : StringView) -> String? {
+    let trimmed = seg.trim()
     match trimmed.find("=") {
       Some(eq_idx) => {
         let k = trimmed[:eq_idx].trim().to_lower()
         if k == key {
           let mut v = trimmed[eq_idx + 1:].trim().to_owned()
           if v.length() >= 2 && v.has_prefix("\"") && v.has_suffix("\"") {
-            v = v[1:v.length() - 1].to_owned()
+            let inner = v[1:v.length() - 1]
+            let sb = StringBuilder()
+            let mut esc = false
+            for ch in inner {
+              if esc {
+                sb.write_char(ch)
+                esc = false
+              } else if ch == '\\' {
+                esc = true
+              } else {
+                sb.write_char(ch)
+              }
+            }
+            v = sb.to_string()
           }
           return Some(v)
         }
       }
+      None => ()
+    }
+    None
+  }
+  while i < len {
+    let c = header.code_unit_at(i)
+    if escaped {
+      escaped = false
+    } else if in_quotes {
+      if c == '\\' {
+        escaped = true
+      } else if c == '"' {
+        in_quotes = false
+      }
+    } else if c == '"' {
+      in_quotes = true
+    } else if c == ';' {
+      match check_seg(header[seg_start:i]) {
+        Some(found) => return Some(found)
+        None => ()
+      }
+      seg_start = i + 1
+    }
+    i += 1
+  }
+  if seg_start <= len {
+    match check_seg(header[seg_start:len]) {
+      Some(found) => return Some(found)
       None => ()
     }
   }
@@ -244,9 +363,33 @@ fn extract_disposition_param(header : String, key : String) -> String? {
 }
 
 ///|
+fn decode_rfc5987_value(raw : String) -> String? {
+  // Format: charset'language'value-chars (e.g. UTF-8''%E4%B8%AD%E6%96%87.txt)
+  let first_quote = match raw.find("'") {
+    Some(i) => i
+    None => return None
+  }
+  let rest = raw[first_quote + 1:].to_owned()
+  let second_quote = match rest.find("'") {
+    Some(i) => i
+    None => return None
+  }
+  let charset = raw[:first_quote].trim().to_lower()
+  if charset != "utf-8" && charset != "utf8" {
+    return None
+  }
+  let encoded = rest[second_quote + 1:]
+  Some(@url.percent_decode(encoded)) catch {
+    _ => None
+  }
+}
+
+///|
 pub fn FormData::parse_multipart(
   content_type : StringView,
   body : BytesView,
+  max_parts~ : Int32 = 1024,
+  max_part_headers_bytes~ : Int32 = 8192,
 ) -> FormData raise StreamError {
   let boundary = match extract_boundary(content_type) {
     Some(b) => b
@@ -255,6 +398,7 @@ pub fn FormData::parse_multipart(
   let delim = @utf8.encode("--\{boundary}")
   let crlfcrlf = @utf8.encode("\r\n\r\n")
   let fd = FormData::FormData()
+  let mut part_count = 0
   let mut pos = match bytes_find_sub(body, delim[:], 0) {
     Some(idx) => idx + delim.length()
     None => raise StreamError::StreamReadError("multipart boundary not found")
@@ -270,6 +414,10 @@ pub fn FormData::parse_multipart(
     } else {
       break
     }
+    part_count += 1
+    if max_parts > 0 && part_count > max_parts {
+      raise StreamError::PayloadTooLarge(max_parts.to_int64())
+    }
     let next_delim = match bytes_find_sub(body, delim[:], pos) {
       Some(idx) => idx
       None =>
@@ -284,12 +432,26 @@ pub fn FormData::parse_multipart(
       part_end = part_end - 1
     }
     let part = body[pos:part_end]
-    let hdr_sep = match bytes_find_sub(part, crlfcrlf[:], 0) {
+    let header_scan_limit = if max_part_headers_bytes > 0 &&
+      max_part_headers_bytes + 4 < part.length() {
+      max_part_headers_bytes + 4
+    } else {
+      part.length()
+    }
+    let hdr_sep = match
+      bytes_find_sub(part[:header_scan_limit], crlfcrlf[:], 0) {
       Some(idx) => idx
       None =>
-        raise StreamError::StreamReadError(
-          "missing header separator in multipart part",
-        )
+        if max_part_headers_bytes > 0 && part.length() > max_part_headers_bytes {
+          raise StreamError::PayloadTooLarge(max_part_headers_bytes.to_int64())
+        } else {
+          raise StreamError::StreamReadError(
+            "missing header separator in multipart part",
+          )
+        }
+    }
+    if max_part_headers_bytes > 0 && hdr_sep > max_part_headers_bytes {
+      raise StreamError::PayloadTooLarge(max_part_headers_bytes.to_int64())
     }
     let header_text = @utf8.decode(part[:hdr_sep]) catch {
       _ =>
@@ -306,7 +468,15 @@ pub fn FormData::parse_multipart(
           let hv = line[c_idx + 1:].trim().to_owned()
           if hk == "content-disposition" {
             name = extract_disposition_param(hv, "name")
-            filename = extract_disposition_param(hv, "filename")
+            let ext_filename = match
+              extract_disposition_param(hv, "filename*") {
+              Some(raw_ext) => decode_rfc5987_value(raw_ext)
+              None => None
+            }
+            filename = match ext_filename {
+              Some(decoded) => Some(decoded)
+              None => extract_disposition_param(hv, "filename")
+            }
           } else if hk == "content-type" {
             part_ct = hv
           }

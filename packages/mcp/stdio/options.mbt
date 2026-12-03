@@ -15,6 +15,7 @@ pub(all) struct StdioServerOptions {
   max_pending : Int32
   max_message_bytes : Int32
   request_timeout_ms : Int32?
+  client_request_timeout_ms : Int32
   shutdown_timeout_ms : Int32
   install_signal_handlers : Bool
   bearer_token_env : String?
@@ -29,6 +30,7 @@ pub fn StdioServerOptions::StdioServerOptions(
   max_pending~ : Int32 = 64,
   max_message_bytes~ : Int32 = 4 * 1024 * 1024,
   request_timeout_ms? : Int32,
+  client_request_timeout_ms~ : Int32 = 30_000,
   shutdown_timeout_ms~ : Int32 = 5000,
   install_signal_handlers~ : Bool = true,
   bearer_token_env? : String,
@@ -55,6 +57,11 @@ pub fn StdioServerOptions::StdioServerOptions(
     request_timeout_ms: match request_timeout_ms {
       Some(ms) if ms > 0 => Some(ms)
       _ => None
+    },
+    client_request_timeout_ms: if client_request_timeout_ms > 0 {
+      client_request_timeout_ms
+    } else {
+      30_000
     },
     shutdown_timeout_ms: if shutdown_timeout_ms > 0 {
       shutdown_timeout_ms

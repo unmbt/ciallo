@@ -12,6 +12,7 @@ pub using @client {
   trait RedisTransport,
   type RedisConfig,
   type RedisClient,
+  type RedisPubSub,
   type TypedCmd,
   cmd_get,
   cmd_set,

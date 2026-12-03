@@ -96,11 +96,31 @@ fn Compiler::write_expr(self : Compiler, expr : @ast.Expr) -> Unit {
     @ast.Expr::Binary(left~, op~, right~) =>
       match (op, self.dialect) {
         (@ast.BinaryOp::ILike, Sqlite) => {
-          self.buf.write_string("LOWER(")
+          self.buf.write_string("(LOWER(")
           self.write_expr(left)
           self.buf.write_string(") LIKE LOWER(")
           self.write_expr(right)
-          self.buf.write_char(')')
+          self.buf.write_string(") ESCAPE '\\')")
+        }
+        (@ast.BinaryOp::Like, _) => {
+          self.buf.write_char('(')
+          self.write_expr(left)
+          self.buf.write_string(" LIKE ")
+          self.write_expr(right)
+          match self.dialect {
+            MySql => self.buf.write_string(" ESCAPE '\\\\')")
+            Postgres | Sqlite => self.buf.write_string(" ESCAPE '\\')")
+          }
+        }
+        (@ast.BinaryOp::ILike, _) => {
+          self.buf.write_char('(')
+          self.write_expr(left)
+          self.buf.write_string(" ILIKE ")
+          self.write_expr(right)
+          match self.dialect {
+            MySql => self.buf.write_string(" ESCAPE '\\\\')")
+            Postgres | Sqlite => self.buf.write_string(" ESCAPE '\\')")
+          }
         }
         _ => {
           self.buf.write_char('(')

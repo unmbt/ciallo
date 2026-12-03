@@ -12,21 +12,46 @@ pub impl QueryHook for SoftDeleteHook with fn on_before_select(_self, ast, ctx) 
   if ctx.skip_soft_delete {
     return ast
   }
-  match ast.soft_delete_col {
-    None => ast
+  let mut cur = ast
+  match cur.soft_delete_col {
+    None => ()
     Some(col) => {
-      let tbl = ast.from_alias.unwrap_or(ast.from_table)
+      let tbl = cur.from_alias.unwrap_or(cur.from_table)
       let cond = @ast.Expr::Unary(
         op=@ast.UnaryOp::IsNull,
         expr=@ast.Expr::Column(table=tbl, name=col),
       )
-      let merged = match ast.where_clause {
+      let merged = match cur.where_clause {
         Some(prev) => Some(prev.and_(cond))
         None => Some(cond)
       }
-      { ..ast, where_clause: merged, }
+      cur = { ..cur, where_clause: merged, }
     }
   }
+  if !cur.join_metas.is_empty() && !cur.joins.is_empty() {
+    let next_joins = cur.joins.copy()
+    let mut changed = false
+    for meta in cur.join_metas {
+      match meta.soft_delete_col {
+        Some(col) if meta.join_index >= 0 &&
+          meta.join_index < next_joins.length() => {
+          let j = next_joins[meta.join_index]
+          let tbl = j.alias_.unwrap_or(j.table)
+          let cond = @ast.Expr::Unary(
+            op=@ast.UnaryOp::IsNull,
+            expr=@ast.Expr::Column(table=tbl, name=col),
+          )
+          next_joins[meta.join_index] = { ..j, on: j.on.and_(cond), }
+          changed = true
+        }
+        _ => ()
+      }
+    }
+    if changed {
+      cur = { ..cur, joins: next_joins, }
+    }
+  }
+  cur
 }
 
 ///|
@@ -85,23 +110,50 @@ pub impl QueryHook for TenantHook with fn on_before_select(_self, ast, ctx) -> @
   if ctx.skip_tenant {
     return ast
   }
-  match ast.tenant_col {
-    None => ast
+  let mut cur = ast
+  match cur.tenant_col {
+    None => ()
     Some(col) => {
-      let tid = require_tenant_id(ast.from_table, ctx)
-      let tbl = ast.from_alias.unwrap_or(ast.from_table)
+      let tid = require_tenant_id(cur.from_table, ctx)
+      let tbl = cur.from_alias.unwrap_or(cur.from_table)
       let cond = @ast.Expr::Binary(
         left=@ast.Expr::Column(table=tbl, name=col),
         op=@ast.BinaryOp::Eq,
         right=@ast.Expr::Param(@schema.SqlValue::Text(tid)),
       )
-      let merged = match ast.where_clause {
+      let merged = match cur.where_clause {
         Some(prev) => Some(prev.and_(cond))
         None => Some(cond)
       }
-      { ..ast, where_clause: merged, }
+      cur = { ..cur, where_clause: merged, }
     }
   }
+  if !cur.join_metas.is_empty() && !cur.joins.is_empty() {
+    let next_joins = cur.joins.copy()
+    let mut changed = false
+    for meta in cur.join_metas {
+      match meta.tenant_col {
+        Some(col) if meta.join_index >= 0 &&
+          meta.join_index < next_joins.length() => {
+          let j = next_joins[meta.join_index]
+          let tid = require_tenant_id(j.table, ctx)
+          let tbl = j.alias_.unwrap_or(j.table)
+          let cond = @ast.Expr::Binary(
+            left=@ast.Expr::Column(table=tbl, name=col),
+            op=@ast.BinaryOp::Eq,
+            right=@ast.Expr::Param(@schema.SqlValue::Text(tid)),
+          )
+          next_joins[meta.join_index] = { ..j, on: j.on.and_(cond), }
+          changed = true
+        }
+        _ => ()
+      }
+    }
+    if changed {
+      cur = { ..cur, joins: next_joins, }
+    }
+  }
+  cur
 }
 
 ///|
@@ -113,7 +165,22 @@ pub impl QueryHook for TenantHook with fn on_before_insert(_self, ast, ctx) -> @
     None => ast
     Some(col) => {
       let tid = require_tenant_id(ast.table, ctx)
-      if ast.columns.contains(col) {
+      let mut col_idx = -1
+      for i in 0..<ast.columns.length() {
+        if ast.columns[i] == col {
+          col_idx = i
+          break
+        }
+      }
+      if col_idx >= 0 {
+        for row in ast.values {
+          if col_idx >= row.length() ||
+            row[col_idx] != @schema.SqlValue::Text(tid) {
+            raise @codec.DataError::AuthFailed(
+              "TenantHook: cross-tenant INSERT rejected on table '\{ast.table}' for column '\{col}'",
+            )
+          }
+        }
         return ast
       }
       let next_cols = ast.columns.copy()

@@ -8,15 +8,20 @@ extern "js" fn js_d1_query(
   db : D1Database,
   sql : String,
   params_json : String,
+  use_bigint_i64 : Bool,
 ) -> @js_async.Promise[String] =
-  #| (db, sql, paramsJson) => {
+  #| (db, sql, paramsJson, useBigIntI64) => {
   #|   const decodeParams = (raw) => {
   #|     const arr = JSON.parse(raw);
   #|     return arr.map((p) => {
   #|       if (p === null || p.t === "null") return null;
   #|       if (p.t === "bool") return p.v ? 1 : 0;
   #|       if (p.t === "i32" || p.t === "f64") return p.v;
-  #|       if (p.t === "i64") return Number(p.v);
+  #|       if (p.t === "i64") {
+  #|         const bi = BigInt(p.v);
+  #|         if (bi >= -9007199254740991n && bi <= 9007199254740991n) return Number(bi);
+  #|         return useBigIntI64 ? bi : String(p.v);
+  #|       }
   #|       if (p.t === "text" || p.t === "json") return p.v;
   #|       if (p.t === "bytes") {
   #|         const bin = atob(p.v);
@@ -27,6 +32,9 @@ extern "js" fn js_d1_query(
   #|       return p.v;
   #|     });
   #|   };
+  #|   const stringifySafe = (obj) => JSON.stringify(obj, (_k, val) => (
+  #|     typeof val === "bigint" ? { __ciallo_i64__: val.toString() } : val
+  #|   ));
   #|   return (async () => {
   #|     try {
   #|       const args = decodeParams(paramsJson);
@@ -34,7 +42,7 @@ extern "js" fn js_d1_query(
   #|       if (args.length > 0) stmt = stmt.bind(...args);
   #|       const res = await stmt.all();
   #|       const rows = Array.isArray(res?.results) ? res.results : [];
-  #|       return JSON.stringify({ ok: true, results: rows });
+  #|       return stringifySafe({ ok: true, results: rows });
   #|     } catch (e) {
   #|       return JSON.stringify({ ok: false, error: String(e?.message ?? e) });
   #|     }
@@ -46,15 +54,20 @@ extern "js" fn js_d1_exec(
   db : D1Database,
   sql : String,
   params_json : String,
+  use_bigint_i64 : Bool,
 ) -> @js_async.Promise[String] =
-  #| (db, sql, paramsJson) => {
+  #| (db, sql, paramsJson, useBigIntI64) => {
   #|   const decodeParams = (raw) => {
   #|     const arr = JSON.parse(raw);
   #|     return arr.map((p) => {
   #|       if (p === null || p.t === "null") return null;
   #|       if (p.t === "bool") return p.v ? 1 : 0;
   #|       if (p.t === "i32" || p.t === "f64") return p.v;
-  #|       if (p.t === "i64") return Number(p.v);
+  #|       if (p.t === "i64") {
+  #|         const bi = BigInt(p.v);
+  #|         if (bi >= -9007199254740991n && bi <= 9007199254740991n) return Number(bi);
+  #|         return useBigIntI64 ? bi : String(p.v);
+  #|       }
   #|       if (p.t === "text" || p.t === "json") return p.v;
   #|       if (p.t === "bytes") {
   #|         const bin = atob(p.v);
@@ -73,7 +86,11 @@ extern "js" fn js_d1_exec(
   #|       const res = await stmt.run();
   #|       const changes = res?.meta?.changes ?? 0;
   #|       const lastRowId = res?.meta?.last_row_id ?? null;
-  #|       return JSON.stringify({ ok: true, changes, last_row_id: lastRowId });
+  #|       return JSON.stringify({
+  #|         ok: true,
+  #|         changes: typeof changes === "bigint" ? changes.toString() : changes,
+  #|         last_row_id: typeof lastRowId === "bigint" ? lastRowId.toString() : lastRowId,
+  #|       });
   #|     } catch (e) {
   #|       return JSON.stringify({ ok: false, error: String(e?.message ?? e) });
   #|     }
@@ -81,7 +98,72 @@ extern "js" fn js_d1_exec(
   #| }
 
 ///|
-fn encode_params_json(params : Array[@orm_schema.SqlValue]) -> String {
+extern "js" fn js_d1_batch(
+  db : D1Database,
+  batch_json : String,
+  use_bigint_i64 : Bool,
+) -> @js_async.Promise[String] =
+  #| (db, batchJson, useBigIntI64) => {
+  #|   const decodeParams = (arr) => arr.map((p) => {
+  #|     if (p === null || p.t === "null") return null;
+  #|     if (p.t === "bool") return p.v ? 1 : 0;
+  #|     if (p.t === "i32" || p.t === "f64") return p.v;
+  #|     if (p.t === "i64") {
+  #|       const bi = BigInt(p.v);
+  #|       if (bi >= -9007199254740991n && bi <= 9007199254740991n) return Number(bi);
+  #|       return useBigIntI64 ? bi : String(p.v);
+  #|     }
+  #|     if (p.t === "text" || p.t === "json") return p.v;
+  #|     if (p.t === "bytes") {
+  #|       const bin = atob(p.v);
+  #|       const u8 = new Uint8Array(bin.length);
+  #|       for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  #|       return u8;
+  #|     }
+  #|     return p.v;
+  #|   });
+  #|   return (async () => {
+  #|     try {
+  #|       const items = JSON.parse(batchJson);
+  #|       const stmts = items.map((item) => {
+  #|         let stmt = db.prepare(item.sql);
+  #|         const args = decodeParams(item.params);
+  #|         if (args.length > 0) stmt = stmt.bind(...args);
+  #|         return stmt;
+  #|       });
+  #|       if (typeof db.batch === "function") {
+  #|         const results = await db.batch(stmts);
+  #|         if (Array.isArray(results)) {
+  #|           for (let i = 0; i < results.length; i++) {
+  #|             const r = results[i];
+  #|             if (r && r.success === false) {
+  #|               return JSON.stringify({
+  #|                 ok: false,
+  #|                 error: String(r.error ?? ("D1 batch statement " + i + " failed")),
+  #|               });
+  #|             }
+  #|           }
+  #|         }
+  #|       } else {
+  #|         for (let i = 0; i < stmts.length; i++) {
+  #|           const r = await stmts[i].run();
+  #|           if (r && r.success === false) {
+  #|             return JSON.stringify({
+  #|               ok: false,
+  #|               error: String(r.error ?? ("D1 batch statement " + i + " failed")),
+  #|             });
+  #|           }
+  #|         }
+  #|       }
+  #|       return JSON.stringify({ ok: true });
+  #|     } catch (e) {
+  #|       return JSON.stringify({ ok: false, error: String(e?.message ?? e) });
+  #|     }
+  #|   })();
+  #| }
+
+///|
+fn encode_params_array(params : Array[@orm_schema.SqlValue]) -> Json {
   let items : Array[Json] = []
   for p in params {
     let obj : Map[String, Json] = Map([])
@@ -118,7 +200,26 @@ fn encode_params_json(params : Array[@orm_schema.SqlValue]) -> String {
     }
     items.push(Json::object(obj))
   }
-  Json::array(items).stringify()
+  Json::array(items)
+}
+
+///|
+fn encode_params_json(params : Array[@orm_schema.SqlValue]) -> String {
+  encode_params_array(params).stringify()
+}
+
+///|
+fn encode_batch_json(
+  stmts : Array[(String, Array[@orm_schema.SqlValue])],
+) -> String {
+  let arr : Array[Json] = []
+  for pair in stmts {
+    let obj : Map[String, Json] = Map([])
+    obj["sql"] = Json::string(pair.0)
+    obj["params"] = encode_params_array(pair.1)
+    arr.push(Json::object(obj))
+  }
+  Json::array(arr).stringify()
 }
 
 ///|
@@ -138,28 +239,66 @@ fn json_to_sql_value(j : Json) -> @orm_schema.SqlValue {
     Null => @orm_schema.SqlValue::Null
     True => @orm_schema.SqlValue::Bool(true)
     False => @orm_schema.SqlValue::Bool(false)
-    Number(n, ..) => {
-      let i = n.to_int64()
-      if i.to_double() == n {
-        @orm_schema.SqlValue::Int64(i)
+    Number(n, ..) =>
+      if !(n.is_nan() || n.is_inf()) &&
+        n >= -9007199254740991.0 &&
+        n <= 9007199254740991.0 {
+        let i = n.to_int64()
+        if i.to_double() == n {
+          @orm_schema.SqlValue::Int64(i)
+        } else {
+          @orm_schema.SqlValue::Double(n)
+        }
       } else {
         @orm_schema.SqlValue::Double(n)
       }
-    }
     String(s) => @orm_schema.SqlValue::Text(s)
+    Object(m) =>
+      if m.length() == 1 {
+        match m.get("__ciallo_i64__") {
+          Some(String(raw)) =>
+            match (Some(@string.parse_int64(raw)) catch { _ => None }) {
+              Some(v) => @orm_schema.SqlValue::Int64(v)
+              None => @orm_schema.SqlValue::Text(raw)
+            }
+          _ => @orm_schema.SqlValue::Json(j)
+        }
+      } else {
+        @orm_schema.SqlValue::Json(j)
+      }
     other => @orm_schema.SqlValue::Json(other)
   }
 }
 
 ///|
-/// Cloudflare D1 无状态异步 SQL 驱动（--target js 专用，零连接池开销）
-pub struct D1Driver {
-  priv db : D1Database
+fn parse_json_i64(j : Json) -> Int64? {
+  match j {
+    Number(n, ..) =>
+      if !(n.is_nan() || n.is_inf()) &&
+        n >= -9007199254740991.0 &&
+        n <= 9007199254740991.0 {
+        Some(n.to_int64())
+      } else {
+        None
+      }
+    String(s) => Some(@string.parse_int64(s)) catch { _ => None }
+    _ => None
+  }
 }
 
 ///|
-pub fn D1Driver::D1Driver(db : D1Database) -> D1Driver {
-  { db, }
+/// Cloudflare D1 无状态异步 SQL 驱动（--target js 专用，零连接池开销；事务走原子 d1.batch() 缓冲提交，杜绝 D1 BEGIN 报错）
+pub struct D1Driver {
+  priv db : D1Database
+  priv use_bigint_for_large_i64 : Bool
+}
+
+///|
+pub fn D1Driver::D1Driver(
+  db : D1Database,
+  use_bigint_for_large_i64~ : Bool = false,
+) -> D1Driver {
+  { db, use_bigint_for_large_i64, }
 }
 
 ///|
@@ -168,7 +307,12 @@ async fn D1Driver::run_query(
   sql : String,
   params : Array[@orm_schema.SqlValue],
 ) -> Array[@orm_schema.SqlRow] raise @codec.DataError {
-  let raw = js_d1_query(self.db, sql, encode_params_json(params)).wait() catch {
+  let raw = js_d1_query(
+    self.db,
+    sql,
+    encode_params_json(params),
+    self.use_bigint_for_large_i64,
+  ).wait() catch {
     err =>
       raise @codec.DataError::ConnectionFailed("D1 promise rejected: \{err}")
   }
@@ -216,7 +360,12 @@ async fn D1Driver::run_exec(
   sql : String,
   params : Array[@orm_schema.SqlValue],
 ) -> @driver.ExecResult raise @codec.DataError {
-  let raw = js_d1_exec(self.db, sql, encode_params_json(params)).wait() catch {
+  let raw = js_d1_exec(
+    self.db,
+    sql,
+    encode_params_json(params),
+    self.use_bigint_for_large_i64,
+  ).wait() catch {
     err =>
       raise @codec.DataError::ConnectionFailed("D1 promise rejected: \{err}")
   }
@@ -234,12 +383,12 @@ async fn D1Driver::run_exec(
         raise map_d1_error(msg)
       }
       let changes : Int64 = match map.get("changes") {
-        Some(Number(n, ..)) => n.to_int64()
-        _ => 0L
+        Some(v) => parse_json_i64(v).unwrap_or(0L)
+        None => 0L
       }
       let last_id : Int64? = match map.get("last_row_id") {
-        Some(Number(n, ..)) => Some(n.to_int64())
-        _ => None
+        Some(v) => parse_json_i64(v)
+        None => None
       }
       @driver.ExecResult::ExecResult(
         rows_affected=changes,
@@ -251,14 +400,56 @@ async fn D1Driver::run_exec(
 }
 
 ///|
+async fn D1Driver::run_batch(
+  self : D1Driver,
+  stmts : Array[(String, Array[@orm_schema.SqlValue])],
+) -> Unit raise @codec.DataError {
+  if stmts.is_empty() {
+    return
+  }
+  let raw = js_d1_batch(
+    self.db,
+    encode_batch_json(stmts),
+    self.use_bigint_for_large_i64,
+  ).wait() catch {
+    err => raise @codec.DataError::ConnectionFailed("D1 batch rejected: \{err}")
+  }
+  let parsed = @json.parse(raw) catch {
+    err =>
+      raise @codec.DataError::ProtocolError(
+        "invalid D1 batch JSON response: \{err}",
+      )
+  }
+  match parsed {
+    Object(map) =>
+      if map.get("ok") != Some(Json::boolean(true)) {
+        let msg = match map.get("error") {
+          Some(String(s)) => s
+          _ => "unknown D1 batch error"
+        }
+        raise map_d1_error(msg)
+      }
+    _ => raise @codec.DataError::ProtocolError("expected JSON object from D1")
+  }
+}
+
+///|
+/// Cloudflare D1 Buffered Batch Transaction（收集写语句在 commit 时一次性原子执行 d1.batch()，严禁发送 BEGIN）
 priv struct D1Tx {
   driver : D1Driver
   mut closed : Bool
+  staged : Array[(String, Array[@orm_schema.SqlValue])]
+  savepoints : Array[(String, Int32)]
 }
 
 ///|
 impl @driver.SqlTx for D1Tx with fn dialect(_self) -> @dialect.DialectKind {
   @dialect.DialectKind::Sqlite
+}
+
+///|
+impl @driver.SqlTx for D1Tx with fn is_buffered_batch(_self) -> Bool {
+  true
 }
 
 ///|
@@ -268,6 +459,12 @@ impl @driver.SqlTx for D1Tx with fn query_rows(self, sql, params) -> Array[
   if self.closed {
     raise @codec.DataError::TxAlreadyClosed
   }
+  if !self.staged.is_empty() {
+    raise @codec.DataError::BackendError(
+      code="D1_INTERACTIVE_TX_UNSUPPORTED",
+      message="Cloudflare D1 does not support interactive reads after uncommitted writes in a transaction; use an atomic write batch or Durable Object SQLite",
+    )
+  }
   self.driver.run_query(sql, params)
 }
 
@@ -276,7 +473,8 @@ impl @driver.SqlTx for D1Tx with fn execute(self, sql, params) -> @driver.ExecRe
   if self.closed {
     raise @codec.DataError::TxAlreadyClosed
   }
-  self.driver.run_exec(sql, params)
+  self.staged.push((sql, params.copy()))
+  @driver.ExecResult::ExecResult(rows_affected=0L)
 }
 
 ///|
@@ -284,7 +482,7 @@ impl @driver.SqlTx for D1Tx with fn savepoint(self, name) -> Unit raise @codec.D
   if self.closed {
     raise @codec.DataError::TxAlreadyClosed
   }
-  ignore(self.driver.run_exec("SAVEPOINT \{name}", []))
+  self.savepoints.push((name, self.staged.length()))
 }
 
 ///|
@@ -292,7 +490,16 @@ impl @driver.SqlTx for D1Tx with fn release_savepoint(self, name) -> Unit raise 
   if self.closed {
     raise @codec.DataError::TxAlreadyClosed
   }
-  ignore(self.driver.run_exec("RELEASE SAVEPOINT \{name}", []))
+  let mut idx = self.savepoints.length() - 1
+  while idx >= 0 {
+    if self.savepoints[idx].0 == name {
+      while self.savepoints.length() > idx {
+        ignore(self.savepoints.pop())
+      }
+      return
+    }
+    idx -= 1
+  }
 }
 
 ///|
@@ -300,7 +507,20 @@ impl @driver.SqlTx for D1Tx with fn rollback_to_savepoint(self, name) -> Unit ra
   if self.closed {
     raise @codec.DataError::TxAlreadyClosed
   }
-  ignore(self.driver.run_exec("ROLLBACK TO SAVEPOINT \{name}", []))
+  let mut idx = self.savepoints.length() - 1
+  while idx >= 0 {
+    if self.savepoints[idx].0 == name {
+      let watermark = self.savepoints[idx].1
+      while self.staged.length() > watermark {
+        ignore(self.staged.pop())
+      }
+      while self.savepoints.length() > idx {
+        ignore(self.savepoints.pop())
+      }
+      return
+    }
+    idx -= 1
+  }
 }
 
 ///|
@@ -309,7 +529,10 @@ impl @driver.SqlTx for D1Tx with fn commit(self) -> Unit raise @codec.DataError 
     raise @codec.DataError::TxAlreadyClosed
   }
   self.closed = true
-  ignore(self.driver.run_exec("COMMIT", []))
+  let batch = self.staged.copy()
+  self.staged.clear()
+  self.savepoints.clear()
+  self.driver.run_batch(batch)
 }
 
 ///|
@@ -318,7 +541,8 @@ impl @driver.SqlTx for D1Tx with fn rollback(self) -> Unit raise @codec.DataErro
     return
   }
   self.closed = true
-  ignore(self.driver.run_exec("ROLLBACK", []))
+  self.staged.clear()
+  self.savepoints.clear()
 }
 
 ///|
@@ -340,7 +564,6 @@ pub impl @driver.SqlDriver for D1Driver with fn execute(self, sql, params) -> @d
 
 ///|
 pub impl @driver.SqlDriver for D1Driver with fn begin_tx(self) -> &@driver.SqlTx raise @codec.DataError {
-  ignore(self.run_exec("BEGIN", []))
-  let tx : D1Tx = { driver: self, closed: false, }
+  let tx : D1Tx = { driver: self, closed: false, staged: [], savepoints: [], }
   tx as &@driver.SqlTx
 }

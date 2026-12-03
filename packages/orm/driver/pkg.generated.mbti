@@ -4,6 +4,7 @@ package "unmbt/ciallo-orm/driver"
 import {
   "moonbitlang/core/debug",
   "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-orm/ast",
   "unmbt/ciallo-orm/dialect",
   "unmbt/ciallo-orm/schema",
 }
@@ -59,6 +60,10 @@ pub(open) trait SqlExecutor {
   fn dialect(Self) -> @dialect.DialectKind
   async fn exec_query_rows(Self, String, Array[@schema.SqlValue], SourceLoc) -> Array[@schema.SqlRow] raise @codec.DataError
   async fn exec_mutate(Self, String, Array[@schema.SqlValue], SourceLoc) -> ExecResult raise @codec.DataError
+  async fn exec_select_ast(Self, @ast.SelectAst, SourceLoc) -> Array[@schema.SqlRow] raise @codec.DataError = _
+  async fn exec_insert_ast(Self, @ast.InsertAst, SourceLoc) -> ExecResult raise @codec.DataError = _
+  async fn exec_update_ast(Self, @ast.UpdateAst, SourceLoc) -> ExecResult raise @codec.DataError = _
+  async fn exec_delete_ast(Self, @ast.DeleteAst, SourceLoc) -> ExecResult raise @codec.DataError = _
 }
 
 pub(open) trait SqlTx {
@@ -70,4 +75,5 @@ pub(open) trait SqlTx {
   async fn rollback_to_savepoint(Self, String) -> Unit raise @codec.DataError
   async fn commit(Self) -> Unit raise @codec.DataError
   async fn rollback(Self) -> Unit raise @codec.DataError
+  fn is_buffered_batch(Self) -> Bool = _
 }

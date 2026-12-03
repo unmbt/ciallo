@@ -15,6 +15,7 @@ pub using @url {
 pub using @http {
   type Method,
   status_reason,
+  type HeaderError,
   type Headers,
   type SameSite,
   type CookieOptions,

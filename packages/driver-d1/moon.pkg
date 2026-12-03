@@ -2,6 +2,7 @@ import {
   "moonbitlang/core/async/js_async",
   "moonbitlang/core/encoding/base64",
   "moonbitlang/core/json",
+  "moonbitlang/core/string",
   "unmbt/ciallo-data/codec",
   "unmbt/ciallo-orm/schema" @orm_schema,
   "unmbt/ciallo-orm/dialect",

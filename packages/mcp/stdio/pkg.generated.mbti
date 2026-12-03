@@ -44,6 +44,7 @@ pub(all) struct StdioServerOptions {
   max_pending : Int32
   max_message_bytes : Int32
   request_timeout_ms : Int32?
+  client_request_timeout_ms : Int32
   shutdown_timeout_ms : Int32
   install_signal_handlers : Bool
   bearer_token_env : String?
@@ -51,7 +52,7 @@ pub(all) struct StdioServerOptions {
   legacy_mode : LegacyStdioMode
   max_subscriptions : Int32?
 }
-pub fn StdioServerOptions::StdioServerOptions(max_concurrency? : Int32, max_pending? : Int32, max_message_bytes? : Int32, request_timeout_ms? : Int32, shutdown_timeout_ms? : Int32, install_signal_handlers? : Bool, bearer_token_env? : String, base_headers? : @http.Headers, legacy_mode? : LegacyStdioMode, max_subscriptions? : Int32) -> Self
+pub fn StdioServerOptions::StdioServerOptions(max_concurrency? : Int32, max_pending? : Int32, max_message_bytes? : Int32, request_timeout_ms? : Int32, client_request_timeout_ms? : Int32, shutdown_timeout_ms? : Int32, install_signal_handlers? : Bool, bearer_token_env? : String, base_headers? : @http.Headers, legacy_mode? : LegacyStdioMode, max_subscriptions? : Int32) -> Self
 
 // Type aliases
 

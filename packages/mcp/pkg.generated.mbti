@@ -189,13 +189,15 @@ pub fn McpServer::clear_notification_sink(Self) -> Unit
 pub fn McpServer::close_subscriptions(Self) -> Unit
 pub fn McpServer::enable_logging(Self, min_level? : @protocol.McpLogLevel) -> Self
 pub fn McpServer::enable_resource_subscriptions(Self) -> Self
+pub fn McpServer::exclude_path(Self, String) -> Self
 pub fn McpServer::from_app(@core.App, info~ : @openapi.OpenApiInfo, filter? : @protocol.McpFilter, protocol_version? : String, instructions? : String, max_response_bytes? : Int64, page_size? : Int32) -> Self raise @core.AppBuildError
-pub async fn McpServer::handle_jsonrpc(Self, @json.Json, env? : @runtime.Env, exec_ctx? : @runtime.ExecutionContext, headers? : @http.Headers, transport? : @protocol.McpTransport, on_notification? : (@json.Json) -> Unit, request_client? : async (String, @json.Json?) -> @json.Json raise @protocol.McpProtocolError) -> @json.Json?
-pub async fn McpServer::handle_jsonrpc_detailed(Self, @json.Json, env? : @runtime.Env, exec_ctx? : @runtime.ExecutionContext, headers? : @http.Headers, transport? : @protocol.McpTransport, era_override? : (@protocol.McpEra, String), on_notification? : (@json.Json) -> Unit, request_client? : async (String, @json.Json?) -> @json.Json raise @protocol.McpProtocolError) -> McpDispatchResult
+pub async fn McpServer::handle_jsonrpc(Self, @json.Json, env? : @runtime.Env, exec_ctx? : @runtime.ExecutionContext, headers? : @http.Headers, transport? : @protocol.McpTransport, on_notification? : (@json.Json) -> Unit, request_client? : async (String, @json.Json?) -> @json.Json raise @protocol.McpProtocolError, session? : McpSessionState) -> @json.Json?
+pub async fn McpServer::handle_jsonrpc_detailed(Self, @json.Json, env? : @runtime.Env, exec_ctx? : @runtime.ExecutionContext, headers? : @http.Headers, transport? : @protocol.McpTransport, era_override? : (@protocol.McpEra, String), on_notification? : (@json.Json) -> Unit, request_client? : async (String, @json.Json?) -> @json.Json raise @protocol.McpProtocolError, session? : McpSessionState) -> McpDispatchResult
 pub fn McpServer::is_subscribed(Self, String) -> Bool
 pub fn McpServer::max_subscriptions(Self) -> Int32
 pub fn McpServer::min_log_level(Self) -> @protocol.McpLogLevel
 pub fn McpServer::negotiated_protocol_version(Self) -> String
+pub fn McpServer::new_session(Self) -> McpSessionState
 pub fn McpServer::notify_resource_updated(Self, String) -> Unit
 pub fn McpServer::on_initialized(Self, () -> Unit) -> Self
 pub fn McpServer::open_subscription_count(Self) -> Int32
@@ -204,6 +206,7 @@ pub fn McpServer::publish_event(Self, @protocol.ServerEvent) -> Unit
 pub fn McpServer::register_prompt(Self, name~ : String, description? : String, title? : String, arguments? : Array[@protocol.PromptArgument], icons? : Array[@protocol.McpIcon], meta? : Map[String, @json.Json], completers? : Map[String, async (String, @protocol.CompleteContext) -> @protocol.CompleteResult], handler~ : async (Map[String, String], McpRequestContext) -> @protocol.GetPromptResult) -> Self
 pub fn McpServer::register_resource(Self, info~ : @protocol.McpResourceInfo, handler~ : async (String, McpRequestContext) -> @protocol.ReadResourceResult) -> Self
 pub fn McpServer::register_resource_template(Self, info~ : @protocol.McpResourceTemplateInfo, list_callback? : async (McpRequestContext) -> Array[@protocol.McpResourceInfo], completers? : Map[String, async (String, @protocol.CompleteContext) -> @protocol.CompleteResult], handler~ : async (String, Map[String, String], McpRequestContext) -> @protocol.ReadResourceResult) -> Self raise @protocol.McpProtocolError
+pub fn McpServer::register_session(Self, McpSessionState) -> Int32
 pub fn McpServer::register_tool(Self, name~ : String, description~ : String, input_schema? : @json.Json, title? : String, output_schema? : @json.Json, annotations? : @protocol.ToolAnnotations, icons? : Array[@protocol.McpIcon], meta? : Map[String, @json.Json], handler~ : async (Map[String, @json.Json], McpRequestContext) -> @protocol.CallToolResult) -> Self
 pub fn McpServer::remove_prompt(Self, String) -> Bool
 pub fn McpServer::remove_resource(Self, String) -> Bool
@@ -228,8 +231,19 @@ pub fn McpServer::subscribe_events(Self, (@protocol.ServerEvent) -> Unit) -> Int
 pub fn McpServer::tool_input_schema_json(Self, String) -> @json.Json?
 pub fn McpServer::tools(Self) -> Array[@protocol.McpTool]
 pub fn McpServer::try_register_subscription_closer(Self, Int32, () -> Unit) -> Bool
+pub fn McpServer::unregister_session(Self, Int32) -> Unit
 pub fn McpServer::unregister_subscription_closer(Self, Int32) -> Unit
 pub fn McpServer::unsubscribe_events(Self, Int32) -> Unit
+
+pub struct McpSessionState {
+  // private fields
+}
+pub fn McpSessionState::McpSessionState(protocol_version? : String, min_log_level? : @protocol.McpLogLevel, notification_sink? : (@json.Json) -> Unit) -> Self
+pub fn McpSessionState::clear_notification_sink(Self) -> Unit
+pub fn McpSessionState::is_subscribed(Self, String) -> Bool
+pub fn McpSessionState::min_log_level(Self) -> @protocol.McpLogLevel
+pub fn McpSessionState::negotiated_protocol_version(Self) -> String
+pub fn McpSessionState::set_notification_sink(Self, (@json.Json) -> Unit) -> Unit
 
 // Type aliases
 pub using @protocol {type CacheHint}

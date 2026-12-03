@@ -258,7 +258,62 @@ pub impl @driver.SqlExecutor for Db with fn exec_mutate(self, sql, params, loc) 
 }
 
 ///|
-pub extend Db with @driver.SqlExecutor::{exec_query_rows, exec_mutate}
+pub impl @driver.SqlExecutor for Db with fn exec_select_ast(self, ast, loc) -> Array[
+  @schema.SqlRow,
+] raise @codec.DataError {
+  let rewritten = run_select_hooks(self.hooks, ast, self.default_ctx)
+  let compiled = @dialect.compile_select(self.driver.dialect(), rewritten)
+  self.exec_query_rows(compiled.sql, compiled.params, loc)
+}
+
+///|
+pub impl @driver.SqlExecutor for Db with fn exec_insert_ast(self, ast, loc) -> @driver.ExecResult raise @codec.DataError {
+  let rewritten = run_insert_hooks(self.hooks, ast, self.default_ctx)
+  let compiled = @dialect.compile_insert(self.driver.dialect(), rewritten)
+  self.exec_mutate(compiled.sql, compiled.params, loc)
+}
+
+///|
+pub impl @driver.SqlExecutor for Db with fn exec_update_ast(self, ast, loc) -> @driver.ExecResult raise @codec.DataError {
+  let rewritten = run_update_hooks(self.hooks, ast, self.default_ctx)
+  let compiled = @dialect.compile_update(self.driver.dialect(), rewritten)
+  let res = self.exec_mutate(compiled.sql, compiled.params, loc)
+  match (rewritten.version_col, rewritten.expected_version) {
+    (Some(_), Some(expected)) =>
+      if res.rows_affected == 0L {
+        raise @codec.DataError::OptimisticLockConflict(
+          entity=rewritten.table,
+          expected_version=expected,
+        )
+      }
+    _ => ()
+  }
+  res
+}
+
+///|
+pub impl @driver.SqlExecutor for Db with fn exec_delete_ast(self, ast, loc) -> @driver.ExecResult raise @codec.DataError {
+  match run_delete_hooks(self.hooks, ast, self.default_ctx) {
+    KeepDelete(del_ast) => {
+      let compiled = @dialect.compile_delete(self.driver.dialect(), del_ast)
+      self.exec_mutate(compiled.sql, compiled.params, loc)
+    }
+    RewriteToSoftUpdate(upd_ast) => {
+      let compiled = @dialect.compile_update(self.driver.dialect(), upd_ast)
+      self.exec_mutate(compiled.sql, compiled.params, loc)
+    }
+  }
+}
+
+///|
+pub extend Db with @driver.SqlExecutor::{
+  exec_query_rows,
+  exec_mutate,
+  exec_select_ast,
+  exec_insert_ast,
+  exec_update_ast,
+  exec_delete_ast,
+}
 
 ///|
 /// 闭包式数据库事务句柄（支持嵌套 SAVEPOINT 与异常/取消自动回滚）
@@ -377,7 +432,80 @@ pub impl @driver.SqlExecutor for DbTx with fn exec_mutate(
 }
 
 ///|
-pub extend DbTx with @driver.SqlExecutor::{exec_query_rows, exec_mutate}
+pub impl @driver.SqlExecutor for DbTx with fn exec_select_ast(self, ast, loc) -> Array[
+  @schema.SqlRow,
+] raise @codec.DataError {
+  if self.closed {
+    raise @codec.DataError::TxAlreadyClosed
+  }
+  let rewritten = run_select_hooks(self.hooks, ast, self.default_ctx)
+  let compiled = @dialect.compile_select(self.raw.dialect(), rewritten)
+  self.exec_query_rows(compiled.sql, compiled.params, loc)
+}
+
+///|
+pub impl @driver.SqlExecutor for DbTx with fn exec_insert_ast(self, ast, loc) -> @driver.ExecResult raise @codec.DataError {
+  if self.closed {
+    raise @codec.DataError::TxAlreadyClosed
+  }
+  let rewritten = run_insert_hooks(self.hooks, ast, self.default_ctx)
+  let compiled = @dialect.compile_insert(self.raw.dialect(), rewritten)
+  self.exec_mutate(compiled.sql, compiled.params, loc)
+}
+
+///|
+pub impl @driver.SqlExecutor for DbTx with fn exec_update_ast(self, ast, loc) -> @driver.ExecResult raise @codec.DataError {
+  if self.closed {
+    raise @codec.DataError::TxAlreadyClosed
+  }
+  let rewritten = run_update_hooks(self.hooks, ast, self.default_ctx)
+  if self.raw.is_buffered_batch() && rewritten.expected_version is Some(_) {
+    raise @codec.DataError::BackendError(
+      code="D1_OPTIMISTIC_LOCK_IN_BATCH_UNSUPPORTED",
+      message="Optimistic locking requires immediate rows_affected feedback and cannot run inside a buffered batch transaction",
+    )
+  }
+  let compiled = @dialect.compile_update(self.raw.dialect(), rewritten)
+  let res = self.exec_mutate(compiled.sql, compiled.params, loc)
+  match (rewritten.version_col, rewritten.expected_version) {
+    (Some(_), Some(expected)) =>
+      if res.rows_affected == 0L {
+        raise @codec.DataError::OptimisticLockConflict(
+          entity=rewritten.table,
+          expected_version=expected,
+        )
+      }
+    _ => ()
+  }
+  res
+}
+
+///|
+pub impl @driver.SqlExecutor for DbTx with fn exec_delete_ast(self, ast, loc) -> @driver.ExecResult raise @codec.DataError {
+  if self.closed {
+    raise @codec.DataError::TxAlreadyClosed
+  }
+  match run_delete_hooks(self.hooks, ast, self.default_ctx) {
+    KeepDelete(del_ast) => {
+      let compiled = @dialect.compile_delete(self.raw.dialect(), del_ast)
+      self.exec_mutate(compiled.sql, compiled.params, loc)
+    }
+    RewriteToSoftUpdate(upd_ast) => {
+      let compiled = @dialect.compile_update(self.raw.dialect(), upd_ast)
+      self.exec_mutate(compiled.sql, compiled.params, loc)
+    }
+  }
+}
+
+///|
+pub extend DbTx with @driver.SqlExecutor::{
+  exec_query_rows,
+  exec_mutate,
+  exec_select_ast,
+  exec_insert_ast,
+  exec_update_ast,
+  exec_delete_ast,
+}
 
 ///|
 pub fn DbTx::hooks(self : DbTx) -> Array[&QueryHook] {
@@ -393,16 +521,131 @@ pub async fn[T : @schema.FromRow] DbTx::find_all(
   loc~ : SourceLoc,
 ) -> Array[T] raise @codec.DataError {
   let eff_ctx = ctx.unwrap_or(self.default_ctx)
-  let rewritten = run_select_hooks(self.hooks, ast, eff_ctx)
-  let compiled = @dialect.compile_select(self.raw.dialect(), rewritten)
-  let rows = self
-    .with_context(eff_ctx)
-    .exec_query_rows(compiled.sql, compiled.params, loc)
+  let rows = self.with_context(eff_ctx).exec_select_ast(ast, loc)
   let out : Array[T] = []
   for r in rows {
     out.push(@schema.FromRow::from_row(r))
   }
   out
+}
+
+///|
+#callsite(autofill(loc))
+pub async fn[T : @schema.FromRow] DbTx::find_one(
+  self : DbTx,
+  ast : @ast.SelectAst,
+  ctx? : QueryContext,
+  loc~ : SourceLoc,
+) -> T? raise @codec.DataError {
+  let limited : @ast.SelectAst = { ..ast, limit: Some(1), }
+  let rows : Array[T] = self.find_all(limited, ctx?, loc~)
+  if rows.is_empty() {
+    None
+  } else {
+    Some(rows[0])
+  }
+}
+
+///|
+#callsite(autofill(loc))
+pub async fn[T : @schema.FromRow] DbTx::find_page(
+  self : DbTx,
+  ast : @ast.SelectAst,
+  page~ : Int32 = 1,
+  page_size~ : Int32 = 20,
+  ctx? : QueryContext,
+  loc~ : SourceLoc,
+) -> @ciallo_schema.Page[T] raise @codec.DataError {
+  let eff_page = if page < 1 { 1 } else { page }
+  let eff_size = if page_size < 1 { 1 } else { page_size }
+  let offset_i32 = compute_page_offset(eff_page, eff_size)
+  let eff_ctx = ctx.unwrap_or(self.default_ctx)
+  let rewritten = run_select_hooks(self.hooks, ast, eff_ctx)
+  let count_sql = compile_count_query(self.raw.dialect(), rewritten)
+  let count_rows = self
+    .with_context(eff_ctx)
+    .exec_query_rows(count_sql.sql, count_sql.params, loc)
+  let total : Int64 = if count_rows.is_empty() {
+    0L
+  } else {
+    count_rows[0].decode_at(0)
+  }
+  let page_ast : @ast.SelectAst = {
+    ..ast,
+    limit: Some(eff_size),
+    offset: Some(offset_i32),
+  }
+  let items : Array[T] = self.find_all(page_ast, ctx=eff_ctx, loc~)
+  { items, total, page: eff_page, page_size: eff_size, }
+}
+
+///|
+#callsite(autofill(loc))
+pub async fn[T : @schema.FromRow] DbTx::find_cursor_page(
+  self : DbTx,
+  ast : @ast.SelectAst,
+  limit~ : Int32 = 20,
+  extract_cursor~ : (T) -> String,
+  ctx? : QueryContext,
+  loc~ : SourceLoc,
+) -> @ciallo_schema.CursorPage[T] raise @codec.DataError {
+  let eff_limit = if limit < 1 {
+    1
+  } else if limit > 2147483646 {
+    2147483646
+  } else {
+    limit
+  }
+  let page_ast : @ast.SelectAst = { ..ast, limit: Some(eff_limit + 1), }
+  let fetched : Array[T] = self.find_all(page_ast, ctx?, loc~)
+  let has_more = fetched.length() > eff_limit
+  let items : Array[T] = []
+  let take = if has_more { eff_limit } else { fetched.length() }
+  for i in 0..<take {
+    items.push(fetched[i])
+  }
+  let next_cursor : String? = if has_more && !items.is_empty() {
+    Some(extract_cursor(items[items.length() - 1]))
+  } else {
+    None
+  }
+  { items, next_cursor, has_more, }
+}
+
+///|
+#callsite(autofill(loc))
+pub async fn DbTx::insert(
+  self : DbTx,
+  ast : @ast.InsertAst,
+  ctx? : QueryContext,
+  loc~ : SourceLoc,
+) -> @driver.ExecResult raise @codec.DataError {
+  let eff_ctx = ctx.unwrap_or(self.default_ctx)
+  self.with_context(eff_ctx).exec_insert_ast(ast, loc)
+}
+
+///|
+#callsite(autofill(loc))
+pub async fn DbTx::update(
+  self : DbTx,
+  ast : @ast.UpdateAst,
+  ctx? : QueryContext,
+  loc~ : SourceLoc,
+) -> @driver.ExecResult raise @codec.DataError {
+  let eff_ctx = ctx.unwrap_or(self.default_ctx)
+  self.with_context(eff_ctx).exec_update_ast(ast, loc)
+}
+
+///|
+#callsite(autofill(loc))
+pub async fn DbTx::delete(
+  self : DbTx,
+  ast : @ast.DeleteAst,
+  ctx? : QueryContext,
+  loc~ : SourceLoc,
+) -> @driver.ExecResult raise @codec.DataError {
+  let eff_ctx = ctx.unwrap_or(self.default_ctx)
+  self.with_context(eff_ctx).exec_delete_ast(ast, loc)
 }
 
 ///|
@@ -537,13 +780,68 @@ fn run_delete_hooks(
   ctx : QueryContext,
 ) -> DeleteRewrite raise @codec.DataError {
   let mut cur = ast
+  let mut soft_upd : @ast.UpdateAst? = None
   for h in hooks {
     match h.on_before_delete(cur, ctx) {
       KeepDelete(next) => cur = next
-      RewriteToSoftUpdate(upd) => return RewriteToSoftUpdate(upd)
+      RewriteToSoftUpdate(upd) => soft_upd = Some(upd)
     }
   }
-  KeepDelete(cur)
+  match soft_upd {
+    Some(upd) => RewriteToSoftUpdate({ ..upd, where_clause: cur.where_clause, })
+    None => KeepDelete(cur)
+  }
+}
+
+///|
+fn compute_page_offset(
+  eff_page : Int32,
+  eff_size : Int32,
+) -> Int32 raise @codec.DataError {
+  let offset_i64 = (eff_page.to_int64() - 1L) * eff_size.to_int64()
+  if offset_i64 < 0L || offset_i64 > 2147483647L {
+    raise @codec.DataError::DecodeFailed(
+      field="page",
+      message="page offset overflows Int32 range",
+    )
+  }
+  offset_i64.to_int()
+}
+
+///|
+fn compile_count_query(
+  dialect : @dialect.DialectKind,
+  rewritten : @ast.SelectAst,
+) -> @dialect.CompiledSql {
+  if rewritten.distinct ||
+    !rewritten.group_by.is_empty() ||
+    rewritten.having is Some(_) {
+    let inner_ast : @ast.SelectAst = {
+      ..rewritten,
+      order_by: [],
+      limit: None,
+      offset: None,
+    }
+    let inner = @dialect.compile_select(dialect, inner_ast)
+    {
+      sql: "SELECT COUNT(*) FROM (\{inner.sql}) AS _ciallo_cnt",
+      params: inner.params,
+    }
+  } else {
+    let count_ast : @ast.SelectAst = {
+      ..rewritten,
+      columns: [
+        {
+          expr: @ast.Expr::Agg(func=@ast.AggFunc::Count, expr=None),
+          alias_: None,
+        },
+      ],
+      order_by: [],
+      limit: None,
+      offset: None,
+    }
+    @dialect.compile_select(dialect, count_ast)
+  }
 }
 
 ///|
@@ -555,16 +853,29 @@ pub async fn[T : @schema.FromRow] Db::find_all(
   loc~ : SourceLoc,
 ) -> Array[T] raise @codec.DataError {
   let eff_ctx = ctx.unwrap_or(self.default_ctx)
-  let rewritten = run_select_hooks(self.hooks, ast, eff_ctx)
-  let compiled = @dialect.compile_select(self.driver.dialect(), rewritten)
-  let rows = self
-    .with_context(eff_ctx)
-    .exec_query_rows(compiled.sql, compiled.params, loc)
+  let rows = self.with_context(eff_ctx).exec_select_ast(ast, loc)
   let out : Array[T] = []
   for r in rows {
     out.push(@schema.FromRow::from_row(r))
   }
   out
+}
+
+///|
+#callsite(autofill(loc))
+pub async fn[T : @schema.FromRow] Db::find_one(
+  self : Db,
+  ast : @ast.SelectAst,
+  ctx? : QueryContext,
+  loc~ : SourceLoc,
+) -> T? raise @codec.DataError {
+  let limited : @ast.SelectAst = { ..ast, limit: Some(1), }
+  let rows : Array[T] = self.find_all(limited, ctx?, loc~)
+  if rows.is_empty() {
+    None
+  } else {
+    Some(rows[0])
+  }
 }
 
 ///|
@@ -579,24 +890,10 @@ pub async fn[T : @schema.FromRow] Db::find_page(
 ) -> @ciallo_schema.Page[T] raise @codec.DataError {
   let eff_page = if page < 1 { 1 } else { page }
   let eff_size = if page_size < 1 { 1 } else { page_size }
+  let offset_i32 = compute_page_offset(eff_page, eff_size)
   let eff_ctx = ctx.unwrap_or(self.default_ctx)
-  let count_ast : @ast.SelectAst = {
-    ..ast,
-    columns: [
-      {
-        expr: @ast.Expr::Agg(func=@ast.AggFunc::Count, expr=None),
-        alias_: None,
-      },
-    ],
-    order_by: [],
-    limit: None,
-    offset: None,
-  }
-  let rewritten_count = run_select_hooks(self.hooks, count_ast, eff_ctx)
-  let count_sql = @dialect.compile_select(
-    self.driver.dialect(),
-    rewritten_count,
-  )
+  let rewritten = run_select_hooks(self.hooks, ast, eff_ctx)
+  let count_sql = compile_count_query(self.driver.dialect(), rewritten)
   let count_rows = self
     .with_context(eff_ctx)
     .exec_query_rows(count_sql.sql, count_sql.params, loc)
@@ -608,7 +905,7 @@ pub async fn[T : @schema.FromRow] Db::find_page(
   let page_ast : @ast.SelectAst = {
     ..ast,
     limit: Some(eff_size),
-    offset: Some((eff_page - 1) * eff_size),
+    offset: Some(offset_i32),
   }
   let items : Array[T] = self.find_all(page_ast, ctx=eff_ctx, loc~)
   { items, total, page: eff_page, page_size: eff_size, }
@@ -624,7 +921,13 @@ pub async fn[T : @schema.FromRow] Db::find_cursor_page(
   ctx? : QueryContext,
   loc~ : SourceLoc,
 ) -> @ciallo_schema.CursorPage[T] raise @codec.DataError {
-  let eff_limit = if limit < 1 { 1 } else { limit }
+  let eff_limit = if limit < 1 {
+    1
+  } else if limit > 2147483646 {
+    2147483646
+  } else {
+    limit
+  }
   let page_ast : @ast.SelectAst = { ..ast, limit: Some(eff_limit + 1), }
   let fetched : Array[T] = self.find_all(page_ast, ctx?, loc~)
   let has_more = fetched.length() > eff_limit
@@ -824,8 +1127,7 @@ pub async fn[E : @driver.SqlExecutor, A : @schema.FromSqlValue] SelectBuilder1::
   exec : E,
   loc~ : SourceLoc,
 ) -> Array[A] raise @codec.DataError {
-  let compiled = @dialect.compile_select(exec.dialect(), self.ast)
-  let rows = exec.exec_query_rows(compiled.sql, compiled.params, loc)
+  let rows = exec.exec_select_ast(self.ast, loc)
   let out : Array[A] = []
   for r in rows {
     out.push(r.decode_at(0))
@@ -858,8 +1160,17 @@ pub fn[A, B, T] SelectBuilder2::join(
   on~ : @ast.Expr,
 ) -> SelectBuilder2[A, B] {
   let next = self.ast.joins.copy()
+  let join_index = next.length()
   next.push({ kind, table: table.name, alias_: table.alias_, on, })
-  { ..self, ast: { ..self.ast, joins: next, }, }
+  let next_metas = self.ast.join_metas.copy()
+  if table.soft_delete_col is Some(_) || table.tenant_col is Some(_) {
+    next_metas.push({
+      join_index,
+      soft_delete_col: table.soft_delete_col,
+      tenant_col: table.tenant_col,
+    })
+  }
+  { ..self, ast: { ..self.ast, joins: next, join_metas: next_metas, }, }
 }
 
 ///|
@@ -913,8 +1224,7 @@ pub async fn[
   exec : E,
   loc~ : SourceLoc,
 ) -> Array[(A, B)] raise @codec.DataError {
-  let compiled = @dialect.compile_select(exec.dialect(), self.ast)
-  let rows = exec.exec_query_rows(compiled.sql, compiled.params, loc)
+  let rows = exec.exec_select_ast(self.ast, loc)
   let out : Array[(A, B)] = []
   for r in rows {
     let a : A = r.decode_at(0)
@@ -949,8 +1259,17 @@ pub fn[A, B, C, T] SelectBuilder3::join(
   on~ : @ast.Expr,
 ) -> SelectBuilder3[A, B, C] {
   let next = self.ast.joins.copy()
+  let join_index = next.length()
   next.push({ kind, table: table.name, alias_: table.alias_, on, })
-  { ..self, ast: { ..self.ast, joins: next, }, }
+  let next_metas = self.ast.join_metas.copy()
+  if table.soft_delete_col is Some(_) || table.tenant_col is Some(_) {
+    next_metas.push({
+      join_index,
+      soft_delete_col: table.soft_delete_col,
+      tenant_col: table.tenant_col,
+    })
+  }
+  { ..self, ast: { ..self.ast, joins: next, join_metas: next_metas, }, }
 }
 
 ///|
@@ -985,8 +1304,7 @@ pub async fn[
   exec : E,
   loc~ : SourceLoc,
 ) -> Array[(A, B, C)] raise @codec.DataError {
-  let compiled = @dialect.compile_select(exec.dialect(), self.ast)
-  let rows = exec.exec_query_rows(compiled.sql, compiled.params, loc)
+  let rows = exec.exec_select_ast(self.ast, loc)
   let out : Array[(A, B, C)] = []
   for r in rows {
     let a : A = r.decode_at(0)

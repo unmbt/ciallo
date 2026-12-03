@@ -25,3 +25,43 @@ test "FieldMask intersects strictly with response_schema and blocks undeclared f
   assert_false(s.contains("bio"))
   assert_false(s.contains("name"))
 }
+
+///|
+test "FieldMask projects Page[T] and CursorPage[T] envelopes transparently and supports parenthesized syntax" {
+  let page_schema = @schema.schema_of((None : @schema.Page[UserOut]?))
+  let page_json = @json.parse(
+    "{\"items\":[{\"id\":\"1\",\"name\":\"Alice\",\"passwordHash\":\"LEAK\"}],\"total\":\"1\",\"page\":1,\"page_size\":20,\"debug\":\"DROP\"}",
+  )
+  // Auto pushdown into items while preserving pagination metadata
+  let m1 = @schema.FieldMask::parse("name,passwordHash")
+  let p1 = m1.project_envelope_aware(page_json, page_schema)
+  assert_eq(p1, {
+    "items": [{ "name": "Alice" }],
+    "total": "1",
+    "page": 1,
+    "page_size": 20,
+  })
+
+  // Explicit parenthesized syntax ?fields=total,items(id)
+  let m2 = @schema.FieldMask::parse("total,items(id)")
+  let p2 = @schema.project_json(page_json, page_schema, m2)
+  assert_eq(p2, { "items": [{ "id": "1" }], "total": "1" })
+
+  // Envelope-only selection ?fields=total,page
+  let m3 = @schema.FieldMask::parse("total,page")
+  let p3 = @schema.project_json(page_json, page_schema, m3)
+  assert_eq(p3, { "total": "1", "page": 1 })
+
+  // CursorPage[T] auto pushdown
+  let cursor_schema = @schema.schema_of((None : @schema.CursorPage[UserOut]?))
+  let cursor_json = @json.parse(
+    "{\"items\":[{\"id\":\"2\",\"name\":\"Bob\",\"secret\":\"NO\"}],\"next_cursor\":\"abc\",\"has_more\":true}",
+  )
+  let m4 = @schema.FieldMask::parse("id")
+  let p4 = @schema.project_json(cursor_json, cursor_schema, m4)
+  assert_eq(p4, {
+    "items": [{ "id": "2" }],
+    "next_cursor": "abc",
+    "has_more": true,
+  })
+}

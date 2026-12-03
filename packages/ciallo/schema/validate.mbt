@@ -42,6 +42,26 @@ fn is_signed_int_str(s : String) -> Bool {
 }
 
 ///|
+/// 严格安全整数提取：拒绝 NaN/Inf、超出 [-2^63, 2^63) 饱和边界以及超出 IEEE-754 安全整数范围 (±2^53-1) 的浮点值
+fn as_exact_safe_int64(n : Double) -> Int64? {
+  if n.is_nan() || n.is_inf() {
+    return None
+  }
+  if n >= 9223372036854775808.0 || n < -9223372036854775808.0 {
+    return None
+  }
+  if n.abs() > 9007199254740991.0 {
+    return None
+  }
+  let i = n.to_int64()
+  if i.to_double() == n {
+    Some(i)
+  } else {
+    None
+  }
+}
+
+///|
 fn validate_rec(
   value : Json,
   schema : SchemaNode,
@@ -77,39 +97,55 @@ fn validate_rec(
       }
     Integer(min~, max~, ..) =>
       match value {
-        Number(n, ..) => {
-          let truncated = n.to_int64()
-          if truncated.to_double() != n {
-            issues.push({
-              path,
-              message: "expected integer, got fractional number",
-              expected: "integer",
-            })
-          } else {
-            match min {
-              Some(lo) =>
-                if truncated < lo {
-                  issues.push({
-                    path,
-                    message: "integer must be >= \{lo}",
-                    expected: "integer >= \{lo}",
-                  })
-                }
-              None => ()
-            }
-            match max {
-              Some(hi) =>
-                if truncated > hi {
-                  issues.push({
-                    path,
-                    message: "integer must be <= \{hi}",
-                    expected: "integer <= \{hi}",
-                  })
-                }
-              None => ()
+        Number(n, ..) =>
+          match as_exact_safe_int64(n) {
+            None =>
+              if n.is_nan() || n.is_inf() {
+                issues.push({
+                  path,
+                  message: "expected finite integer",
+                  expected: "integer",
+                })
+              } else if n >= 9223372036854775808.0 ||
+                n < -9223372036854775808.0 ||
+                n.abs() > 9007199254740991.0 {
+                issues.push({
+                  path,
+                  message: "integer out of IEEE-754 safe range; use Int64String",
+                  expected: "safe integer",
+                })
+              } else {
+                issues.push({
+                  path,
+                  message: "expected integer, got fractional number",
+                  expected: "integer",
+                })
+              }
+            Some(truncated) => {
+              match min {
+                Some(lo) =>
+                  if truncated < lo {
+                    issues.push({
+                      path,
+                      message: "integer must be >= \{lo}",
+                      expected: "integer >= \{lo}",
+                    })
+                  }
+                None => ()
+              }
+              match max {
+                Some(hi) =>
+                  if truncated > hi {
+                    issues.push({
+                      path,
+                      message: "integer must be <= \{hi}",
+                      expected: "integer <= \{hi}",
+                    })
+                  }
+                None => ()
+              }
             }
           }
-        }
         _ =>
           issues.push({
             path,
@@ -128,7 +164,30 @@ fn validate_rec(
             })
           } else if meta.format == Some("uint64") {
             match (Some(@string.parse_uint64(s)) catch { _ => None }) {
-              Some(_) => ()
+              Some(u) => {
+                match min {
+                  Some(lo) =>
+                    if lo > 0L && u < lo.reinterpret_as_uint64() {
+                      issues.push({
+                        path,
+                        message: "uint64 must be >= \{lo}",
+                        expected: "uint64 >= \{lo}",
+                      })
+                    }
+                  None => ()
+                }
+                match max {
+                  Some(hi) =>
+                    if hi < 0L || u > hi.reinterpret_as_uint64() {
+                      issues.push({
+                        path,
+                        message: "uint64 must be <= \{hi}",
+                        expected: "uint64 <= \{hi}",
+                      })
+                    }
+                  None => ()
+                }
+              }
               None =>
                 issues.push({
                   path,
@@ -179,30 +238,37 @@ fn validate_rec(
       }
     Number(min~, max~, ..) =>
       match value {
-        Number(n, ..) => {
-          match min {
-            Some(lo) =>
-              if n < lo {
-                issues.push({
-                  path,
-                  message: "number must be >= \{lo}",
-                  expected: "number >= \{lo}",
-                })
-              }
-            None => ()
+        Number(n, ..) =>
+          if n.is_nan() || n.is_inf() {
+            issues.push({
+              path,
+              message: "expected finite number",
+              expected: "finite number",
+            })
+          } else {
+            match min {
+              Some(lo) =>
+                if n < lo {
+                  issues.push({
+                    path,
+                    message: "number must be >= \{lo}",
+                    expected: "number >= \{lo}",
+                  })
+                }
+              None => ()
+            }
+            match max {
+              Some(hi) =>
+                if n > hi {
+                  issues.push({
+                    path,
+                    message: "number must be <= \{hi}",
+                    expected: "number <= \{hi}",
+                  })
+                }
+              None => ()
+            }
           }
-          match max {
-            Some(hi) =>
-              if n > hi {
-                issues.push({
-                  path,
-                  message: "number must be <= \{hi}",
-                  expected: "number <= \{hi}",
-                })
-              }
-            None => ()
-          }
-        }
         _ =>
           issues.push({ path, message: "expected number", expected: "number", })
       }
@@ -232,20 +298,20 @@ fn validate_rec(
               }
             None => ()
           }
-          if meta.format == Some("byte") {
-            let ok = try {
-              ignore(@base64.decode(s))
-              true
-            } catch {
-              _ => false
-            }
-            if !ok {
-              issues.push({
-                path,
-                message: "invalid base64 string",
-                expected: "base64",
-              })
-            }
+          match meta.format {
+            Some(fmt) => validate_string_format(s, fmt, path, issues)
+            None => ()
+          }
+          match meta.pattern {
+            Some(pat) =>
+              if !matches_pattern(s, pat) {
+                issues.push({
+                  path,
+                  message: "string does not match pattern '\{pat}'",
+                  expected: "pattern(\{pat})",
+                })
+              }
+            None => ()
           }
         }
         _ =>

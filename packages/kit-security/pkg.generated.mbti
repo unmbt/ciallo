@@ -48,9 +48,13 @@ pub(all) suberror SecurityError {
 pub struct Argon2idHasher {
   memory_kib : Int32
   iterations : Int32
+  parallelism : Int32
   tag_len : Int32
+  max_memory_kib : Int32
+  max_iterations : Int32
+  max_parallelism : Int32
 }
-pub fn Argon2idHasher::Argon2idHasher(memory_kib? : Int32, iterations? : Int32, tag_len? : Int32) -> Self
+pub fn Argon2idHasher::Argon2idHasher(memory_kib? : Int32, iterations? : Int32, parallelism? : Int32, tag_len? : Int32, max_memory_kib? : Int32, max_iterations? : Int32, max_parallelism? : Int32) -> Self
 pub fn Argon2idHasher::hash_password(Self, StringView, salt~ : BytesView) -> String raise SecurityError
 pub fn Argon2idHasher::verify_password(Self, StringView, StringView) -> Bool raise SecurityError
 pub impl PasswordHasher for Argon2idHasher

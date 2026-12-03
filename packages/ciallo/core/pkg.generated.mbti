@@ -23,6 +23,7 @@ pub(all) suberror AppBuildError {
   InvalidPattern(pattern~ : String, reason~ : String, loc~ : SourceLoc?)
   DuplicateProvider(key_name~ : String, loc~ : SourceLoc?)
   DuplicateOperationId(operation_id~ : String, routes~ : (String, String))
+  InvalidGuardConfig(reason~ : String, loc~ : SourceLoc?)
   AlreadyFrozen(loc~ : SourceLoc?)
 }
 pub impl Eq for AppBuildError
@@ -76,6 +77,7 @@ pub fn[Resp : @json.ToJson + @schema.Schema] App::delete_typed(Self, StringView,
 pub async fn App::fetch(Self, @http.Request, env? : @runtime.Env, exec_ctx? : @runtime.ExecutionContext) -> @http.Response
 pub fn App::freeze(Self) -> Self
 pub fn App::get(Self, StringView, options? : RouteOptions, async (Context) -> @http.Response) -> Self raise AppBuildError
+pub fn[Item : @json.ToJson + @schema.Schema] App::get_ndjson_typed(Self, StringView, options? : RouteOptions, async (Context) -> (async () -> Item?)) -> Self raise AppBuildError
 pub fn[Frame : @json.ToJson + @schema.Schema] App::get_sse_typed(Self, StringView, options? : RouteOptions, async (Context) -> (async () -> @http.TypedSseEvent[Frame]?)) -> Self raise AppBuildError
 pub fn[Resp : @json.ToJson + @schema.Schema] App::get_typed(Self, StringView, status? : Int32, options? : RouteOptions, async (Context) -> Resp) -> Self raise AppBuildError
 pub fn App::guard_group(Self, prefix? : String, before_handle? : Array[async (Context) -> @http.Response?], params_schema? : @schema.SchemaNode, query_schema? : @schema.SchemaNode, bearer_auth? : Bool, (Self) -> Unit raise AppBuildError) -> Self raise AppBuildError
@@ -138,6 +140,7 @@ pub fn Context::json_response(Self, @json.Json, status? : Int32) -> @http.Respon
 pub fn Context::ndjson(Self, async () -> @json.Json?) -> @http.Response
 pub fn Context::no_content(Self) -> @http.Response
 pub fn[T : @json.ToJson + @schema.Schema] Context::ok(Self, T) -> @http.Response
+pub fn Context::on_cleanup(Self, () -> Unit) -> Unit
 pub fn Context::param(Self, StringView) -> String?
 pub fn[T : FromParam] Context::param_as(Self, StringView) -> T raise @schema.ValidationError
 pub fn Context::params(Self) -> @router.RouteParams
@@ -147,6 +150,7 @@ pub fn[T : @json.FromJson + @schema.Schema] Context::query_as(Self) -> T raise
 pub fn Context::remove_header(Self, StringView) -> Unit
 pub fn Context::request(Self) -> @http.Request
 pub fn[T] Context::require(Self, @runtime.ContextKey[T]) -> T raise HttpError
+pub fn Context::route_pattern(Self) -> String?
 pub fn[T] Context::set(Self, @runtime.ContextKey[T], T) -> Unit
 pub fn Context::set_cookie(Self, @http.Cookie) -> Unit
 pub fn Context::set_header(Self, StringView, StringView) -> Unit

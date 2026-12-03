@@ -240,6 +240,130 @@ fn request_may_have_body(headers : @http.Headers) -> Bool {
 }
 
 ///|
+fn is_safe_ip_token(s : String) -> Bool {
+  if s.is_empty() || s.length() > 128 {
+    return false
+  }
+  for ch in s {
+    let c = ch.to_int()
+    if c <= 32 || c >= 127 {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn normalize_forwarded_for_value(raw : String) -> String? {
+  let mut v = raw.trim().to_owned()
+  if v.length() >= 2 && v.has_prefix("\"") && v.has_suffix("\"") {
+    v = v[1:v.length() - 1].to_owned()
+  }
+  let lower = v.to_lower()
+  if v.is_empty() || lower == "unknown" || v.has_prefix("_") {
+    return None
+  }
+  if v.has_prefix("[") {
+    // [::1]:12345 or [::1] -> ::1
+    match v.find("]") {
+      Some(close_idx) if close_idx > 1 => {
+        let inner = v[1:close_idx].to_owned()
+        if is_safe_ip_token(inner) {
+          Some(inner)
+        } else {
+          None
+        }
+      }
+      _ => None
+    }
+  } else {
+    // Strip optional :port for IPv4 (only if single colon)
+    let stripped = match v.find(":") {
+      Some(idx) => {
+        let rest = v[idx + 1:].to_owned()
+        if rest.contains(":") {
+          // Bare IPv6 address
+          v
+        } else {
+          v[:idx].to_owned()
+        }
+      }
+      None => v
+    }
+    if is_safe_ip_token(stripped) {
+      Some(stripped)
+    } else {
+      None
+    }
+  }
+}
+
+///|
+fn extract_client_ip(
+  headers : @http.Headers,
+  socket_addr : String,
+  trust_proxy : Bool,
+) -> String {
+  if trust_proxy {
+    // 1. RFC 7239 Forwarded: for=...
+    match headers.get("forwarded") {
+      Some(fwd) => {
+        let first_hop = match fwd.find(",") {
+          Some(idx) => fwd[:idx].to_owned()
+          None => fwd
+        }
+        for part in first_hop.split(";") {
+          let trimmed = part.trim().to_owned()
+          match trimmed.find("=") {
+            Some(eq_idx) => {
+              let k = trimmed[:eq_idx].trim().to_lower()
+              if k == "for" {
+                match
+                  normalize_forwarded_for_value(trimmed[eq_idx + 1:].to_owned()) {
+                  Some(ip) => return ip
+                  None => ()
+                }
+              }
+            }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+    // 2. X-Forwarded-For first hop
+    match headers.get("x-forwarded-for") {
+      Some(xff) => {
+        let first_hop = match xff.find(",") {
+          Some(idx) => xff[:idx].to_owned()
+          None => xff
+        }
+        match normalize_forwarded_for_value(first_hop) {
+          Some(ip) => return ip
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+  socket_addr
+}
+
+///|
+fn is_valid_non_neg_int_str(s : String) -> Bool {
+  if s.is_empty() {
+    return false
+  }
+  for ch in s {
+    let c = ch.to_int()
+    if c < 48 || c > 57 {
+      return false
+    }
+  }
+  true
+}
+
+///|
 fn is_error_force_close_status(status : Int32) -> Bool {
   status == 400 ||
   status == 408 ||
@@ -261,7 +385,15 @@ async fn handle_single_request(
   let req_headers = @http.Headers::Headers()
   req_hdr.headers.each((k, v) => req_headers.append(k.0, v))
   let full_url = build_full_url(req_hdr.path, req_headers, options, listen_addr)
-  let remote_str = conn.remote_addr().to_string()
+  let raw_socket_addr = conn.remote_addr().to_string()
+  let socket_ip = normalize_forwarded_for_value(raw_socket_addr).unwrap_or(
+    raw_socket_addr,
+  )
+  let remote_str = extract_client_ip(
+    req_headers,
+    socket_ip,
+    options.trust_proxy,
+  )
   let req_env = base_env.with_binding(@core.remote_addr_key, remote_str)
   let has_body = request_may_have_body(req_headers)
   let body_eof : Ref[Bool] = { val: !has_body, }
@@ -336,13 +468,27 @@ async fn handle_single_request(
     }
 
     // Filter untrusted Content-Length / Transfer-Encoding and fold headers
+    let forbid_body_and_cl = (resp.status >= 100 && resp.status < 200) ||
+      resp.status == 204 ||
+      resp.status == 304
+    let is_head = req_hdr.meth == @std_http.RequestMethod::Head
+    let mut head_preserved_cl : String? = None
     let extra_headers : Map[@std_http.CaseInsensitiveString, String] = Map([])
     let std_cookies : Array[@std_http.Cookie] = []
     let grouped : Map[String, Array[String]] = Map([])
     for pair in resp.headers.entries() {
       let k = pair.0
       let v = pair.1
-      if k == "content-length" || k == "transfer-encoding" {
+      if k == "content-length" {
+        if is_head && !forbid_body_and_cl {
+          let trimmed = v.trim().to_owned()
+          if is_valid_non_neg_int_str(trimmed) {
+            head_preserved_cl = Some(trimmed)
+          }
+        }
+        continue
+      }
+      if k == "transfer-encoding" {
         continue
       }
       if k == "set-cookie" {
@@ -372,26 +518,51 @@ async fn handle_single_request(
       }
     }
 
-    // Exact UTF-8 Content-Length for Text / Bytes (never UTF-16 String::length())
-    let pre_encoded_body : Bytes? = match resp.body {
-      @http.Body::Empty => {
-        extra_headers[@std_http.CaseInsensitiveString("content-length")] = "0"
-        None
+    // RFC 9110: forbid Content-Length on 1xx/204/304; preserve Content-Length on HEAD while omitting body
+    let pre_encoded_body : Bytes? = if forbid_body_and_cl {
+      None
+    } else if is_head {
+      match resp.body {
+        @http.Body::Empty =>
+          match head_preserved_cl {
+            Some(cl) =>
+              extra_headers[@std_http.CaseInsensitiveString("content-length")] = cl
+            None => ()
+          }
+        @http.Body::Bytes(b) =>
+          extra_headers[@std_http.CaseInsensitiveString("content-length")] = b
+            .length()
+            .to_string()
+        @http.Body::Text(s) =>
+          extra_headers[@std_http.CaseInsensitiveString("content-length")] = @utf8.encode(
+              s,
+            )
+            .length()
+            .to_string()
+        @http.Body::Stream(_) => ()
       }
-      @http.Body::Bytes(b) => {
-        extra_headers[@std_http.CaseInsensitiveString("content-length")] = b
-          .length()
-          .to_string()
-        Some(b)
+      None
+    } else {
+      match resp.body {
+        @http.Body::Empty => {
+          extra_headers[@std_http.CaseInsensitiveString("content-length")] = "0"
+          None
+        }
+        @http.Body::Bytes(b) => {
+          extra_headers[@std_http.CaseInsensitiveString("content-length")] = b
+            .length()
+            .to_string()
+          Some(b)
+        }
+        @http.Body::Text(s) => {
+          let utf8_bytes = @utf8.encode(s)
+          extra_headers[@std_http.CaseInsensitiveString("content-length")] = utf8_bytes
+            .length()
+            .to_string()
+          Some(utf8_bytes)
+        }
+        @http.Body::Stream(_) => None
       }
-      @http.Body::Text(s) => {
-        let utf8_bytes = @utf8.encode(s)
-        extra_headers[@std_http.CaseInsensitiveString("content-length")] = utf8_bytes
-          .length()
-          .to_string()
-        Some(utf8_bytes)
-      }
-      @http.Body::Stream(_) => None
     }
 
     if force_close {
@@ -404,23 +575,25 @@ async fn handle_single_request(
 
     let reason = @http.status_reason(resp.status)
     conn.send_response(resp.status, reason, extra_headers~, cookies=std_cookies)
-    match resp.body {
-      @http.Body::Empty => ()
-      @http.Body::Bytes(_) | @http.Body::Text(_) =>
-        match pre_encoded_body {
-          Some(bytes) => if !bytes.is_empty() { conn.write(bytes) }
-          None => ()
-        }
-      @http.Body::Stream(stream) => {
-        defer (stream.cancel)("stream_closed")
-        for ;; {
-          match (stream.next_chunk)() {
-            Some(chunk) =>
-              if !chunk.is_empty() {
-                conn.write(chunk)
-                conn.flush_partial_data()
-              }
-            None => break
+    if !forbid_body_and_cl && !is_head {
+      match resp.body {
+        @http.Body::Empty => ()
+        @http.Body::Bytes(_) | @http.Body::Text(_) =>
+          match pre_encoded_body {
+            Some(bytes) => if !bytes.is_empty() { conn.write(bytes) }
+            None => ()
+          }
+        @http.Body::Stream(stream) => {
+          defer (stream.cancel)("stream_closed")
+          for ;; {
+            match (stream.next_chunk)() {
+              Some(chunk) =>
+                if !chunk.is_empty() {
+                  conn.write(chunk)
+                  conn.flush_partial_data()
+                }
+              None => break
+            }
           }
         }
       }

@@ -63,6 +63,8 @@ pub using @http {type FormData}
 
 pub using @http {type FormEntry}
 
+pub using @http {type HeaderError}
+
 pub using @http {type Headers}
 
 pub using @http {type Method}

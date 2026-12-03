@@ -176,6 +176,19 @@ impl @core.CapabilityBundle for OrmBundle with fn meta(self) -> @core.PluginMeta
 ///|
 impl @core.CapabilityBundle for OrmBundle with fn install(self, app) -> Unit raise @core.AppBuildError {
   ignore(app.provide(db_key, self.db))
+  let base_db = self.db
+  ignore(
+    app.on_before_handle(scope=@core.Scope::Global, ctx => {
+      let base_ctx = base_db.default_context()
+      let req_db = base_db.with_context({
+        ..base_ctx,
+        traceparent: Some(ctx.trace_ctx().to_traceparent()),
+        route: Some(ctx.route_pattern().unwrap_or("<unmatched>")),
+      })
+      ctx.set(db_key, req_db)
+      None
+    }),
+  )
   ignore(app.on_error(scope=@core.Scope::Global, data_error_mapper))
   ignore(
     app.register_health_check(

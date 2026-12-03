@@ -83,7 +83,7 @@ pub fn HealthStatus::to_json(Self) -> @json.Json
 pub struct MemoryKv {
   // private fields
 }
-pub fn MemoryKv::MemoryKv() -> Self
+pub fn MemoryKv::MemoryKv(clock? : &Clock) -> Self
 pub impl KvStore for MemoryKv
 
 pub struct MockHttpClient {
@@ -91,6 +91,11 @@ pub struct MockHttpClient {
 }
 pub fn MockHttpClient::MockHttpClient(async (@http.Request) -> @http.Response raise RuntimeError) -> Self
 pub impl HttpClient for MockHttpClient
+
+pub struct SystemClock {
+}
+pub fn SystemClock::SystemClock() -> Self
+pub impl Clock for SystemClock
 
 #derive(Eq, @debug.Debug)
 pub(all) struct TraceContext {

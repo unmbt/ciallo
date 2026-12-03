@@ -176,3 +176,14 @@ test "scalar_html supports offline script_url and escapes XSS in title" {
     ),
   )
 }
+
+///|
+test "scalar_html preserves valid CSS syntax in style tag while blocking style breakout" {
+  let css = "body > .scalar-app { font-family: \"Inter\", 'sans-serif'; } </style><script>alert(1)</script>"
+  let html = @openapi.scalar_html(title="CSS Test", custom_css=css)
+  assert_true(html.contains("body > .scalar-app"))
+  assert_true(html.contains("font-family: \"Inter\", 'sans-serif'"))
+  assert_false(html.contains("&gt;"))
+  assert_false(html.contains("}</style><script>"))
+  assert_true(html.contains("<\\/style><script>alert(1)<\\/script>"))
+}

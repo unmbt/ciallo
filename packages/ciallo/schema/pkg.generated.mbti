@@ -51,6 +51,7 @@ pub fn FieldMask::contains(Self, StringView) -> Bool
 pub fn FieldMask::empty() -> Self
 pub fn FieldMask::is_empty(Self) -> Bool
 pub fn FieldMask::parse(StringView) -> Self
+pub fn FieldMask::project_envelope_aware(Self, @json.Json, SchemaNode) -> @json.Json
 pub fn FieldMask::sub_mask(Self, StringView) -> Self?
 
 #derive(Eq, @debug.Debug)

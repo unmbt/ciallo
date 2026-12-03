@@ -34,10 +34,10 @@ pub fn expand_named_sql(@dialect.DialectKind, String, Array[(String, @schema.Sql
 pub fn or_all(Array[@ast.Expr?]) -> @ast.Expr?
 
 #callsite(autofill(loc))
-pub async fn[E : @driver.SqlExecutor, C, P : @schema.FromRow, K : Eq + Hash + @schema.ToSqlValue] preload_belongs_to(E, Array[C], child_fk~ : (C) -> K, parent_table~ : String, pk_col~ : String, parent_key~ : (P) -> K, loc~ : SourceLoc) -> Array[(C, P?)] raise @codec.DataError
+pub async fn[E : @driver.SqlExecutor, C, P : @schema.FromRow, K : Eq + Hash + @schema.ToSqlValue] preload_belongs_to(E, Array[C], child_fk~ : (C) -> K, parent_table~ : String, pk_col~ : String, parent_key~ : (P) -> K, soft_delete_col? : String, tenant_col? : String, loc~ : SourceLoc) -> Array[(C, P?)] raise @codec.DataError
 
 #callsite(autofill(loc))
-pub async fn[E : @driver.SqlExecutor, P, C : @schema.FromRow, K : Eq + Hash + @schema.ToSqlValue] preload_has_many(E, Array[P], parent_key~ : (P) -> K, child_table~ : String, fk_col~ : String, child_fk~ : (C) -> K, loc~ : SourceLoc) -> Array[(P, Array[C])] raise @codec.DataError
+pub async fn[E : @driver.SqlExecutor, P, C : @schema.FromRow, K : Eq + Hash + @schema.ToSqlValue] preload_has_many(E, Array[P], parent_key~ : (P) -> K, child_table~ : String, fk_col~ : String, child_fk~ : (C) -> K, soft_delete_col? : String, tenant_col? : String, loc~ : SourceLoc) -> Array[(P, Array[C])] raise @codec.DataError
 
 #callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor] raw_exec(E, String, params? : Array[(String, @schema.SqlValue)], loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError

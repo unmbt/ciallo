@@ -101,3 +101,24 @@ async test "ExecutionContext::wait_until, MemoryKv, and MockHttpClient" {
   let resp = client.send(req)
   assert_eq(resp.body.read_all_text(), "echo:/ping")
 }
+
+///|
+async test "SystemClock returns real wall time and MemoryKv enforces TTL expiration" {
+  let sys_clock : &@runtime.Clock = @runtime.SystemClock::SystemClock()
+  assert_true(sys_clock.now_ms() > 0L)
+  assert_true(sys_clock.now_micros() > 0L)
+
+  let fake_clock = @runtime.FixedClock::FixedClock(
+    start_micros=10_000_000L,
+    step_micros=0L,
+  )
+  let kv : &@runtime.KvStore = @runtime.MemoryKv::MemoryKv(clock=fake_clock)
+  kv.put("ephemeral", "hello", ttl_sec=5)
+  assert_eq(kv.get("ephemeral"), Some("hello"))
+  // Advance 4 seconds -> still alive
+  fake_clock.advance(4_000_000L)
+  assert_eq(kv.get("ephemeral"), Some("hello"))
+  // Advance 2 more seconds (total 6s > 5s) -> expired
+  fake_clock.advance(2_000_000L)
+  assert_eq(kv.get("ephemeral"), None)
+}

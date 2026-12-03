@@ -147,9 +147,13 @@ pub struct UlidGenerator {
 ///|
 pub fn UlidGenerator::UlidGenerator(
   now_ms~ : () -> Int64,
-  seed~ : UInt64 = 0xd1b54a32d192ed03UL,
+  seed? : UInt64,
 ) -> UlidGenerator {
-  let init_seed = if seed == 0UL { 0xd1b54a32d192ed03UL } else { seed }
+  let raw_seed = match seed {
+    Some(s) => s
+    None => host_random_u64()
+  }
+  let init_seed = if raw_seed == 0UL { 0xd1b54a32d192ed03UL } else { raw_seed }
   {
     now_ms,
     last_ms: -1L,

@@ -104,6 +104,85 @@ fn RegisteredPrompt::to_json(self : RegisteredPrompt) -> Json {
 }
 
 ///|
+/// Per-connection / per-session mutable state for `McpServer` (isolating concurrent
+/// Stdio and Streamable HTTP sessions from mutating shared server state).
+pub struct McpSessionState {
+  priv mut negotiated_version : String
+  priv mut min_log_level : McpLogLevel
+  priv subscribed_uris : Map[String, Bool]
+  priv mut notification_sink : ((Json) -> Unit)?
+}
+
+///|
+pub fn McpSessionState::McpSessionState(
+  protocol_version~ : String = latest_protocol_version,
+  min_log_level~ : McpLogLevel = McpLogLevel::Info,
+  notification_sink? : (Json) -> Unit,
+) -> McpSessionState {
+  {
+    negotiated_version: protocol_version,
+    min_log_level,
+    subscribed_uris: Map([]),
+    notification_sink,
+  }
+}
+
+///|
+pub fn McpSessionState::negotiated_protocol_version(
+  self : McpSessionState,
+) -> String {
+  self.negotiated_version
+}
+
+///|
+pub fn McpSessionState::min_log_level(self : McpSessionState) -> McpLogLevel {
+  self.min_log_level
+}
+
+///|
+pub fn McpSessionState::is_subscribed(
+  self : McpSessionState,
+  uri : String,
+) -> Bool {
+  self.subscribed_uris.get(uri).unwrap_or(false)
+}
+
+///|
+pub fn McpSessionState::set_notification_sink(
+  self : McpSessionState,
+  sink : (Json) -> Unit,
+) -> Unit {
+  self.notification_sink = Some(sink)
+}
+
+///|
+pub fn McpSessionState::clear_notification_sink(self : McpSessionState) -> Unit {
+  self.notification_sink = None
+}
+
+///|
+fn McpSessionState::emit_notification(
+  self : McpSessionState,
+  meth : String,
+  params? : Json,
+) -> Unit {
+  match self.notification_sink {
+    Some(sink) => {
+      let msg : Map[String, Json] = Map([
+        ("jsonrpc", Json::string("2.0")),
+        ("method", Json::string(meth)),
+      ])
+      match params {
+        Some(p) => msg["params"] = p
+        None => ()
+      }
+      sink(Json::object(msg))
+    }
+    None => ()
+  }
+}
+
+///|
 /// Model Context Protocol (MCP 2025-11-25 & 2026-07-28 dual-era) Server.
 /// Supports both standalone registration (`McpServer::McpServer`) and zero-extra-code
 /// wrapping of a `@core.App` (`McpServer::from_app`), reusing the full 9-stage pipeline,
@@ -117,12 +196,14 @@ pub struct McpServer {
   priv max_response_bytes : Int64
   priv page_size : Int32
   priv mut negotiated_version : String
-  priv mut logging_enabled : Bool
   priv mut min_log_level : McpLogLevel
+  priv mut logging_enabled : Bool
   priv mut subscriptions_enabled : Bool
   priv subscribed_uris : Map[String, Bool]
   priv mut on_initialized_cb : (() -> Unit)?
   priv mut notification_sink : ((Json) -> Unit)?
+  priv mut next_session_id : Int32
+  priv sessions : Map[Int32, McpSessionState]
   priv cache_hints : Map[String, CacheHint]
   priv resource_cache_hints : Map[String, CacheHint]
   priv experimental_capabilities : Map[String, Json]
@@ -180,6 +261,8 @@ pub fn McpServer::McpServer(
     subscribed_uris: Map([]),
     on_initialized_cb: None,
     notification_sink: None,
+    next_session_id: 1,
+    sessions: Map([]),
     cache_hints: Map([]),
     resource_cache_hints: Map([]),
     experimental_capabilities: Map([]),
@@ -243,6 +326,8 @@ pub fn McpServer::from_app(
     subscribed_uris: Map([]),
     on_initialized_cb: None,
     notification_sink: None,
+    next_session_id: 1,
+    sessions: Map([]),
     cache_hints: Map([]),
     resource_cache_hints: Map([]),
     experimental_capabilities: Map([]),
@@ -296,6 +381,55 @@ pub fn McpServer::is_subscribed(self : McpServer, uri : String) -> Bool {
 ///|
 pub fn McpServer::tools(self : McpServer) -> Array[McpTool] {
   self.tools.copy()
+}
+
+///|
+/// Creates an isolated per-connection `McpSessionState` initialized from this server's
+/// default protocol version and minimum log level.
+pub fn McpServer::new_session(self : McpServer) -> McpSessionState {
+  McpSessionState::McpSessionState(
+    protocol_version=self.protocol_version,
+    min_log_level=self.min_log_level,
+  )
+}
+
+///|
+/// Registers an active session so `notify_resource_updated` and `send_log` fan out
+/// to it according to its isolated subscriptions and log level. Returns an unregister token.
+pub fn McpServer::register_session(
+  self : McpServer,
+  session : McpSessionState,
+) -> Int32 {
+  let id = self.next_session_id
+  self.next_session_id = id + 1
+  self.sessions[id] = session
+  id
+}
+
+///|
+/// Unregisters a previously registered session token.
+pub fn McpServer::unregister_session(self : McpServer, token : Int32) -> Unit {
+  self.sessions.remove(token)
+}
+
+///|
+/// Removes any exported App tool matching `path` (used automatically by `mount_http`
+/// to prevent self-recursive MCP endpoint export on custom mount paths).
+pub fn McpServer::exclude_path(self : McpServer, path : String) -> McpServer {
+  let to_remove : Array[String] = []
+  for t in self.tools {
+    if t.path == path {
+      to_remove.push(t.name)
+    }
+  }
+  if !to_remove.is_empty() {
+    for name in to_remove {
+      self.tool_index.remove(name)
+      self.app_tool_enabled[name] = false
+    }
+    self.tools.retain(t => t.path != path)
+  }
+  self
 }
 
 ///|
@@ -532,7 +666,7 @@ pub fn McpServer::clear_notification_sink(self : McpServer) -> Unit {
 }
 
 ///|
-fn McpServer::emit_notification(
+fn McpServer::emit_legacy_sink_only(
   self : McpServer,
   meth : String,
   params? : Json,
@@ -554,18 +688,31 @@ fn McpServer::emit_notification(
 }
 
 ///|
+fn McpServer::emit_notification(
+  self : McpServer,
+  meth : String,
+  params? : Json,
+) -> Unit {
+  self.emit_legacy_sink_only(meth, params?)
+  self.sessions.each((_id, session) => session.emit_notification(meth, params?))
+}
+
+///|
 /// Emits `notifications/resources/updated` to subscribed legacy clients AND
 /// publishes `ServerEvent::ResourceUpdated(uri)` to 2026 `subscriptions/listen` streams.
 pub fn McpServer::notify_resource_updated(
   self : McpServer,
   uri : String,
 ) -> Unit {
+  let params = Json::object(Map([("uri", Json::string(uri))]))
   if self.is_subscribed(uri) {
-    self.emit_notification(
-      "notifications/resources/updated",
-      params=Json::object(Map([("uri", Json::string(uri))])),
-    )
+    self.emit_legacy_sink_only("notifications/resources/updated", params~)
   }
+  self.sessions.each((_id, session) => {
+    if session.is_subscribed(uri) {
+      session.emit_notification("notifications/resources/updated", params~)
+    }
+  })
   self.publish_event(ServerEvent::ResourceUpdated(uri))
 }
 
@@ -577,9 +724,6 @@ pub fn McpServer::send_log(
   data : Json,
   logger? : String,
 ) -> Unit {
-  if level.rank() < self.min_log_level.rank() {
-    return
-  }
   let p : Map[String, Json] = Map([
     ("level", Json::string(level.as_str())),
     ("data", data),
@@ -588,7 +732,15 @@ pub fn McpServer::send_log(
     Some(l) => p["logger"] = Json::string(l)
     None => ()
   }
-  self.emit_notification("notifications/message", params=Json::object(p))
+  let payload = Json::object(p)
+  if level.rank() >= self.min_log_level.rank() {
+    self.emit_legacy_sink_only("notifications/message", params=payload)
+  }
+  self.sessions.each((_id, session) => {
+    if level.rank() >= session.min_log_level.rank() {
+      session.emit_notification("notifications/message", params=payload)
+    }
+  })
 }
 
 ///|
@@ -1655,6 +1807,7 @@ pub async fn McpServer::handle_jsonrpc(
   transport~ : McpTransport = McpTransport::StreamableHttp,
   on_notification? : (Json) -> Unit,
   request_client? : async (String, Json?) -> Json raise McpProtocolError,
+  session? : McpSessionState,
 ) -> Json? {
   let detailed = self.handle_jsonrpc_detailed(
     message,
@@ -1664,6 +1817,7 @@ pub async fn McpServer::handle_jsonrpc(
     transport~,
     on_notification?,
     request_client?,
+    session?,
   )
   detailed.response
 }
@@ -1681,7 +1835,12 @@ pub async fn McpServer::handle_jsonrpc_detailed(
   era_override? : (McpEra, String),
   on_notification? : (Json) -> Unit,
   request_client? : async (String, Json?) -> Json raise McpProtocolError,
+  session? : McpSessionState,
 ) -> McpDispatchResult {
+  let current_negotiated_ver = match session {
+    Some(s) => s.negotiated_version
+    None => self.negotiated_version
+  }
   let obj = match message {
     Object(m) => m
     _ =>
@@ -1690,7 +1849,7 @@ pub async fn McpServer::handle_jsonrpc_detailed(
           jsonrpc_err(Json::null(), err_invalid_request, "Invalid Request"),
         ),
         http_status: 400,
-        protocol_version: self.negotiated_version,
+        protocol_version: current_negotiated_ver,
         era: McpEra::Legacy,
       }
   }
@@ -1702,7 +1861,7 @@ pub async fn McpServer::handle_jsonrpc_detailed(
           jsonrpc_err(Json::null(), err_invalid_request, "Missing method"),
         ),
         http_status: 400,
-        protocol_version: self.negotiated_version,
+        protocol_version: current_negotiated_ver,
         era: McpEra::Legacy,
       }
   }
@@ -1720,7 +1879,7 @@ pub async fn McpServer::handle_jsonrpc_detailed(
           ),
         ),
         http_status: 400,
-        protocol_version: self.negotiated_version,
+        protocol_version: current_negotiated_ver,
         era: match era_override {
           Some((e, _)) => e
           None => McpEra::Legacy
@@ -1741,7 +1900,7 @@ pub async fn McpServer::handle_jsonrpc_detailed(
             match headers.get("mcp-protocol-version") {
               Some(hv) if is_supported_legacy_version(hv) =>
                 (McpEra::Legacy, hv)
-              _ => (McpEra::Legacy, self.negotiated_version)
+              _ => (McpEra::Legacy, current_negotiated_ver)
             }
         }
     }
@@ -1884,7 +2043,7 @@ pub async fn McpServer::handle_jsonrpc_detailed(
       } else {
         match headers.get("mcp-protocol-version") {
           Some(hv) if is_supported_legacy_version(hv) => (McpEra::Legacy, hv)
-          _ => (McpEra::Legacy, self.negotiated_version)
+          _ => (McpEra::Legacy, current_negotiated_ver)
         }
       }
   }
@@ -1915,6 +2074,7 @@ pub async fn McpServer::handle_jsonrpc_detailed(
     transport~,
     on_notification?,
     request_client?,
+    session?,
   )
   let encoded = encode_modern_result(
     meth,
@@ -1942,6 +2102,7 @@ async fn McpServer::dispatch_request_method(
   transport~ : McpTransport,
   on_notification? : (Json) -> Unit,
   request_client? : async (String, Json?) -> Json raise McpProtocolError,
+  session? : McpSessionState,
 ) -> (Json?, Int32, CacheHint?) {
   let progress_token : Json? = match meta_opt {
     Some(m) =>
@@ -2055,7 +2216,11 @@ async fn McpServer::dispatch_request_method(
   let bound_env = env.with_binding(mcp_transport_key, transport)
   let effective_sink : ((Json) -> Unit)? = match on_notification {
     Some(s) => Some(s)
-    None => self.notification_sink
+    None =>
+      match session {
+        Some(sess) => sess.notification_sink
+        None => self.notification_sink
+      }
   }
   let req_ctx : McpRequestContext = {
     env: bound_env,
@@ -2073,7 +2238,12 @@ async fn McpServer::dispatch_request_method(
     request_log_level,
     on_notification: effective_sink,
     request_client,
-    get_min_log_level: () => self.min_log_level,
+    get_min_log_level: () => {
+      match session {
+        Some(sess) => sess.min_log_level
+        None => self.min_log_level
+      }
+    },
   }
   let op_hint = self.cache_hints.get(meth)
   let max_input_rounds = 10
@@ -2112,7 +2282,10 @@ async fn McpServer::dispatch_request_method(
         requested_ver,
       )
       if allow_state_negotiation {
-        self.negotiated_version = chosen
+        match session {
+          Some(sess) => sess.negotiated_version = chosen
+          None => self.negotiated_version = chosen
+        }
       }
       let res : Map[String, Json] = Map([
         ("protocolVersion", Json::string(chosen)),
@@ -2906,7 +3079,10 @@ async fn McpServer::dispatch_request_method(
             None,
           )
       }
-      self.subscribed_uris[uri] = true
+      match session {
+        Some(sess) => sess.subscribed_uris[uri] = true
+        None => self.subscribed_uris[uri] = true
+      }
       (Some(jsonrpc_ok(id, Json::object(Map([])))), 200, None)
     }
     "resources/unsubscribe" => {
@@ -2947,7 +3123,10 @@ async fn McpServer::dispatch_request_method(
             None,
           )
       }
-      self.subscribed_uris.remove(uri)
+      match session {
+        Some(sess) => sess.subscribed_uris.remove(uri)
+        None => self.subscribed_uris.remove(uri)
+      }
       (Some(jsonrpc_ok(id, Json::object(Map([])))), 200, None)
     }
     "prompts/list" => {
@@ -3342,7 +3521,10 @@ async fn McpServer::dispatch_request_method(
       }
       match McpLogLevel::parse(lvl_str) {
         Some(level) => {
-          self.min_log_level = level
+          match session {
+            Some(sess) => sess.min_log_level = level
+            None => self.min_log_level = level
+          }
           (Some(jsonrpc_ok(id, Json::object(Map([])))), 200, None)
         }
         None =>

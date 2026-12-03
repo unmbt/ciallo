@@ -94,45 +94,75 @@ pub fn[T] TypedSseEvent::TypedSseEvent(
 }
 
 ///|
-/// 纯同步增量 SSE 解码状态机（处理跨 chunk 拆包与多字节 UTF-8，四目标全通测试）
+/// 纯同步增量 SSE 解码状态机（支持有界缓冲防 OOM、WHATWG lastEventId 持久状态、首帧 UTF-8 BOM 剥离与跨 chunk 拆包，四目标全通测试）
 pub struct SseDecoder {
   priv pending : Array[Byte]
+  priv max_buffer_bytes : Int32
   priv mut pending_cr : Bool
-  priv mut cur_id : String?
+  priv mut bom_checked : Bool
+  priv bom_buf : Array[Byte]
+  priv mut last_event_id : String?
   priv mut cur_event : String?
   priv mut cur_retry : Int32?
   priv cur_data : Array[String]
+  priv mut cur_event_bytes : Int32
   priv mut has_data : Bool
 }
 
 ///|
-pub fn SseDecoder::SseDecoder() -> SseDecoder {
+pub fn SseDecoder::SseDecoder(
+  max_buffer_bytes~ : Int32 = 1_048_576,
+) -> SseDecoder {
   {
     pending: [],
+    max_buffer_bytes,
     pending_cr: false,
-    cur_id: None,
+    bom_checked: false,
+    bom_buf: [],
+    last_event_id: None,
     cur_event: None,
     cur_retry: None,
     cur_data: [],
+    cur_event_bytes: 0,
     has_data: false,
   }
+}
+
+///|
+/// 返回 WHATWG 持久化的最近事件 ID（仅收到空 `id` / `id:` 行时重置为 `Some("")`）
+pub fn SseDecoder::last_event_id(self : SseDecoder) -> String? {
+  self.last_event_id
 }
 
 ///|
 fn SseDecoder::dispatch(self : SseDecoder, out : Array[SseEvent]) -> Unit {
   if self.has_data {
     out.push({
-      id: self.cur_id,
+      id: self.last_event_id,
       event: self.cur_event,
       data: self.cur_data.join("\n"),
       retry_ms: self.cur_retry,
     })
   }
-  self.cur_id = None
   self.cur_event = None
   self.cur_retry = None
   self.cur_data.clear()
+  self.cur_event_bytes = 0
   self.has_data = false
+}
+
+///|
+fn is_ascii_digits_only(s : String) -> Bool {
+  if s.is_empty() {
+    return false
+  }
+  for ch in s {
+    let c = ch.to_int()
+    if c < 48 || c > 57 {
+      return false
+    }
+  }
+  true
 }
 
 ///|
@@ -140,7 +170,7 @@ fn SseDecoder::process_line(
   self : SseDecoder,
   line_bytes : Bytes,
   out : Array[SseEvent],
-) -> Unit {
+) -> Unit raise StreamError {
   if line_bytes.is_empty() {
     self.dispatch(out)
     return
@@ -160,15 +190,31 @@ fn SseDecoder::process_line(
   }
   match field {
     "data" => {
+      let added = line_bytes.length() + 1
+      if self.max_buffer_bytes > 0 &&
+        self.cur_event_bytes + added > self.max_buffer_bytes {
+        raise StreamError::PayloadTooLarge(self.max_buffer_bytes.to_int64())
+      }
+      self.cur_event_bytes = self.cur_event_bytes + added
       self.cur_data.push(val)
       self.has_data = true
     }
-    "event" => self.cur_event = Some(val)
-    "id" => if !val.contains("\u{0}") { self.cur_id = Some(val) }
+    "event" => {
+      let added = line_bytes.length()
+      if self.max_buffer_bytes > 0 &&
+        self.cur_event_bytes + added > self.max_buffer_bytes {
+        raise StreamError::PayloadTooLarge(self.max_buffer_bytes.to_int64())
+      }
+      self.cur_event_bytes = self.cur_event_bytes + added
+      self.cur_event = Some(val)
+    }
+    "id" => if !val.contains("\u{0}") { self.last_event_id = Some(val) }
     "retry" =>
-      match (Some(@string.parse_int(val)) catch { _ => None }) {
-        Some(ms) => if ms >= 0 { self.cur_retry = Some(ms) }
-        None => ()
+      if is_ascii_digits_only(val) {
+        match (Some(@string.parse_int(val)) catch { _ => None }) {
+          Some(ms) => if ms >= 0 { self.cur_retry = Some(ms) }
+          None => ()
+        }
       }
     _ => ()
   }
@@ -184,43 +230,75 @@ fn bytes_from_slice(arr : Array[Byte], start : Int32, end : Int32) -> Bytes {
 }
 
 ///|
+fn SseDecoder::push_pending_byte(
+  self : SseDecoder,
+  b : Byte,
+) -> Unit raise StreamError {
+  if self.max_buffer_bytes > 0 &&
+    self.cur_event_bytes + self.pending.length() >= self.max_buffer_bytes {
+    raise StreamError::PayloadTooLarge(self.max_buffer_bytes.to_int64())
+  }
+  self.pending.push(b)
+}
+
+///|
+fn SseDecoder::process_byte(
+  self : SseDecoder,
+  b : Byte,
+  out : Array[SseEvent],
+) -> Unit raise StreamError {
+  if self.pending_cr {
+    self.pending_cr = false
+    if b == b'\n' {
+      return
+    }
+  }
+  if b == b'\n' {
+    let line_bytes = bytes_from_slice(self.pending, 0, self.pending.length())
+    self.pending.clear()
+    self.process_line(line_bytes, out)
+  } else if b == b'\r' {
+    let line_bytes = bytes_from_slice(self.pending, 0, self.pending.length())
+    self.pending.clear()
+    self.process_line(line_bytes, out)
+    self.pending_cr = true
+  } else {
+    self.push_pending_byte(b)
+  }
+}
+
+///|
 pub fn SseDecoder::feed(
   self : SseDecoder,
   chunk : BytesView,
-) -> Array[SseEvent] {
+) -> Array[SseEvent] raise StreamError {
   let out : Array[SseEvent] = []
-  let mut i = 0
-  if self.pending_cr && chunk.length() > 0 {
-    self.pending_cr = false
-    if chunk[0] == b'\n' {
-      i = 1
-    }
-  }
-  while i < chunk.length() {
-    let b = chunk[i]
-    if b == b'\n' {
-      let line_bytes = bytes_from_slice(self.pending, 0, self.pending.length())
-      self.pending.clear()
-      self.process_line(line_bytes, out)
-      i = i + 1
-    } else if b == b'\r' {
-      let line_bytes = bytes_from_slice(self.pending, 0, self.pending.length())
-      self.pending.clear()
-      self.process_line(line_bytes, out)
-      if i + 1 < chunk.length() {
-        if chunk[i + 1] == b'\n' {
-          i = i + 2
-        } else {
-          i = i + 1
-        }
+  for b in chunk {
+    if !self.bom_checked {
+      let idx = self.bom_buf.length()
+      let expected : Byte = if idx == 0 {
+        b'\xef'
+      } else if idx == 1 {
+        b'\xbb'
       } else {
-        self.pending_cr = true
-        i = i + 1
+        b'\xbf'
       }
-    } else {
-      self.pending.push(b)
-      i = i + 1
+      if b == expected {
+        self.bom_buf.push(b)
+        if self.bom_buf.length() == 3 {
+          self.bom_buf.clear()
+          self.bom_checked = true
+        }
+        continue
+      } else {
+        self.bom_checked = true
+        for prev in self.bom_buf {
+          self.process_byte(prev, out)
+        }
+        self.bom_buf.clear()
+      }
     }
+    self.process_byte(b, out)
   }
   out
 }
@@ -228,10 +306,19 @@ pub fn SseDecoder::feed(
 ///|
 pub fn SseDecoder::finish(self : SseDecoder) -> Array[SseEvent] {
   let out : Array[SseEvent] = []
+  if !self.bom_checked && !self.bom_buf.is_empty() {
+    self.bom_checked = true
+    for prev in self.bom_buf {
+      self.pending.push(prev)
+    }
+    self.bom_buf.clear()
+  }
   if !self.pending.is_empty() {
     let line_bytes = bytes_from_slice(self.pending, 0, self.pending.length())
     self.pending.clear()
-    self.process_line(line_bytes, out)
+    self.process_line(line_bytes, out) catch {
+      _ => ()
+    }
   }
   self.pending_cr = false
   self.dispatch(out)
@@ -239,14 +326,19 @@ pub fn SseDecoder::finish(self : SseDecoder) -> Array[SseEvent] {
 }
 
 ///|
-/// 纯同步增量 NDJSON 解码状态机（四目标全通测试）
+/// 纯同步增量 NDJSON 解码状态机（支持有界行缓冲与首帧 UTF-8 BOM 剥离，四目标全通测试）
 pub struct NdjsonDecoder {
   priv pending : Array[Byte]
+  priv max_line_bytes : Int32
+  priv mut bom_checked : Bool
+  priv bom_buf : Array[Byte]
 }
 
 ///|
-pub fn NdjsonDecoder::NdjsonDecoder() -> NdjsonDecoder {
-  { pending: [], }
+pub fn NdjsonDecoder::NdjsonDecoder(
+  max_line_bytes~ : Int32 = 1_048_576,
+) -> NdjsonDecoder {
+  { pending: [], max_line_bytes, bom_checked: false, bom_buf: [], }
 }
 
 ///|
@@ -268,23 +360,63 @@ fn parse_ndjson_line(
 }
 
 ///|
+fn NdjsonDecoder::process_byte(
+  self : NdjsonDecoder,
+  b : Byte,
+  out : Array[Json],
+) -> Unit raise StreamError {
+  if b == b'\n' {
+    let mut end = self.pending.length()
+    if end > 0 && self.pending[end - 1] == b'\r' {
+      end = end - 1
+    }
+    let line_bytes = bytes_from_slice(self.pending, 0, end)
+    self.pending.clear()
+    parse_ndjson_line(line_bytes, out)
+  } else if b == b'\r' {
+    // Allow trailing CR right before LF without counting CR toward max_line_bytes
+    self.pending.push(b)
+  } else {
+    let eff_len = self.pending.length()
+    if self.max_line_bytes > 0 && eff_len >= self.max_line_bytes {
+      raise StreamError::PayloadTooLarge(self.max_line_bytes.to_int64())
+    }
+    self.pending.push(b)
+  }
+}
+
+///|
 pub fn NdjsonDecoder::feed(
   self : NdjsonDecoder,
   chunk : BytesView,
 ) -> Array[Json] raise StreamError {
   let out : Array[Json] = []
   for b in chunk {
-    if b == b'\n' {
-      let mut end = self.pending.length()
-      if end > 0 && self.pending[end - 1] == b'\r' {
-        end = end - 1
+    if !self.bom_checked {
+      let idx = self.bom_buf.length()
+      let expected : Byte = if idx == 0 {
+        b'\xef'
+      } else if idx == 1 {
+        b'\xbb'
+      } else {
+        b'\xbf'
       }
-      let line_bytes = bytes_from_slice(self.pending, 0, end)
-      self.pending.clear()
-      parse_ndjson_line(line_bytes, out)
-    } else {
-      self.pending.push(b)
+      if b == expected {
+        self.bom_buf.push(b)
+        if self.bom_buf.length() == 3 {
+          self.bom_buf.clear()
+          self.bom_checked = true
+        }
+        continue
+      } else {
+        self.bom_checked = true
+        for prev in self.bom_buf {
+          self.process_byte(prev, out)
+        }
+        self.bom_buf.clear()
+      }
     }
+    self.process_byte(b, out)
   }
   out
 }
@@ -294,6 +426,13 @@ pub fn NdjsonDecoder::finish(
   self : NdjsonDecoder,
 ) -> Array[Json] raise StreamError {
   let out : Array[Json] = []
+  if !self.bom_checked && !self.bom_buf.is_empty() {
+    self.bom_checked = true
+    for prev in self.bom_buf {
+      self.pending.push(prev)
+    }
+    self.bom_buf.clear()
+  }
   if !self.pending.is_empty() {
     let mut end = self.pending.length()
     if end > 0 && self.pending[end - 1] == b'\r' {

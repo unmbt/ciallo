@@ -147,3 +147,143 @@ async test "CircuitBreaker and ResilientHttpClient open on threshold and recover
   assert_eq(ok.status, 200)
   assert_eq(cb.state(), @ciallo_resilience.CircuitState::Closed)
 }
+
+///|
+async test "Idempotency isolates Authorization scope, skips 5xx caching, and cleans up lock on cancel" {
+  let kv = @runtime.MemoryKv::MemoryKv()
+  let calls = Ref(0)
+  let should_fail = Ref(true)
+  let app = @core.App::App()
+    .use_bundle(@ciallo_resilience.IdempotencyBundle::IdempotencyBundle(kv~))
+    .post("/pay", ctx => {
+      calls.val = calls.val + 1
+      let auth = ctx.header("authorization").unwrap_or("anon")
+      if should_fail.val {
+        return ctx.text_response("boom", status=500)
+      }
+      ctx.text_response("paid:\{auth}:\{calls.val}", status=201)
+    })
+    .post("/slow", ctx => {
+      @async.sleep(200)
+      ctx.text_response("done", status=201)
+    })
+
+  // 1. 500 error must NOT be cached -> retry with same key executes handler again
+  let r_err = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/pay",
+      headers=@http.Headers::Headers(entries=[
+        ("idempotency-key", "k-same"),
+        ("authorization", "Bearer alice"),
+      ]),
+      body=@http.Body::Text("{}"),
+    ),
+  )
+  assert_eq(r_err.status, 500)
+  should_fail.val = false
+  let r_alice = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/pay",
+      headers=@http.Headers::Headers(entries=[
+        ("idempotency-key", "k-same"),
+        ("authorization", "Bearer alice"),
+      ]),
+      body=@http.Body::Text("{}"),
+    ),
+  )
+  assert_eq(r_alice.status, 201)
+  assert_eq(r_alice.body.read_all_text(), "paid:Bearer alice:2")
+
+  // 2. Different Authorization header with same Idempotency-Key must NOT receive Alice's cached response!
+  let r_bob = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/pay",
+      headers=@http.Headers::Headers(entries=[
+        ("idempotency-key", "k-same"),
+        ("authorization", "Bearer bob"),
+      ]),
+      body=@http.Body::Text("{}"),
+    ),
+  )
+  assert_eq(r_bob.status, 201)
+  assert_eq(r_bob.body.read_all_text(), "paid:Bearer bob:3")
+
+  // 3. Cancellation mid-handler releases in-flight lock cleanly via ctx.on_cleanup
+  let timed_out = @async.with_timeout_opt(25, () => {
+    app.fetch(
+      @http.Request::Request(
+        meth=@http.Method::Post,
+        url="http://localhost/slow",
+        headers=@http.Headers::Headers(entries=[("idempotency-key", "k-cancel")]),
+        body=@http.Body::Text("{}"),
+      ),
+    )
+  })
+  assert_true(timed_out is None)
+  // Retry immediately succeeds instead of deadlocking on leaked in-flight lock
+  let r_after = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/pay",
+      headers=@http.Headers::Headers(entries=[("idempotency-key", "k-cancel")]),
+      body=@http.Body::Text("{}"),
+    ),
+  )
+  assert_eq(r_after.status, 201)
+}
+
+///|
+async test "CircuitBreaker caps concurrent HalfOpen probes via half_open_max_calls" {
+  let clock = @runtime.FixedClock::FixedClock(
+    start_micros=1000000L,
+    step_micros=0L,
+  )
+  let cb = @ciallo_resilience.CircuitBreaker::CircuitBreaker(
+    clock~,
+    config=@ciallo_resilience.CircuitBreakerConfig::CircuitBreakerConfig(
+      failure_threshold=1,
+      reset_timeout_ms=1000L,
+      half_open_max_calls=1,
+    ),
+  )
+  // Trip breaker to Open
+  ignore(
+    cb.execute(() => {
+      raise Failure::Failure("boom")
+      ""
+    }),
+  ) catch {
+    _ => ()
+  }
+  assert_eq(cb.state(), @ciallo_resilience.CircuitState::Open)
+  // Advance to HalfOpen
+  clock.advance(2_000_000L)
+  assert_eq(cb.state(), @ciallo_resilience.CircuitState::HalfOpen)
+
+  // Launch 3 concurrent calls in HalfOpen -> only 1 probe runs, 2 fail fast with CircuitOpen
+  let ran = Ref(0)
+  let rejected = Ref(0)
+  @async.with_task_group(group => {
+    for _ in 0..<3 {
+      group.spawn_bg(() => {
+        ignore(
+          cb.execute(() => {
+            ran.val = ran.val + 1
+            @async.sleep(30)
+            "ok"
+          }),
+        ) catch {
+          @ciallo_resilience.ResilienceError::CircuitOpen(..) =>
+            rejected.val = rejected.val + 1
+          _ => ()
+        }
+      })
+    }
+  })
+  assert_eq(ran.val, 1)
+  assert_eq(rejected.val, 2)
+  assert_eq(cb.state(), @ciallo_resilience.CircuitState::Closed)
+}

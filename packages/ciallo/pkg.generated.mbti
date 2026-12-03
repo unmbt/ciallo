@@ -144,6 +144,8 @@ pub using @http {type SseEvent}
 
 pub using @http {type StreamError}
 
+pub using @runtime {type SystemClock}
+
 pub using @runtime {type TraceContext}
 
 pub using @core {type TraceEvent}

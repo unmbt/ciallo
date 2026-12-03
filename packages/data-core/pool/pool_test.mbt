@@ -108,3 +108,56 @@ async test "Pool cancels waiting task cleanly without leaking slots" {
   pool.close()
   assert_eq(closed.val, 1)
 }
+
+///|
+async test "Pool enforces unified acquire_timeout_ms on slow connect and maintains min_idle via warm_up and eviction" {
+  // 1. Slow connect exceeding acquire_timeout_ms must fail promptly with PoolExhausted
+  let slow_pool : @pool.Pool[Int32] = @pool.Pool::Pool(
+    config=@pool.PoolConfig::PoolConfig(
+      max_connections=2,
+      acquire_timeout_ms=40,
+    ),
+    connect=() => {
+      @async.sleep(300)
+      1
+    },
+    close=_ => (),
+  )
+  let t0 = @async.now()
+  let caught_timeout = try {
+    ignore(slow_pool.with_conn(l => l.conn()))
+    false
+  } catch {
+    @codec.DataError::PoolExhausted(timeout_ms=40) => true
+    _ => false
+  }
+  assert_true(caught_timeout)
+  assert_true(@async.now() - t0 < 200L)
+  assert_eq(slow_pool.stats().total, 0)
+  slow_pool.close()
+
+  // 2. warm_up & taint eviction replenish idle up to min_idle
+  let seq : Ref[Int32] = { val: 0, }
+  let warm_pool : @pool.Pool[Int32] = @pool.Pool::Pool(
+    config=@pool.PoolConfig::PoolConfig(
+      max_connections=4,
+      min_idle=2,
+      acquire_timeout_ms=200,
+    ),
+    connect=() => {
+      seq.val += 1
+      seq.val
+    },
+    close=_ => (),
+  )
+  warm_pool.warm_up()
+  assert_eq(warm_pool.stats().idle, 2)
+  ignore(
+    warm_pool.with_conn(lease => {
+      lease.mark_tainted()
+      lease.conn()
+    }),
+  )
+  assert_eq(warm_pool.stats().idle, 2)
+  warm_pool.close()
+}

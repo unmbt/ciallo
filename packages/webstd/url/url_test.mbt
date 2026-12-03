@@ -58,3 +58,37 @@ test "percent_decode and decode_query_component reject null byte and malformed U
     _ => fail("expected InvalidPercentEncoding")
   }
 }
+
+///|
+test "Url splits hostname and port including IPv6 brackets and default port normalization" {
+  let u1 = @url.Url::parse("http://localhost:8080/api")
+  assert_eq(u1.hostname(), "localhost")
+  assert_eq(u1.port(), "8080")
+
+  let u2 = @url.Url::parse("http://example.com:80/default")
+  assert_eq(u2.hostname(), "example.com")
+  assert_eq(u2.port(), "")
+  assert_eq(u2.host, "example.com")
+
+  let u3 = @url.Url::parse("https://[::1]:8443/v1")
+  assert_eq(u3.hostname(), "[::1]")
+  assert_eq(u3.port(), "8443")
+
+  let u4 = @url.Url::parse("https://[2001:db8::1]:443/v1")
+  assert_eq(u4.hostname(), "[2001:db8::1]")
+  assert_eq(u4.port(), "")
+
+  try @url.Url::parse("http://::1:8080/bad") catch {
+    @url.UrlError::InvalidUrl(_) => ()
+    other => fail("expected InvalidUrl, got \{Repr(other)}")
+  } noraise {
+    _ => fail("expected InvalidUrl for unbracketed IPv6")
+  }
+
+  try @url.Url::parse("http://localhost:99999/bad") catch {
+    @url.UrlError::InvalidUrl(_) => ()
+    other => fail("expected InvalidUrl, got \{Repr(other)}")
+  } noraise {
+    _ => fail("expected InvalidUrl for port > 65535")
+  }
+}
