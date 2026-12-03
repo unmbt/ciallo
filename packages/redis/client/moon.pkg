@@ -1,6 +1,7 @@
 import {
   "moonbitlang/core/async",
   "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/json",
   "unmbt/ciallo-data/codec",
   "unmbt/ciallo-data/telemetry",
   "unmbt/ciallo-redis/resp",
@@ -11,6 +12,11 @@ import {
   "moonbitlang/core/async/socket",
 }
 
+#cfg(target = "js")
+import {
+  "moonbitlang/core/async/js_async",
+}
+
 import {
   "moonbitlang/core/string",
   "unmbt/ciallo-redis/client",
@@ -19,8 +25,14 @@ import {
 supported_targets = "-all+native+js+wasm"
 
 options(
+  "allow-experimental-packages": [
+    "moonbitlang/core/async",
+    "moonbitlang/core/async/socket",
+    "moonbitlang/core/async/js_async",
+  ],
   targets: {
     "tcp_transport.mbt": [ "native", "wasm" ],
     "tcp_transport_js.mbt": [ "js" ],
+    "tcp_transport_js_test.mbt": [ "js" ],
   },
 )

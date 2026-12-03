@@ -21,22 +21,19 @@ test "diff_schemas generates up.sql and down.sql for table creation and column a
   let prev = @migrate.SchemaSnapshot::empty()
   let next : @migrate.SchemaSnapshot = {
     tables: [
-      {
-        name: "users",
-        columns: [
-          @migrate.ColumnDef::ColumnDef(
-            name="id",
-            sql_type="BIGINT",
-            primary_key=true,
-            auto_increment=true,
-          ),
-          @migrate.ColumnDef::ColumnDef(
-            name="email",
-            sql_type="TEXT",
-            unique=true,
-          ),
-        ],
-      },
+      @migrate.TableDef::TableDef(name="users", columns=[
+        @migrate.ColumnDef::ColumnDef(
+          name="id",
+          sql_type="BIGINT",
+          primary_key=true,
+          auto_increment=true,
+        ),
+        @migrate.ColumnDef::ColumnDef(
+          name="email",
+          sql_type="TEXT",
+          unique=true,
+        ),
+      ]),
     ],
   }
   let d1 = @migrate.diff_schemas(
@@ -51,27 +48,24 @@ test "diff_schemas generates up.sql and down.sql for table creation and column a
 
   let next2 : @migrate.SchemaSnapshot = {
     tables: [
-      {
-        name: "users",
-        columns: [
-          @migrate.ColumnDef::ColumnDef(
-            name="id",
-            sql_type="BIGINT",
-            primary_key=true,
-            auto_increment=true,
-          ),
-          @migrate.ColumnDef::ColumnDef(
-            name="email",
-            sql_type="TEXT",
-            unique=true,
-          ),
-          @migrate.ColumnDef::ColumnDef(
-            name="bio",
-            sql_type="TEXT",
-            nullable=true,
-          ),
-        ],
-      },
+      @migrate.TableDef::TableDef(name="users", columns=[
+        @migrate.ColumnDef::ColumnDef(
+          name="id",
+          sql_type="BIGINT",
+          primary_key=true,
+          auto_increment=true,
+        ),
+        @migrate.ColumnDef::ColumnDef(
+          name="email",
+          sql_type="TEXT",
+          unique=true,
+        ),
+        @migrate.ColumnDef::ColumnDef(
+          name="bio",
+          sql_type="TEXT",
+          nullable=true,
+        ),
+      ]),
     ],
   }
   let d2 = @migrate.diff_schemas(

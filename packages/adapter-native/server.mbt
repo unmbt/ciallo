@@ -394,7 +394,10 @@ async fn handle_single_request(
     socket_ip,
     options.trust_proxy,
   )
-  let req_env = base_env.with_binding(@core.remote_addr_key, remote_str)
+  let ws_slot = @runtime.WsUpgradeSlot::WsUpgradeSlot()
+  let req_env = base_env
+    .with_binding(@core.remote_addr_key, remote_str)
+    .with_binding(@runtime.ws_upgrade_slot_key, ws_slot)
   let has_body = request_may_have_body(req_headers)
   let body_eof : Ref[Bool] = { val: !has_body, }
   let body_aborted : Ref[Bool] = { val: false, }
@@ -457,6 +460,21 @@ async fn handle_single_request(
             }
           None => app.fetch(web_req, env=req_env, exec_ctx~)
         }
+    }
+
+    // First-class App::ws upgrade path: route passed all pipeline guards and returned 101
+    if resp.status == 101 {
+      match ws_slot.take() {
+        Some(ws_cb) => {
+          let ws = @std_ws.Conn::from_http_server(req_hdr, conn)
+          let wrapped : NativeWsConn = { conn: ws, }
+          defer wrapped.close()
+          ws_cb(wrapped as &@runtime.WsPeer)
+          force_close = true
+          return
+        }
+        None => ()
+      }
     }
 
     // Early-abort unread-body DoS defense + error/shutdown close policy

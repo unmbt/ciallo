@@ -1,0 +1,438 @@
+///|
+/// JavaScript target bridge for PostgreSQL (`pg`, `@neondatabase/serverless`, and Cloudflare Hyperdrive)
+/// plus default socket connector fallback.
+
+///|
+async fn open_default_pg_transport(
+  config : PgConfig,
+) -> &PgTransport raise @codec.DataError {
+  @async.pause()
+  raise @codec.DataError::ConnectionFailed(
+    "raw TCP PostgreSQL transport is unavailable on JS target for \{config.host}:\{config.port}; use JsPgDriver::JsPgDriver(...) with pg / Neon / Hyperdrive or PgDriver::with_connector",
+  )
+}
+
+///|
+async fn send_default_cancel_request(
+  _config : PgConfig,
+  _process_id : Int32,
+  _secret_key : Int32,
+) -> Unit {
+  @async.pause()
+}
+
+///|
+pub fn default_pg_connector() -> PgConnector {
+  PgConnector::PgConnector(
+    open=open_default_pg_transport,
+    cancel=send_default_cancel_request,
+  )
+}
+
+///|
+/// External JavaScript PostgreSQL client or pool handle (`pg.Pool`, `pg.Client`, Neon `Pool`/`Client`).
+#external
+pub type JsPgClient
+
+///|
+extern "js" fn js_pg_query(
+  client : JsPgClient,
+  sql : String,
+  params_json : String,
+) -> @js_async.Promise[String] =
+  #| (client, sql, paramsJson) => {
+  #|   const decodeParams = (raw) => {
+  #|     const arr = JSON.parse(raw);
+  #|     return arr.map((p) => {
+  #|       if (p === null || p.t === "null") return null;
+  #|       if (p.t === "bool") return !!p.v;
+  #|       if (p.t === "i32" || p.t === "f64") return p.v;
+  #|       if (p.t === "i64") return String(p.v);
+  #|       if (p.t === "text") return p.v;
+  #|       if (p.t === "json") return JSON.parse(p.v);
+  #|       if (p.t === "bytes") {
+  #|         const bin = atob(p.v);
+  #|         const u8 = new Uint8Array(bin.length);
+  #|         for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  #|         return u8;
+  #|       }
+  #|       return p.v;
+  #|     });
+  #|   };
+  #|   const normalizeCell = (v) => {
+  #|     if (v === null || v === undefined) return { t: "null" };
+  #|     if (typeof v === "boolean") return { t: "bool", v };
+  #|     if (typeof v === "bigint") return { t: "i64", v: v.toString() };
+  #|     if (typeof v === "number") {
+  #|       if (Number.isInteger(v) && v >= -2147483648 && v <= 2147483647) {
+  #|         return { t: "i32", v };
+  #|       }
+  #|       if (Number.isInteger(v) && Number.isSafeInteger(v)) {
+  #|         return { t: "i64", v: String(v) };
+  #|       }
+  #|       return { t: "f64", v };
+  #|     }
+  #|     if (v instanceof Uint8Array) {
+  #|       let bin = "";
+  #|       for (let i = 0; i < v.length; i++) bin += String.fromCharCode(v[i]);
+  #|       return { t: "bytes", v: btoa(bin) };
+  #|     }
+  #|     if (typeof v === "string") return { t: "text", v };
+  #|     if (v instanceof Date) return { t: "text", v: v.toISOString() };
+  #|     return { t: "json", v };
+  #|   };
+  #|   return (async () => {
+  #|     try {
+  #|       const args = decodeParams(paramsJson);
+  #|       const res = await client.query(sql, args);
+  #|       const fields = Array.isArray(res?.fields) ? res.fields.map((f) => String(f.name)) : null;
+  #|       const rows = Array.isArray(res?.rows) ? res.rows.map((r) => {
+  #|         const cols = fields || Object.keys(r || {});
+  #|         const vals = cols.map((c) => normalizeCell(r[c]));
+  #|         return { cols, vals };
+  #|       }) : [];
+  #|       return JSON.stringify({
+  #|         ok: true,
+  #|         rowCount: typeof res?.rowCount === "number" ? res.rowCount : rows.length,
+  #|         rows,
+  #|       });
+  #|     } catch (e) {
+  #|       return JSON.stringify({
+  #|         ok: false,
+  #|         code: String(e?.code ?? "PG_JS_ERROR"),
+  #|         constraint: e?.constraint ? String(e.constraint) : "",
+  #|         detail: e?.detail ? String(e.detail) : "",
+  #|         message: String(e?.message ?? e),
+  #|       });
+  #|     }
+  #|   })();
+  #| }
+
+///|
+extern "js" fn js_pg_connect_tx_client(
+  pool : JsPgClient,
+) -> @js_async.Promise[JsPgClient] =
+  #| async (pool) => (typeof pool.connect === "function" ? await pool.connect() : pool)
+
+///|
+extern "js" fn js_pg_release_tx_client(
+  pool : JsPgClient,
+  client : JsPgClient,
+  destroy : Bool,
+) -> Unit =
+  #| (pool, client, destroy) => {
+  #|   if (client && client !== pool && typeof client.release === "function") {
+  #|     try { client.release(destroy ? true : undefined); } catch (_) {}
+  #|   }
+  #| }
+
+///|
+fn encode_js_params(params : Array[@orm_schema.SqlValue]) -> String {
+  let items : Array[Json] = []
+  for p in params {
+    let obj : Map[String, Json] = Map([])
+    match p {
+      @orm_schema.SqlValue::Null => obj["t"] = Json::string("null")
+      @orm_schema.SqlValue::Bool(b) => {
+        obj["t"] = Json::string("bool")
+        obj["v"] = Json::boolean(b)
+      }
+      @orm_schema.SqlValue::Int32(n) => {
+        obj["t"] = Json::string("i32")
+        obj["v"] = Json::number(n.to_double())
+      }
+      @orm_schema.SqlValue::Int64(n) => {
+        obj["t"] = Json::string("i64")
+        obj["v"] = Json::string(n.to_string())
+      }
+      @orm_schema.SqlValue::Double(d) => {
+        obj["t"] = Json::string("f64")
+        obj["v"] = Json::number(d)
+      }
+      @orm_schema.SqlValue::Text(s) => {
+        obj["t"] = Json::string("text")
+        obj["v"] = Json::string(s)
+      }
+      @orm_schema.SqlValue::Bytes(b) => {
+        obj["t"] = Json::string("bytes")
+        obj["v"] = Json::string(@base64.encode(b[:]))
+      }
+      @orm_schema.SqlValue::Json(j) => {
+        obj["t"] = Json::string("json")
+        obj["v"] = Json::string(j.stringify())
+      }
+    }
+    items.push(Json::object(obj))
+  }
+  Json::array(items).stringify()
+}
+
+///|
+fn decode_js_cell(j : Json) -> @orm_schema.SqlValue {
+  match j {
+    Object(m) =>
+      match m.get("t") {
+        Some(String("null")) => @orm_schema.SqlValue::Null
+        Some(String("bool")) =>
+          match m.get("v") {
+            Some(True) => @orm_schema.SqlValue::Bool(true)
+            _ => @orm_schema.SqlValue::Bool(false)
+          }
+        Some(String("i32")) =>
+          match m.get("v") {
+            Some(Number(n, ..)) => @orm_schema.SqlValue::Int32(n.to_int())
+            _ => @orm_schema.SqlValue::Int32(0)
+          }
+        Some(String("i64")) =>
+          match m.get("v") {
+            Some(String(s)) =>
+              @orm_schema.SqlValue::Int64(
+                @string.parse_int64(s) catch {
+                  _ => 0L
+                },
+              )
+            Some(Number(n, ..)) => @orm_schema.SqlValue::Int64(n.to_int64())
+            _ => @orm_schema.SqlValue::Int64(0L)
+          }
+        Some(String("f64")) =>
+          match m.get("v") {
+            Some(Number(n, ..)) => @orm_schema.SqlValue::Double(n)
+            _ => @orm_schema.SqlValue::Double(0.0)
+          }
+        Some(String("text")) =>
+          match m.get("v") {
+            Some(String(s)) => @orm_schema.SqlValue::Text(s)
+            _ => @orm_schema.SqlValue::Text("")
+          }
+        Some(String("bytes")) =>
+          match m.get("v") {
+            Some(String(b64)) => {
+              let b = @base64.decode(b64[:]) catch { _ => b"" }
+              @orm_schema.SqlValue::Bytes(b)
+            }
+            _ => @orm_schema.SqlValue::Bytes(b"")
+          }
+        Some(String("json")) =>
+          match m.get("v") {
+            Some(v) => @orm_schema.SqlValue::Json(v)
+            None => @orm_schema.SqlValue::Null
+          }
+        _ => @orm_schema.SqlValue::Json(j)
+      }
+    _ => @orm_schema.SqlValue::Null
+  }
+}
+
+///|
+async fn run_js_pg_query(
+  client : JsPgClient,
+  sql : String,
+  params : Array[@orm_schema.SqlValue],
+) -> (Array[@orm_schema.SqlRow], Int64) raise @codec.DataError {
+  let raw = js_pg_query(client, sql, encode_js_params(params)).wait() catch {
+    err =>
+      raise @codec.DataError::ConnectionFailed("JS PG query rejected: \{err}")
+  }
+  let parsed = @json.parse(raw) catch {
+    err =>
+      raise @codec.DataError::ProtocolError(
+        "invalid JS PG JSON response: \{err}",
+      )
+  }
+  match parsed {
+    Object(map) => {
+      if map.get("ok") != Some(Json::boolean(true)) {
+        let code = match map.get("code") {
+          Some(String(s)) => s
+          _ => "PG_JS_ERROR"
+        }
+        let message = match map.get("message") {
+          Some(String(s)) => s
+          _ => "unknown JS PG error"
+        }
+        let constraint = match map.get("constraint") {
+          Some(String(s)) if !s.is_empty() => Some(s)
+          _ => None
+        }
+        let detail = match map.get("detail") {
+          Some(String(s)) if !s.is_empty() => Some(s)
+          _ => None
+        }
+        raise @proto.map_pg_error({
+          severity: "ERROR",
+          code,
+          message,
+          detail,
+          constraint,
+          table: None,
+        })
+      }
+      let row_count : Int64 = match map.get("rowCount") {
+        Some(Number(n, ..)) => n.to_int64()
+        _ => 0L
+      }
+      let out : Array[@orm_schema.SqlRow] = []
+      match map.get("rows") {
+        Some(Array(rows)) =>
+          for r in rows {
+            match r {
+              Object(rm) => {
+                let cols : Array[String] = []
+                let vals : Array[@orm_schema.SqlValue] = []
+                match rm.get("cols") {
+                  Some(Array(cs)) =>
+                    for c in cs {
+                      match c {
+                        String(name) => cols.push(name)
+                        _ => cols.push("")
+                      }
+                    }
+                  _ => ()
+                }
+                match rm.get("vals") {
+                  Some(Array(vs)) =>
+                    for v in vs {
+                      vals.push(decode_js_cell(v))
+                    }
+                  _ => ()
+                }
+                out.push(@orm_schema.SqlRow::SqlRow(columns=cols, values=vals))
+              }
+              _ => ()
+            }
+          }
+        _ => ()
+      }
+      (out, row_count)
+    }
+    _ =>
+      raise @codec.DataError::ProtocolError("expected JSON object from JS PG")
+  }
+}
+
+///|
+/// JavaScript PostgreSQL `SqlDriver` bridging `pg`, `@neondatabase/serverless`, and Hyperdrive.
+pub struct JsPgDriver {
+  priv client : JsPgClient
+}
+
+///|
+pub fn JsPgDriver::JsPgDriver(client : JsPgClient) -> JsPgDriver {
+  { client, }
+}
+
+///|
+priv struct JsPgTx {
+  pool : JsPgClient
+  client : JsPgClient
+  mut closed : Bool
+}
+
+///|
+impl @driver.SqlTx for JsPgTx with fn dialect(_self) -> @dialect.DialectKind {
+  @dialect.DialectKind::Postgres
+}
+
+///|
+impl @driver.SqlTx for JsPgTx with fn query_rows(self, sql, params) -> Array[
+  @orm_schema.SqlRow,
+] raise @codec.DataError {
+  if self.closed {
+    raise @codec.DataError::TxAlreadyClosed
+  }
+  let (rows, _) = run_js_pg_query(self.client, sql, params)
+  rows
+}
+
+///|
+impl @driver.SqlTx for JsPgTx with fn execute(self, sql, params) -> @driver.ExecResult raise @codec.DataError {
+  if self.closed {
+    raise @codec.DataError::TxAlreadyClosed
+  }
+  let (_, count) = run_js_pg_query(self.client, sql, params)
+  @driver.ExecResult::ExecResult(rows_affected=count)
+}
+
+///|
+impl @driver.SqlTx for JsPgTx with fn savepoint(self, name) -> Unit raise @codec.DataError {
+  if self.closed {
+    raise @codec.DataError::TxAlreadyClosed
+  }
+  let safe = validate_pg_ident(name)
+  ignore(run_js_pg_query(self.client, "SAVEPOINT \{safe}", []))
+}
+
+///|
+impl @driver.SqlTx for JsPgTx with fn release_savepoint(self, name) -> Unit raise @codec.DataError {
+  if self.closed {
+    raise @codec.DataError::TxAlreadyClosed
+  }
+  let safe = validate_pg_ident(name)
+  ignore(run_js_pg_query(self.client, "RELEASE SAVEPOINT \{safe}", []))
+}
+
+///|
+impl @driver.SqlTx for JsPgTx with fn rollback_to_savepoint(self, name) -> Unit raise @codec.DataError {
+  if self.closed {
+    raise @codec.DataError::TxAlreadyClosed
+  }
+  let safe = validate_pg_ident(name)
+  ignore(run_js_pg_query(self.client, "ROLLBACK TO SAVEPOINT \{safe}", []))
+}
+
+///|
+impl @driver.SqlTx for JsPgTx with fn commit(self) -> Unit raise @codec.DataError {
+  if self.closed {
+    raise @codec.DataError::TxAlreadyClosed
+  }
+  self.closed = true
+  let clean = Ref(false)
+  defer js_pg_release_tx_client(self.pool, self.client, !clean.val)
+  ignore(run_js_pg_query(self.client, "COMMIT", []))
+  clean.val = true
+}
+
+///|
+impl @driver.SqlTx for JsPgTx with fn rollback(self) -> Unit raise @codec.DataError {
+  if self.closed {
+    return
+  }
+  self.closed = true
+  let clean = Ref(false)
+  defer js_pg_release_tx_client(self.pool, self.client, !clean.val)
+  ignore(run_js_pg_query(self.client, "ROLLBACK", []))
+  clean.val = true
+}
+
+///|
+pub impl @driver.SqlDriver for JsPgDriver with fn dialect(_self) -> @dialect.DialectKind {
+  @dialect.DialectKind::Postgres
+}
+
+///|
+pub impl @driver.SqlDriver for JsPgDriver with fn query_rows(self, sql, params) -> Array[
+  @orm_schema.SqlRow,
+] raise @codec.DataError {
+  let (rows, _) = run_js_pg_query(self.client, sql, params)
+  rows
+}
+
+///|
+pub impl @driver.SqlDriver for JsPgDriver with fn execute(self, sql, params) -> @driver.ExecResult raise @codec.DataError {
+  let (_, count) = run_js_pg_query(self.client, sql, params)
+  @driver.ExecResult::ExecResult(rows_affected=count)
+}
+
+///|
+pub impl @driver.SqlDriver for JsPgDriver with fn begin_tx(self) -> &@driver.SqlTx raise @codec.DataError {
+  let tx_client = js_pg_connect_tx_client(self.client).wait() catch {
+    err =>
+      raise @codec.DataError::ConnectionFailed(
+        "failed to checkout JS PG transaction client: \{err}",
+      )
+  }
+  errdefer js_pg_release_tx_client(self.client, tx_client, true)
+  ignore(run_js_pg_query(tx_client, "BEGIN", []))
+  let tx : JsPgTx = { pool: self.client, client: tx_client, closed: false, }
+  tx as &@driver.SqlTx
+}

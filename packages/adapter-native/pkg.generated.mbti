@@ -10,6 +10,8 @@ import {
 }
 
 // Values
+pub fn native_http_client(timeout_ms? : Int32, max_response_bytes? : Int64, max_redirects? : Int32) -> NativeHttpClient
+
 pub async fn serve(@core.App, options? : NativeServerOptions, env? : @runtime.Env, on_listen? : (Int32) -> Unit) -> Unit
 
 pub async fn serve_with_ws(@core.App, ws_routes~ : Map[String, async (NativeWsConn) -> Unit], options? : NativeServerOptions, env? : @runtime.Env, on_listen? : (Int32) -> Unit) -> Unit
@@ -17,6 +19,11 @@ pub async fn serve_with_ws(@core.App, ws_routes~ : Map[String, async (NativeWsCo
 // Errors
 
 // Types and methods
+pub struct NativeHttpClient {
+  // private fields
+}
+pub impl @runtime.HttpClient for NativeHttpClient
+
 #derive(Eq, @debug.Debug)
 pub(all) struct NativeServerOptions {
   host : String
@@ -37,6 +44,7 @@ pub struct NativeWsConn {
 pub fn NativeWsConn::close(Self) -> Unit
 pub async fn NativeWsConn::recv(Self) -> @http.WsMessage? raise @http.WsError
 pub async fn NativeWsConn::send(Self, @http.WsMessage) -> Unit raise @http.WsError
+pub impl @runtime.WsPeer for NativeWsConn
 
 // Type aliases
 pub type NativeWsHandler = async (NativeWsConn) -> Unit

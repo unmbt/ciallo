@@ -10,9 +10,11 @@ pub using @resp {
 ///|
 pub using @client {
   trait RedisTransport,
+  type HttpPostFn,
   type RedisConfig,
   type RedisClient,
   type RedisPubSub,
+  type UpstashHttpTransport,
   type TypedCmd,
   cmd_get,
   cmd_set,

@@ -42,6 +42,7 @@ pub(all) struct ProviderSpec {
   fn_name : String
   is_async : Bool
   params : Array[(String, String)]
+  labelled_params : Array[Bool]
   return_type : String
 }
 

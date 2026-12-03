@@ -1,0 +1,37 @@
+import {
+  "moonbitlang/core/async",
+  "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-data/pool",
+  "unmbt/ciallo-orm/dialect",
+  "unmbt/ciallo-orm/driver",
+  "unmbt/ciallo-orm/schema" @orm_schema,
+}
+
+#cfg(target = "native")
+import {
+  "moonbitlang/core/encoding/utf8",
+}
+
+#cfg(target = "js")
+import {
+  "moonbitlang/core/async/js_async",
+  "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/json",
+  "moonbitlang/core/string",
+}
+
+import {
+  "unmbt/ciallo-driver-sqlite" @sqlite,
+  "unmbt/ciallo-orm/query",
+} for "test"
+
+supported_targets = "-all+native+js"
+
+options(
+  "allow-experimental-packages": [
+    "moonbitlang/core/async",
+    "moonbitlang/core/async/js_async",
+  ],
+  "native-stub": [ "sqlite/sqlite_stub.c", "sqlite/sqlite3.c" ],
+  targets: { "native_conn.mbt": [ "native" ], "js_conn.mbt": [ "js" ] },
+)

@@ -10,6 +10,8 @@ import {
 // Values
 pub fn parse_traceparent(StringView) -> TraceContext?
 
+pub let ws_upgrade_slot_key : ContextKey[WsUpgradeSlot]
+
 // Errors
 #non_exhaustive
 #derive(Eq, @debug.Debug)
@@ -109,7 +111,16 @@ pub fn TraceContext::child_span(Self, &Clock) -> Self
 pub fn TraceContext::new_root(&Clock) -> Self
 pub fn TraceContext::to_traceparent(Self) -> String
 
+pub struct WsUpgradeSlot {
+  // private fields
+}
+pub fn WsUpgradeSlot::WsUpgradeSlot() -> Self
+pub fn WsUpgradeSlot::is_set(Self) -> Bool
+pub fn WsUpgradeSlot::set(Self, async (&WsPeer) -> Unit) -> Unit
+pub fn WsUpgradeSlot::take(Self) -> (async (&WsPeer) -> Unit)?
+
 // Type aliases
+pub type WsUpgradeCallback = async (&WsPeer) -> Unit
 
 // Traits
 pub(open) trait Clock {
@@ -136,4 +147,10 @@ pub(open) trait Lifecycle {
   fn lifecycle_name(Self) -> String
   async fn on_start(Self) -> Unit
   async fn on_stop(Self) -> Unit
+}
+
+pub(open) trait WsPeer {
+  async fn recv(Self) -> @http.WsMessage? raise @http.WsError
+  async fn send(Self, @http.WsMessage) -> Unit raise @http.WsError
+  async fn close(Self, code? : @http.WsCloseCode, reason? : String) -> Unit
 }

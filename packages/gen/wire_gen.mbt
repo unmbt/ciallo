@@ -1,4 +1,7 @@
 ///|
+/// Compile-time zero-reflection DI (`#ciallo.provider`) generator powered by `moonbitlang/parser` AST.
+
+///|
 #derive(Debug, Eq)
 pub(all) struct ProviderSpec {
   file : String
@@ -6,6 +9,7 @@ pub(all) struct ProviderSpec {
   fn_name : String
   is_async : Bool
   params : Array[(String, String)]
+  labelled_params : Array[Bool]
   return_type : String
 }
 
@@ -18,93 +22,18 @@ fn is_wire_ignored_file(path : String) -> Bool {
 }
 
 ///|
-fn parse_provider_fn_sig(
-  header : String,
-  file : String,
-  line : Int32,
-) -> ProviderSpec raise GenError {
-  let trimmed = header.trim().to_owned()
-  let is_async = trimmed.contains("async fn ")
-  let fn_idx = match trimmed.find("fn ") {
-    Some(idx) => idx + 3
-    None =>
-      raise GenError::InvalidSource(
-        file~,
-        line~,
-        message="expected fn declaration after #ciallo.provider",
-      )
-  }
-  let rest = trimmed[fn_idx:].to_owned()
-  let lparen = match rest.find("(") {
-    Some(idx) => idx
-    None =>
-      raise GenError::InvalidSource(
-        file~,
-        line~,
-        message="missing '(' in #ciallo.provider function signature",
-      )
-  }
-  let rparen = match rest.find(")") {
-    Some(idx) => idx
-    None =>
-      raise GenError::InvalidSource(
-        file~,
-        line~,
-        message="missing ')' in #ciallo.provider function signature",
-      )
-  }
-  let fn_name = rest[:lparen].trim().to_owned()
-  let params_raw = rest[lparen + 1:rparen].trim().to_owned()
-  let params : Array[(String, String)] = []
-  if !params_raw.is_empty() {
-    for part in params_raw.split(",") {
-      let p = part.trim().to_owned()
-      if p.is_empty() {
-        continue
-      }
-      match p.find(":") {
-        Some(c) => {
-          let pname = p[:c].trim().to_owned()
-          let pty = p[c + 1:].trim().to_owned()
-          let clean_pname = if pname.has_suffix("~") {
-            pname[:pname.length() - 1].to_owned()
-          } else {
-            pname
-          }
-          check_canonical_orm_type(pty, file, line)
-          params.push((clean_pname, pty))
-        }
-        None => ()
-      }
+fn has_provider_attr(attrs : Array[String]) -> Bool {
+  for a in attrs {
+    if a == "#ciallo.provider" || a.has_prefix("#ciallo.provider(") {
+      return true
     }
   }
-  let after_rparen = rest[rparen + 1:].to_owned()
-  let arrow = match after_rparen.find("->") {
-    Some(idx) => idx + 2
-    None =>
-      raise GenError::InvalidSource(
-        file~,
-        line~,
-        message="missing '-> ReturnType' in #ciallo.provider function '\{fn_name}'",
-      )
-  }
-  let ret_tail = after_rparen[arrow:].trim().to_owned()
-  let mut ret_end = ret_tail.length()
-  match ret_tail.find("{") {
-    Some(idx) => if idx < ret_end { ret_end = idx }
-    None => ()
-  }
-  match ret_tail.find(" raise") {
-    Some(idx) => if idx < ret_end { ret_end = idx }
-    None => ()
-  }
-  let return_type = ret_tail[:ret_end].trim().to_owned()
-  check_canonical_orm_type(return_type, file, line)
-  { file, line, fn_name, is_async, params, return_type, }
+  false
 }
 
 ///|
-/// 确定性按文件字典序扫描包内所有 #ciallo.provider 函数（自动跳过 *_test.mbt 与 *.gen.mbt）
+/// Scans all `#ciallo.provider` functions across package files using `moonbitlang/parser` AST
+/// (deterministically ordered by filename; automatically skips `*_test.mbt` and generated files).
 pub fn parse_wire_providers(
   files : Array[(String, String)],
 ) -> Array[ProviderSpec] raise GenError {
@@ -116,59 +45,108 @@ pub fn parse_wire_providers(
     if is_wire_ignored_file(file) {
       continue
     }
-    let lines : Array[String] = []
-    for l in src.split("\n") {
-      lines.push(l.trim_end().to_owned())
-    }
-    let mut i = 0
-    while i < lines.length() {
-      let t = lines[i].trim().to_owned()
-      if t == "#ciallo.provider" || t.has_prefix("#ciallo.provider(") {
-        let mut j = i + 1
-        while j < lines.length() {
-          let lt = lines[j].trim().to_owned()
-          if lt.is_empty() || lt.has_prefix("///") || lt.has_prefix("//") {
-            j = j + 1
-          } else {
-            break
+    let impls = parse_mbt_ast(src, file)
+    for item in impls {
+      match item {
+        @syntax.Impl::TopFuncDef(fun_decl~, ..) => {
+          let attrs = collect_attr_strings(fun_decl.attrs, fun_decl.doc)
+          if !has_provider_attr(attrs) {
+            continue
           }
-        }
-        if j >= lines.length() {
-          raise GenError::InvalidSource(
-            file~,
-            line=i + 1,
-            message="expected function declaration after #ciallo.provider",
-          )
-        }
-        // 支持跨多行签名合并至包含 '{' 或 '->'
-        let sb = StringBuilder()
-        let mut k = j
-        while k < lines.length() {
-          sb.write_string(lines[k].trim().to_owned())
-          sb.write_char(' ')
-          if lines[k].contains("{") {
-            break
+          let line = fun_decl.loc.start.lnum
+          let fn_name = match fun_decl.type_name {
+            Some(tn) => "\{render_long_ident(tn.name)}::\{fun_decl.name.name}"
+            None => fun_decl.name.name
           }
-          k = k + 1
+          let is_async = fun_decl.is_async is Some(_)
+          let params : Array[(String, String)] = []
+          let labelled_params : Array[Bool] = []
+          match fun_decl.decl_params {
+            Some(plist) => {
+              let mut cur = plist
+              for ;; {
+                match cur {
+                  @list.List::Empty => break
+                  @list.List::More(p, tail~) => {
+                    let (binder_opt, ty_opt, is_labelled) : (
+                      @syntax.Binder?,
+                      @syntax.Type?,
+                      Bool,
+                    ) = match p {
+                      @syntax.Parameter::Positional(binder~, ty~) =>
+                        (Some(binder), ty, false)
+                      @syntax.Parameter::Labelled(binder~, ty~)
+                      | @syntax.Parameter::Optional(binder~, ty~, ..)
+                      | @syntax.Parameter::QuestionOptional(binder~, ty~) =>
+                        (Some(binder), ty, true)
+                      @syntax.Parameter::DiscardPositional(..) =>
+                        (None, None, false)
+                    }
+                    match binder_opt {
+                      Some(binder) =>
+                        match ty_opt {
+                          Some(t) => {
+                            check_syntax_type_canonical(
+                              t,
+                              file,
+                              line,
+                              as_unsupported=true,
+                            )
+                            params.push((binder.name, render_syntax_type(t)))
+                            labelled_params.push(is_labelled)
+                          }
+                          None =>
+                            raise GenError::InvalidSource(
+                              file~,
+                              line~,
+                              message="missing explicit type annotation on parameter '\{binder.name}' in #ciallo.provider '\{fn_name}'",
+                            )
+                        }
+                      None => ()
+                    }
+                    cur = tail
+                  }
+                }
+              }
+            }
+            None => ()
+          }
+          let return_type = match fun_decl.return_type {
+            Some(rt) => {
+              check_syntax_type_canonical(rt, file, line, as_unsupported=true)
+              render_syntax_type(rt)
+            }
+            None =>
+              raise GenError::InvalidSource(
+                file~,
+                line~,
+                message="missing '-> ReturnType' in #ciallo.provider function '\{fn_name}'",
+              )
+          }
+          out.push({
+            file,
+            line,
+            fn_name,
+            is_async,
+            params,
+            labelled_params,
+            return_type,
+          })
         }
-        out.push(parse_provider_fn_sig(sb.to_string(), file, j + 1))
-        i = k + 1
-        continue
+        _ => ()
       }
-      i = i + 1
     }
   }
   out
 }
 
 ///|
-/// 编译期静态 DI 依赖图拓扑排序 + 环依赖检测 + 零反射装配代码生成
+/// Compile-time static DI topological sort + cycle detection + zero-reflection container wiring.
 pub fn generate_wire_source(
   files : Array[(String, String)],
   wire_fn_name~ : String = "wire_container",
 ) -> String raise GenError {
   let providers = parse_wire_providers(files)
-  // 检测重复 Provider 返回类型
   let by_type : Map[String, Int32] = Map([])
   for idx in 0..<providers.length() {
     let p = providers[idx]
@@ -182,7 +160,6 @@ pub fn generate_wire_source(
     by_type[p.return_type] = idx
   }
 
-  // 构建邻接表 (dep -> dependents) 与入度，外部未提供类型自动升格为 wire 函数入参
   let n = providers.length()
   let indegree : FixedArray[Int32] = FixedArray::make(n, 0)
   let adj : Array[Array[Int32]] = []
@@ -210,7 +187,7 @@ pub fn generate_wire_source(
     }
   }
 
-  // Kahn 确定性拓扑排序（同入度按索引顺序出队）
+  // Deterministic Kahn topological sort
   let order : Array[Int32] = []
   let visited : FixedArray[Bool] = FixedArray::make(n, false)
   while order.length() < n {
@@ -222,7 +199,6 @@ pub fn generate_wire_source(
       }
     }
     if picked < 0 {
-      // 存在环依赖：收集所有剩余环上节点类型名给出精准诊断
       let cycle_types : Array[String] = []
       let mut first_file = "<wire>"
       let mut first_line : Int32 = 1
@@ -253,15 +229,13 @@ pub fn generate_wire_source(
   let sb = StringBuilder()
   sb.write_string("// Code generated by ciallo-gen wire. DO NOT EDIT.\n\n")
 
-  // 生成 WiredContainer 结构体
   sb.write_string("///|\npub(all) struct WiredContainer {\n")
   for p in providers {
-    let field_name = to_snake_case(p.return_type)
+    let field_name = sanitize_mbt_field_ident(to_snake_case(p.return_type))
     sb.write_string("  \{field_name} : \{p.return_type}\n")
   }
   sb.write_string("}\n\n")
 
-  // 生成装配函数
   let async_kw = if has_async { "async " } else { "" }
   let ext_sig = external_inputs.map(e => "\{e.0}~ : \{e.1}").join(", ")
   sb.write_string(
@@ -274,12 +248,18 @@ pub fn generate_wire_source(
   }
   for idx in order {
     let p = providers[idx]
-    let vname = "dep_\{to_snake_case(p.return_type)}"
+    let vname = "dep_\{sanitize_mbt_field_ident(to_snake_case(p.return_type))}"
     var_of_type[p.return_type] = vname
     let call_args : Array[String] = []
-    for param in p.params {
+    for i in 0..<p.params.length() {
+      let param = p.params[i]
       let arg_var = var_of_type.get(param.1).unwrap_or(param.0)
-      call_args.push(arg_var)
+      let is_lbl = i < p.labelled_params.length() && p.labelled_params[i]
+      if is_lbl {
+        call_args.push("\{param.0}=\{arg_var}")
+      } else {
+        call_args.push(arg_var)
+      }
     }
     let joined_args = call_args.join(", ")
     sb.write_string(
@@ -288,10 +268,31 @@ pub fn generate_wire_source(
   }
   sb.write_string("  {\n")
   for p in providers {
-    let field_name = to_snake_case(p.return_type)
+    let field_name = sanitize_mbt_field_ident(to_snake_case(p.return_type))
     let vname = "dep_\{field_name}"
     sb.write_string("    \{field_name}: \{vname},\n")
   }
   sb.write_string("  }\n}\n")
   sb.to_string()
+}
+
+///|
+fn sanitize_mbt_field_ident(raw : String) -> String {
+  let sb = StringBuilder()
+  for ch in raw {
+    let c = ch.to_int()
+    if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || ch == '_' {
+      sb.write_char(ch)
+    } else if c >= 65 && c <= 90 {
+      sb.write_char((c + 32).unsafe_to_char())
+    } else {
+      sb.write_char('_')
+    }
+  }
+  let s = sb.to_string()
+  if s.is_empty() {
+    "dep"
+  } else {
+    s
+  }
 }

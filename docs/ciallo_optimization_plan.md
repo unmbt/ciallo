@@ -33,16 +33,16 @@
   - [x] P0-4.6 `mcp` 连接级会话状态隔离（`McpSessionState`）、`App` 导出工具完整支持与自递归排除、Stdio 反向 RPC 超时与可靠入队
 
 ### P1 核心生态拼图补齐（Sprint 2–3）
-- [ ] P1-1.1 落地 `packages/driver-pg`（纯 MoonBit PG Wire v3 + SCRAM-SHA-256 + 预编译缓存 + 取消传播 + JS 桥接）
-- [ ] P1-1.2 落地 `packages/driver-sqlite`（Native `sqlite3` WAL C FFI + Node `node:sqlite` / Bun `bun:sqlite`）
-- [ ] P1-2.1 落地跨平台 `@runtime.HttpClient`（`adapter-native` `native_http_client` + `adapter-js` `fetch_http_client`）
-- [ ] P1-2.2 落地 `ciallo-redis` 全运行时传输适配（Node/Bun TCP + Edge Upstash HTTP Pipeline）
-- [ ] P1-3.1 `packages/adapter-wasi` 升级为标准 `wasi:http@0.2.0` 组件桥接
-- [ ] P1-3.2 将 WebSocket 升级为一等公民路由 `App::ws`（含 `adapter-native` 与 `adapter-js` Node/Bun/CF Workers 适配）
-- [ ] P1-3.3 补齐 `adapter-js` Cloudflare Queues (`to_queue_handler`) 与 Cron Triggers (`to_scheduled_handler`) 导出器
-- [ ] P1-4.1 `ciallo-gen` 引入 `moonbitlang/parser` 重构 `schema_gen`/`orm_gen`/`wire_gen`
-- [ ] P1-4.2 完善 `eden --target mbt` 强类型 RPC SDK 并增强 `eden --target ts`（CRLF、`AbortSignal`、连字符标识符）
-- [ ] P1-4.3 补全 `orm_gen` 全套 CRUD/分页/自定义外键/`#orm.sql`、`packages/migrate` 索引/外键/SQLite 重建表/`rollback_migrations`/CLI、`kit-id` 全栈 Trait 对接
+- [x] P1-1.1 落地 `packages/driver-pg`（纯 MoonBit PG Wire v3 + SCRAM-SHA-256 + 预编译缓存 + 取消传播 + JS 桥接）
+- [x] P1-1.2 落地 `packages/driver-sqlite`（Native `sqlite3` WAL C FFI + Node `node:sqlite` / Bun `bun:sqlite`）
+- [x] P1-2.1 落地跨平台 `@runtime.HttpClient`（`adapter-native` `native_http_client` + `adapter-js` `fetch_http_client`）
+- [x] P1-2.2 落地 `ciallo-redis` 全运行时传输适配（Node/Bun TCP + Edge Upstash HTTP Pipeline）
+- [x] P1-3.1 `packages/adapter-wasi` 升级为标准 `wasi:http@0.2.0` 组件桥接
+- [x] P1-3.2 将 WebSocket 升级为一等公民路由 `App::ws`（含 `adapter-native` 与 `adapter-js` Node/Bun/CF Workers 适配）
+- [x] P1-3.3 补齐 `adapter-js` Cloudflare Queues (`to_queue_handler`) 与 Cron Triggers (`to_scheduled_handler`) 导出器
+- [x] P1-4.1 `ciallo-gen` 引入 `moonbitlang/parser` 重构 `schema_gen`/`orm_gen`/`wire_gen`
+- [x] P1-4.2 完善 `eden --target mbt` 强类型 RPC SDK 并增强 `eden --target ts`（CRLF、`AbortSignal`、连字符标识符）
+- [x] P1-4.3 补全 `orm_gen` 全套 CRUD/分页/自定义外键/`#orm.sql`、`packages/migrate` 索引/外键/SQLite 重建表/`rollback_migrations`/CLI、`kit-id` 全栈 Trait 对接
 
 ### P2 全链路高并发性能优化（Sprint 4）
 - [ ] P2-1 `App::fetch` 预编译管线计划（`CompiledRoutePlan`）、延迟路由构建与零观测开销短路
@@ -275,7 +275,7 @@
 当前 `packages/orm` 与 `examples` 仅拥有内存 Mock 驱动与 `driver-d1`，补齐以下两个 Tier 2 独立模块即可完整兑现 `v0.2` 数据闭环承诺：
 
 #### 1. `packages/driver-pg`（`unmbt/ciallo-driver-pg`）
-- [ ] **P1-1.1** 实现 `unmbt/ciallo-driver-pg`（PG Wire v3 + SCRAM-SHA-256 + 预编译缓存 + 取消传播 + JS Serverless 桥接）
+- [x] **P1-1.1** 实现 `unmbt/ciallo-driver-pg`（PG Wire v3 + SCRAM-SHA-256 + 预编译缓存 + 取消传播 + JS Serverless 桥接）
 - **目标后端**：`native`、`wasm`（基于 `moonbitlang/core/async/socket` 纯 MoonBit PostgreSQL v3 前端协议实现）+ `js`（桥接 `pg` / Neon Serverless WebSocket / Hyperdrive）。
 - **核心架构**：
   1. **纯 MoonBit PG Wire v3 状态机**（`pg/proto`，四目标纯包可独立单测）：完整实现 `StartupMessage`、`CleartextPassword` / **`SCRAM-SHA-256`**（直接复用 `webstd/crypto` 的 `pbkdf2_hmac_sha256` + `hmac_sha256`！）、扩展查询流水线（`Parse` -> `Bind` -> `Describe` -> `Execute` -> `Sync`）、`RowDescription` / `DataRow` / `CommandComplete` / `ErrorResponse`（映射 SQLSTATE `23505` -> `DbError::UniqueViolation`、`23503` -> `ForeignKeyViolation`、`40001` -> `SerializationFailure`）。
@@ -283,7 +283,7 @@
   3. **TLS 支持**：Native 端提供轻量 OpenSSL / SecurityFramework / SChannel 可选 TLS Socket 包装（或优先支持云原生 VPC Unix Socket / PgBouncer / Hyperdrive 直连）。
 
 #### 2. `packages/driver-sqlite`（`unmbt/ciallo-driver-sqlite`）
-- [ ] **P1-1.2** 实现 `unmbt/ciallo-driver-sqlite`（Native `sqlite3` WAL C FFI + Node `node:sqlite` / Bun `bun:sqlite`）
+- [x] **P1-1.2** 实现 `unmbt/ciallo-driver-sqlite`（Native `sqlite3` WAL C FFI + Node `node:sqlite` / Bun `bun:sqlite`）
 - **目标后端**：`native`（C FFI 绑定系统/内置 `sqlite3.c` Amalgamation）+ `js`（自动探测运行时：Node 22.5+ 使用内置零依赖 `node:sqlite` `DatabaseSync`，Bun 使用内置 `bun:sqlite`）。
 - **核心架构**：
   1. 连接初始化默认开启生产最佳实践：`PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;`。
@@ -293,14 +293,14 @@
 ### 3.2 内置跨平台 `@runtime.HttpClient` 与 JS/Edge Redis 传输层
 
 #### 1. 开箱即用的双端 `HttpClient` 实现
-- [ ] **P1-2.1** 在 `adapter-native` 与 `adapter-js` 落地真实 `native_http_client` / `fetch_http_client`
+- [x] **P1-2.1** 在 `adapter-native` 与 `adapter-js` 落地真实 `native_http_client` / `fetch_http_client`
 - **痛点**：`@runtime.HttpClient` 目前仅有接口定义与 `testing` 中的 Mock，导致 `kit-otel` 的 `OtlpBatchExporter` 和 `ciallo-eden` 生成的 MoonBit 客户端无法在真实环境直接发包。
 - **实施方案**：
   - 在 `packages/adapter-native` 提供 `pub fn native_http_client(timeout_ms~ : Int32 = 30_000, max_response_bytes~ : Int64 = 16_777_216L) -> @runtime.HttpClient`（底层调用 `moonbitlang/core/async/http` 客户端，自动传播 `TaskGroup` 取消与重定向控制）。
   - 在 `packages/adapter-js` 提供 `pub fn fetch_http_client(timeout_ms~ : Int32 = 30_000) -> @runtime.HttpClient`（底层桥接全局 Web `fetch` + `AbortController`，当 MoonBit 协程取消时立即触发 `controller.abort()` 中断底层连接）。
 
 #### 2. `ciallo-redis` 全运行时传输适配
-- [ ] **P1-2.2** 落地 Node/Bun TCP Transport 与 Edge `UpstashHttpTransport`
+- [x] **P1-2.2** 落地 Node/Bun TCP Transport 与 Edge `UpstashHttpTransport`
 - **痛点**：`packages/redis/client/tcp_transport_js.mbt` 目前直接抛出 `"TCP Redis transport is not supported on JS target"`，导致 Node.js / Bun / Cloudflare Workers 用户无法连接 Redis。
 - **实施方案**：
   - **Node.js / Bun TCP 传输**：利用 `@js_async` 封装 `node:net`（及 `node:tls` 支持 `rediss://`）流式 Socket 实现 `RedisTransport`，无缝复用现有的零锁 Auto-Pipelining 引擎。
@@ -309,11 +309,11 @@
 ### 3.3 WASI Preview 2 真实组件绑定、统一路由级 WebSocket 与 Edge Worker 胶水
 
 #### 1. `packages/adapter-wasi` 升级为标准 `wasi:http@0.2.0` 组件桥接
-- [ ] **P1-3.1** 为 `adapter-wasi` 新增 `wasi:http@0.2.0` / `wasi:io/streams@0.2.0` Canonical ABI 桥接
+- [x] **P1-3.1** 为 `adapter-wasi` 新增 `wasi:http@0.2.0` / `wasi:io/streams@0.2.0` Canonical ABI 桥接
 - **实施方案**：保留现有纯内存 `WasiIncomingRequest` 作为单元测试辅助器，新增 `wasm` 目标下的 Canonical ABI 导入/导出层（对接 `wasi:http/types@0.2.0`、`wasi:io/streams@0.2.0`、`wasi:io/poll@0.2.0`），将 `incoming-request` 零拷贝流式包装为 `@http.Body::Stream`，并将 `@http.Response`（含 SSE 分块流）逐块写入 `outgoing-body` + `outgoing-response::finish`，使 `ciallo` 应用可直接编译为标准 Wasm Component 部署于 `wasmtime serve`、Spin 与 Fermyon Cloud。
 
 #### 2. 将 WebSocket 升级为一等公民路由 `App::ws`
-- [ ] **P1-3.2** 定义中立 `WsMessage`/`WsPeer` 契约、新增 `App::ws` 路由并打通 `adapter-native` 与 `adapter-js`
+- [x] **P1-3.2** 定义中立 `WsMessage`/`WsPeer` 契约、新增 `App::ws` 路由并打通 `adapter-native` 与 `adapter-js`
 - **痛点**：目前 WebSocket 独立散落在 `adapter-native/websocket.mbt` 与 `adapter-js/websocket.mbt` 中，既不能使用 `router` 提取 `:room_id` 路径参数，也无法复用 `App` 的 JWT 鉴权 Guard、CORS 校验、依赖注入 `ctx.state` 与 `Trace` 观测，且 `adapter-js` 仅支持 Cloudflare `WebSocketPair`（不支持 Node/Bun）。
 - **实施方案**：
   1. 在 `webstd/http`（或 `ciallo/runtime`）定义平台中立的 `WsMessage`（`Text(String)` / `Binary(Bytes)` / `Ping(Bytes)` / `Pong(Bytes)` / `Close(UInt16, String)`）与 `WsPeer` 读写关闭契约，并在 `Response` 支持 `101 Switching Protocols` 升级载荷挂载。
@@ -321,19 +321,19 @@
   3. 适配器层：`adapter-native` 对接 `core/async/websocket`；`adapter-js` 在 Cloudflare Workers 走 `WebSocketPair`，在 Node.js / Bun 自动挂载 `httpServer.on('upgrade', ...)`（Bun 原生 `ServerWebSocket` / Node RFC 6455 帧编解码）。
 
 #### 3. 补齐 `adapter-js` Cloudflare Queues 与 Cron Triggers 导出器
-- [ ] **P1-3.3** 新增 `to_queue_handler` 与 `to_scheduled_handler` FFI 桥接函数
+- [x] **P1-3.3** 新增 `to_queue_handler` 与 `to_scheduled_handler` FFI 桥接函数
 - **实施方案**：在 `packages/adapter-js` 新增 `to_queue_handler(consumer)` 与 `to_scheduled_handler(scheduler)` FFI 桥接函数，将 JS `MessageBatch` 每条消息的真实 `.ack()` / `.retry({ delaySeconds })` 回调映射进 `kit-queue` 的处理结果，并绑定 `ctx.waitUntil` 确保异步排空不被 Isolate 提前冻结。
 
 ### 3.4 `ciallo-gen` 基于官方 `moonbitlang/parser` 重构与全能力补齐
 
 #### 1. 用 `moonbitlang/parser` 替换手写字符串切分
-- [ ] **P1-4.1** 引入 `moonbitlang/parser` 重构 `packages/gen/{schema_gen,orm_gen,wire_gen}.mbt`
+- [x] **P1-4.1** 引入 `moonbitlang/parser` 重构 `packages/gen/{schema_gen,orm_gen,wire_gen}.mbt`
 - **定位**：`packages/gen/{schema_gen.mbt,orm_gen.mbt,wire_gen.mbt}`
 - **痛点**：当前代码生成器基于按行 `.split("\n")` 与手工括号匹配，遇到结构体字段含多类型参数泛型（如 `Map[String, Array[Int32]]`）、尾随逗号、跨行属性注解、`UInt32` / `UInt64` `#ciallo.int` 约束、`Nullable[String]` 内部 `#ciallo.string(min_len=1)` 透传时容易漏解析或生成非法代码。
 - **实施方案**：`ciallo-gen` 属于 Tier 2 构建期 CLI 工具（`-all+wasm+native`），按架构规范引入官方纯 MoonBit 语法解析库 `moonbitlang/parser` 直接读取 AST（`Impl::TopTypeDef`、`Attribute`、`Type`），100% 精确还原所有结构体、枚举、可见性修饰符、文档注释 `///`（自动导出为 OpenAPI 字段 `description`！）与嵌套类型树。
 
 #### 2. 将 `eden --target mbt` 打造为完整强类型 MoonBit RPC SDK
-- [ ] **P1-4.2** 完善 `eden_mbt.mbt` 强类型 DTO/错误/流式客户端生成并增强 `eden_ts.mbt`
+- [x] **P1-4.2** 完善 `eden_mbt.mbt` 强类型 DTO/错误/流式客户端生成并增强 `eden_ts.mbt`
 - **定位**：`packages/gen/eden_mbt.mbt`
 - **实施方案**：对齐 TypeScript 端的体验水准，从 `openapi.json` 生成完整的自包含 MoonBit 客户端代码：
   1. 根据 `components.schemas` 自动生成带 `#derive(Debug, Eq, ToJson, FromJson)` 的请求/响应结构体与枚举（处理 `Int64String`、`Nullable[T]`、`Base64Bytes` 映射）。
@@ -341,7 +341,7 @@
   3. 同步增强 `eden_ts.mbt`：SSE 分帧正则改为 `/\r?\n\r?\n/` 兼容代理 CRLF 折行；标识符转换安全处理连字符参数（如 `x-request-id` -> `xRequestId`）；每个请求方法 `options?` 支持传入 `signal?: AbortSignal` 与自定义 `headers?: Record<string, string>`。
 
 #### 3. 补全 `orm_gen`、`migrate` 与 `kit-id` 生态闭环
-- [ ] **P1-4.3** 补全 `orm_gen`、`packages/migrate` 与 `packages/kit-id` 全栈生态闭环
+- [x] **P1-4.3** 补全 `orm_gen`、`packages/migrate` 与 `packages/kit-id` 全栈生态闭环
 - **`orm_gen.mbt`**：
   - 为每个 `#orm.entity` 完整生成：`insert_*`、`find_*_by_id`、`update_*_by_id`、`delete_*_by_id`（开启 `#orm.soft_delete` 时自动生成软删除 UPDATE + `hard_delete_*_by_id`）、`list_*_page`、`list_*_cursor`；
   - 支持任意主键类型（`Int64`、`Int32`、`String`、`Uuid`、`Ulid`、`Snowflake`）与 `#orm.belongs_to(target=..., fk=...)` / `#orm.has_many(target=..., fk=..., table=...)` 自定义外键及表名，彻底移除硬编码 `Int64` 与简单加 `"s"` 复数拼接。

@@ -16,6 +16,7 @@ pub(all) struct RedisConfig {
   protocol_version : Int32
   auto_pipeline : Bool
   connect_timeout_ms : Int32
+  tls : Bool
 }
 
 ///|
@@ -27,6 +28,7 @@ pub fn RedisConfig::RedisConfig(
   protocol_version~ : Int32 = 3,
   auto_pipeline~ : Bool = true,
   connect_timeout_ms~ : Int32 = 5000,
+  tls~ : Bool = false,
 ) -> RedisConfig {
   {
     host,
@@ -36,6 +38,7 @@ pub fn RedisConfig::RedisConfig(
     protocol_version,
     auto_pipeline,
     connect_timeout_ms,
+    tls,
   }
 }
 

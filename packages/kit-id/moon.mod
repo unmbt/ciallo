@@ -15,3 +15,9 @@ description = "Pure MoonBit 4-target RFC 9562 UUIDv7, Crockford ULID, and Snowfl
 preferred_target = "native"
 
 supported_targets = "+native+js+wasm+wasm-gc"
+
+import {
+  "unmbt/ciallo@0.1.1",
+  "unmbt/ciallo-data@0.1.1",
+  "unmbt/ciallo-orm@0.1.1",
+}

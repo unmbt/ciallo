@@ -510,6 +510,28 @@ pub fn Url::query_params(
 }
 
 ///|
+/// Serializes the URL back into its full string form (`scheme://host/path?query` or `/path?query`).
+pub fn Url::href(self : Url) -> String {
+  let sb = StringBuilder()
+  if !self.scheme.is_empty() && !self.host.is_empty() {
+    sb.write_string(self.scheme)
+    sb.write_string("://")
+    sb.write_string(self.host)
+  }
+  sb.write_string(self.path)
+  if !self.raw_query.is_empty() {
+    sb.write_char('?')
+    sb.write_string(self.raw_query)
+  }
+  sb.to_string()
+}
+
+///|
+pub fn Url::to_string(self : Url) -> String {
+  self.href()
+}
+
+///|
 pub fn Url::query_first(self : Url, key : StringView) -> String? raise UrlError {
   let params = self.query_params()
   match params.get(key.to_owned()) {

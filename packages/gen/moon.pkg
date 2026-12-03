@@ -1,5 +1,9 @@
 import {
+  "moonbitlang/core/list",
   "moonbitlang/core/string",
+  "moonbitlang/parser",
+  "moonbitlang/parser/attribute" @p_attr,
+  "moonbitlang/parser/syntax",
   "unmbt/ciallo-migrate" @migrate,
 }
 

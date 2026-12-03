@@ -1,4 +1,10 @@
 ///|
+/// `#ciallo.schema` code generator powered by `moonbitlang/parser` AST.
+/// Handles arbitrarily nested generics (`Map[String, Array[Int32]]`), trailing commas,
+/// multi-line attributes, `UInt32`/`UInt64` constraints, `Nullable[T]` inner constraints,
+/// `#ciallo.sensitive`, and automatic `///` doc-comment export to OpenAPI `description`.
+
+///|
 priv struct FieldAttr {
   mut min_len : Int32?
   mut max_len : Int32?
@@ -11,6 +17,7 @@ priv struct FieldAttr {
   mut format : String?
   mut pattern : String?
   mut description : String?
+  mut sensitive : Bool
 }
 
 ///|
@@ -27,6 +34,7 @@ fn FieldAttr::new() -> FieldAttr {
     format: None,
     pattern: None,
     description: None,
+    sensitive: false,
   }
 }
 
@@ -47,7 +55,9 @@ fn FieldAttr::has_constraints(self : FieldAttr) -> Bool {
 ///|
 priv struct ParsedField {
   name : String
-  ty : String
+  is_optional : Bool
+  inner_ty : @syntax.Type
+  inner_ty_str : String
   attr : FieldAttr
 }
 
@@ -64,98 +74,40 @@ priv struct ParsedTypeDef {
   type_params : Array[String]
   kind : ParsedKind
   schema_id : String
-}
-
-///|
-fn strip_line_comment(line : String) -> String {
-  let mut in_str = false
-  let mut escaped = false
-  let len = line.length()
-  let mut i = 0
-  while i < len {
-    let ch = line.code_unit_at(i).unsafe_to_char()
-    if in_str {
-      if escaped {
-        escaped = false
-      } else if ch == '\\' {
-        escaped = true
-      } else if ch == '"' {
-        in_str = false
-      }
-      i = i + 1
-    } else if ch == '"' {
-      in_str = true
-      i = i + 1
-    } else if ch == '/' && i + 1 < len && line.code_unit_at(i + 1) == '/' {
-      return line[:i].to_owned()
-    } else {
-      i = i + 1
-    }
-  }
-  line
-}
-
-///|
-fn is_ident_char(ch : Char) -> Bool {
-  let c = ch.to_int()
-  (c >= 65 && c <= 90) ||
-  (c >= 97 && c <= 122) ||
-  (c >= 48 && c <= 57) ||
-  c == 95
-}
-
-///|
-/// Strictly reject legacy MoonBit spellings (`Int`, `UInt`, `Option[...]`) per ADR-013
-fn check_canonical_type_spelling(
-  ty : String,
-  file : String,
-  line : Int32,
-) -> Unit raise GenError {
-  let len = ty.length()
-  let mut i = 0
-  while i < len {
-    let ch = ty.code_unit_at(i).unsafe_to_char()
-    if is_ident_char(ch) {
-      let start = i
-      while i < len && is_ident_char(ty.code_unit_at(i).unsafe_to_char()) {
-        i = i + 1
-      }
-      let tok = ty[start:i].to_owned()
-      let prev_is_dot = start > 0 && ty.code_unit_at(start - 1) == '.'
-      if !prev_is_dot {
-        if tok == "Int" {
-          raise GenError::InvalidSource(
-            file~,
-            line~,
-            message="legacy type spelling 'Int' is not supported; run `moon fmt` / `moon fix` and use canonical 'Int32'",
-          )
-        }
-        if tok == "UInt" {
-          raise GenError::InvalidSource(
-            file~,
-            line~,
-            message="legacy type spelling 'UInt' is not supported; run `moon fmt` / `moon fix` and use canonical 'UInt32'",
-          )
-        }
-        if tok == "Option" {
-          raise GenError::InvalidSource(
-            file~,
-            line~,
-            message="legacy type spelling 'Option[T]' is not supported; run `moon fmt` / `moon fix` and use canonical suffix 'T?'",
-          )
-        }
-      }
-    } else {
-      i = i + 1
-    }
-  }
+  description : String?
 }
 
 ///|
 fn unquote_string_literal(raw : String) -> String {
   let t = raw.trim().to_owned()
   if t.length() >= 2 && t.has_prefix("\"") && t.has_suffix("\"") {
-    t[1:t.length() - 1].to_owned()
+    let inner = t[1:t.length() - 1].to_owned()
+    let sb = StringBuilder()
+    let mut esc = false
+    for ch in inner {
+      if esc {
+        match ch {
+          '\\' => sb.write_char('\\')
+          '"' => sb.write_char('"')
+          'n' => sb.write_char('\n')
+          'r' => sb.write_char('\r')
+          't' => sb.write_char('\t')
+          other => {
+            sb.write_char('\\')
+            sb.write_char(other)
+          }
+        }
+        esc = false
+      } else if ch == '\\' {
+        esc = true
+      } else {
+        sb.write_char(ch)
+      }
+    }
+    if esc {
+      sb.write_char('\\')
+    }
+    sb.to_string()
   } else {
     t
   }
@@ -278,6 +230,7 @@ fn apply_field_attr(line_trimmed : String, attr : FieldAttr) -> Bool {
           _ => ()
         }
       }
+    "sensitive" => attr.sensitive = true
     "desc" | "description" =>
       if !args.is_empty() {
         attr.description = Some(unquote_string_literal(args[0].1))
@@ -285,56 +238,6 @@ fn apply_field_attr(line_trimmed : String, attr : FieldAttr) -> Bool {
     _ => return false
   }
   true
-}
-
-///|
-fn parse_type_header(after_kw : String) -> (String, Array[String], String) {
-  let trimmed = after_kw.trim().to_owned()
-  let mut i = 0
-  while i < trimmed.length() &&
-        is_ident_char(trimmed.code_unit_at(i).unsafe_to_char()) {
-    i = i + 1
-  }
-  let name = trimmed[:i].to_owned()
-  let rest = trimmed[i:].trim().to_owned()
-  if rest.has_prefix("[") {
-    match rest.find("]") {
-      Some(rb) => {
-        let params_raw = rest[1:rb].to_owned()
-        let params : Array[String] = []
-        for p in params_raw.split(",") {
-          let pt = p.trim().to_owned()
-          if !pt.is_empty() {
-            let pname = match pt.find(":") {
-              Some(c) => pt[:c].trim().to_owned()
-              None => pt
-            }
-            params.push(pname)
-          }
-        }
-        (name, params, rest[rb + 1:].trim().to_owned())
-      }
-      None => (name, [], rest)
-    }
-  } else {
-    (name, [], rest)
-  }
-}
-
-///|
-fn strip_visibility_prefix(s : String) -> String {
-  let t = s.trim().to_owned()
-  if t.has_prefix("pub(all) ") {
-    t[9:].trim().to_owned()
-  } else if t.has_prefix("pub(open) ") {
-    t[10:].trim().to_owned()
-  } else if t.has_prefix("pub ") {
-    t[4:].trim().to_owned()
-  } else if t.has_prefix("priv ") {
-    t[5:].trim().to_owned()
-  } else {
-    t
-  }
 }
 
 ///|
@@ -354,7 +257,7 @@ fn escape_mbt_string(s : String) -> String {
 }
 
 ///|
-fn emit_meta_expr(attr : FieldAttr) -> String {
+fn emit_meta_expr(attr : FieldAttr, default_format? : String) -> String {
   let parts : Array[String] = []
   match attr.description {
     Some(d) => parts.push("description=\"\{escape_mbt_string(d)}\"")
@@ -362,7 +265,11 @@ fn emit_meta_expr(attr : FieldAttr) -> String {
   }
   match attr.format {
     Some(f) => parts.push("format=\"\{escape_mbt_string(f)}\"")
-    None => ()
+    None =>
+      match default_format {
+        Some(df) => parts.push("format=\"\{escape_mbt_string(df)}\"")
+        None => ()
+      }
   }
   match attr.pattern {
     Some(p) => parts.push("pattern=\"\{escape_mbt_string(p)}\"")
@@ -377,12 +284,12 @@ fn emit_meta_expr(attr : FieldAttr) -> String {
 }
 
 ///|
-fn emit_field_schema_expr(inner_ty : String, attr : FieldAttr) -> String {
-  if !attr.has_constraints() {
-    return "@schema.schema_ref_of((None : \{inner_ty}?))"
-  }
-  let meta = emit_meta_expr(attr)
-  if inner_ty == "String" {
+fn emit_constrained_primitive_expr(
+  base_ty : String,
+  attr : FieldAttr,
+  array_elem? : String,
+) -> String? {
+  if base_ty == "String" {
     let args : Array[String] = []
     match attr.min_len {
       Some(v) => args.push("min_len=\{v}")
@@ -392,10 +299,10 @@ fn emit_field_schema_expr(inner_ty : String, attr : FieldAttr) -> String {
       Some(v) => args.push("max_len=\{v}")
       None => ()
     }
-    args.push("meta=\{meta}")
+    args.push("meta=\{emit_meta_expr(attr)}")
     let joined = args.join(", ")
-    "@schema.SchemaNode::string(\{joined})"
-  } else if inner_ty == "Int32" || inner_ty == "UInt32" {
+    Some("@schema.SchemaNode::string(\{joined})")
+  } else if base_ty == "Int32" {
     let args : Array[String] = []
     match attr.min_int {
       Some(v) => args.push("min=\{v}L")
@@ -405,10 +312,24 @@ fn emit_field_schema_expr(inner_ty : String, attr : FieldAttr) -> String {
       Some(v) => args.push("max=\{v}L")
       None => ()
     }
-    args.push("meta=\{meta}")
+    args.push("meta=\{emit_meta_expr(attr)}")
     let joined = args.join(", ")
-    "@schema.SchemaNode::integer(\{joined})"
-  } else if inner_ty == "Int64" || inner_ty == "UInt64" {
+    Some("@schema.SchemaNode::integer(\{joined})")
+  } else if base_ty == "UInt32" {
+    let args : Array[String] = []
+    let eff_min = match attr.min_int {
+      Some(v) if v >= 0L => v
+      _ => 0L
+    }
+    args.push("min=\{eff_min}L")
+    match attr.max_int {
+      Some(v) => args.push("max=\{v}L")
+      None => args.push("max=4294967295L")
+    }
+    args.push("meta=\{emit_meta_expr(attr)}")
+    let joined = args.join(", ")
+    Some("@schema.SchemaNode::integer(\{joined})")
+  } else if base_ty == "Int64" {
     let args : Array[String] = []
     match attr.min_int {
       Some(v) => args.push("min=\{v}L")
@@ -418,10 +339,26 @@ fn emit_field_schema_expr(inner_ty : String, attr : FieldAttr) -> String {
       Some(v) => args.push("max=\{v}L")
       None => ()
     }
+    let meta = emit_meta_expr(attr, default_format="int64")
     args.push("meta=\{meta}")
     let joined = args.join(", ")
-    "@schema.SchemaNode::int64_string(\{joined})"
-  } else if inner_ty == "Double" || inner_ty == "Float" {
+    Some("@schema.SchemaNode::int64_string(\{joined})")
+  } else if base_ty == "UInt64" {
+    let args : Array[String] = []
+    let eff_min = match attr.min_int {
+      Some(v) if v >= 0L => v
+      _ => 0L
+    }
+    args.push("min=\{eff_min}L")
+    match attr.max_int {
+      Some(v) => args.push("max=\{v}L")
+      None => ()
+    }
+    let meta = emit_meta_expr(attr, default_format="uint64")
+    args.push("meta=\{meta}")
+    let joined = args.join(", ")
+    Some("@schema.SchemaNode::int64_string(\{joined})")
+  } else if base_ty == "Double" || base_ty == "Float" {
     let args : Array[String] = []
     match attr.min_num {
       Some(v) => args.push("min=\{v}")
@@ -431,26 +368,215 @@ fn emit_field_schema_expr(inner_ty : String, attr : FieldAttr) -> String {
       Some(v) => args.push("max=\{v}")
       None => ()
     }
-    args.push("meta=\{meta}")
+    args.push("meta=\{emit_meta_expr(attr)}")
     let joined = args.join(", ")
-    "@schema.SchemaNode::number(\{joined})"
-  } else if inner_ty.has_prefix("Array[") && inner_ty.has_suffix("]") {
-    let elem = inner_ty[6:inner_ty.length() - 1].trim().to_owned()
-    let args : Array[String] = ["@schema.schema_ref_of((None : \{elem}?))"]
-    match attr.min_items {
-      Some(v) => args.push("min_items=\{v}")
-      None => ()
-    }
-    match attr.max_items {
-      Some(v) => args.push("max_items=\{v}")
-      None => ()
-    }
-    args.push("meta=\{meta}")
-    let joined = args.join(", ")
-    "@schema.SchemaNode::array(\{joined})"
+    Some("@schema.SchemaNode::number(\{joined})")
   } else {
-    "@schema.schema_ref_of((None : \{inner_ty}?))"
+    match array_elem {
+      Some(elem) => {
+        let args : Array[String] = ["@schema.schema_ref_of((None : \{elem}?))"]
+        match attr.min_items {
+          Some(v) => args.push("min_items=\{v}")
+          None => ()
+        }
+        match attr.max_items {
+          Some(v) => args.push("max_items=\{v}")
+          None => ()
+        }
+        args.push("meta=\{emit_meta_expr(attr)}")
+        let joined = args.join(", ")
+        Some("@schema.SchemaNode::array(\{joined})")
+      }
+      None => None
+    }
   }
+}
+
+///|
+fn emit_field_schema_expr(
+  inner_ty : @syntax.Type,
+  inner_ty_str : String,
+  attr : FieldAttr,
+) -> String {
+  if !attr.has_constraints() {
+    return "@schema.schema_ref_of((None : \{inner_ty_str}?))"
+  }
+  // Support `Nullable[T]` (including `Nullable[Array[T]]`) inner constraint passthrough
+  match unwrap_nullable_syntax_type(inner_ty) {
+    Some(nullable_inner_ast) => {
+      let nullable_inner = render_syntax_type(nullable_inner_ast)
+      let inner_arr_elem = unwrap_array_type(nullable_inner_ast)
+      match
+        emit_constrained_primitive_expr(
+          nullable_inner,
+          attr,
+          array_elem?=inner_arr_elem,
+        ) {
+        Some(inner_expr) => return "@schema.SchemaNode::nullable(\{inner_expr})"
+        None => return "@schema.schema_ref_of((None : \{inner_ty_str}?))"
+      }
+    }
+    None => ()
+  }
+  let arr_elem = unwrap_array_type(inner_ty)
+  match
+    emit_constrained_primitive_expr(inner_ty_str, attr, array_elem?=arr_elem) {
+    Some(expr) => expr
+    None => "@schema.schema_ref_of((None : \{inner_ty_str}?))"
+  }
+}
+
+///|
+fn find_ciallo_schema_attr(attrs : Array[String]) -> (Bool, String?) {
+  for a in attrs {
+    if a == "#ciallo.schema" {
+      return (true, None)
+    }
+    if a.has_prefix("#ciallo.schema(") {
+      let mut custom_id : String? = None
+      match a.find("(") {
+        Some(lp) =>
+          match a.rev_find(")") {
+            Some(rp) if rp > lp => {
+              let args = parse_attr_args(a[lp + 1:rp].to_owned())
+              for pair in args {
+                if pair.0 == "id" || pair.0 == "" {
+                  custom_id = Some(unquote_string_literal(pair.1))
+                }
+              }
+            }
+            _ => ()
+          }
+        None => ()
+      }
+      return (true, custom_id)
+    }
+  }
+  (false, None)
+}
+
+///|
+/// Scans field-level `#ciallo.*` attributes written directly above struct fields (since
+/// MoonBit's core parser treats `#...` inside struct bodies as field attributes or raw lines).
+fn extract_inline_field_attrs_by_line(
+  source : String,
+) -> Map[Int32, Array[String]] {
+  let result : Map[Int32, Array[String]] = Map([])
+  let raw_lines : Array[String] = []
+  for l in source.split("\n") {
+    let s = l.to_owned()
+    raw_lines.push(
+      if s.has_suffix("\r") {
+        s[:s.length() - 1].to_owned()
+      } else {
+        s
+      },
+    )
+  }
+  let pending : Array[String] = []
+  let mut i = 0
+  while i < raw_lines.length() {
+    let t = raw_lines[i].trim().to_owned()
+    if t.has_prefix("#ciallo.") || t.has_prefix("/// #ciallo.") {
+      let cleaned = if t.has_prefix("///") {
+        t[3:].trim().to_owned()
+      } else {
+        t
+      }
+      // Join multi-line #ciallo.*(...) attribute until balanced ')' outside string literals
+      let sb = StringBuilder()
+      sb.write_string(cleaned)
+      let (o0, c0) = count_parens_outside_strings(cleaned)
+      let mut open_p = o0
+      let mut close_p = c0
+      while open_p > close_p && i + 1 < raw_lines.length() {
+        i += 1
+        let nxt = raw_lines[i].trim().to_owned()
+        let nxt_clean = if nxt.has_prefix("///") {
+          nxt[3:].trim().to_owned()
+        } else {
+          nxt
+        }
+        sb.write_char(' ')
+        sb.write_string(nxt_clean)
+        let (on, cn) = count_parens_outside_strings(nxt_clean)
+        open_p += on
+        close_p += cn
+      }
+      pending.push(sb.to_string())
+    } else if !t.is_empty() && !t.has_prefix("///") && !t.has_prefix("//") {
+      if !pending.is_empty() {
+        result[i + 1] = pending.copy()
+        pending.clear()
+      }
+    }
+    i += 1
+  }
+  result
+}
+
+///|
+/// Strips `#ciallo.*` lines inside struct bodies (keeping line numbers identical with blank lines)
+/// so `moonbitlang/parser` parses struct fields cleanly even when `#ciallo.string(...)` precedes a field.
+fn sanitize_struct_field_attrs_preserving_lines(source : String) -> String {
+  let raw_lines : Array[String] = []
+  for l in source.split("\n") {
+    let s = l.to_owned()
+    raw_lines.push(
+      if s.has_suffix("\r") {
+        s[:s.length() - 1].to_owned()
+      } else {
+        s
+      },
+    )
+  }
+  let out : Array[String] = []
+  let mut brace_depth = 0
+  let mut i = 0
+  while i < raw_lines.length() {
+    let line = raw_lines[i]
+    let t = line.trim().to_owned()
+    if brace_depth > 0 && t.has_prefix("#ciallo.") {
+      let (o0, c0) = count_parens_outside_strings(t)
+      let mut open_p = o0
+      let mut close_p = c0
+      out.push("")
+      while open_p > close_p && i + 1 < raw_lines.length() {
+        i += 1
+        let nxt = raw_lines[i]
+        let (on, cn) = count_parens_outside_strings(nxt)
+        open_p += on
+        close_p += cn
+        out.push("")
+      }
+      i += 1
+      continue
+    }
+    let mut in_str = false
+    let mut esc = false
+    for ch in line {
+      if in_str {
+        if esc {
+          esc = false
+        } else if ch == '\\' {
+          esc = true
+        } else if ch == '"' {
+          in_str = false
+        }
+      } else if ch == '"' {
+        in_str = true
+      } else if ch == '{' {
+        brace_depth += 1
+      } else if ch == '}' {
+        if brace_depth > 0 {
+          brace_depth -= 1
+        }
+      }
+    }
+    out.push(line)
+    i += 1
+  }
+  out.join("\n")
 }
 
 ///|
@@ -458,201 +584,144 @@ fn parse_schema_defs(
   source : String,
   file : String,
 ) -> Array[ParsedTypeDef] raise GenError {
-  let raw_lines : Array[String] = []
-  for l in source.split("\n") {
-    let s = l.to_owned()
-    let clean = if s.has_suffix("\r") {
-      s[:s.length() - 1].to_owned()
-    } else {
-      s
-    }
-    raw_lines.push(clean)
-  }
+  let inline_attrs = extract_inline_field_attrs_by_line(source)
+  let clean_src = sanitize_struct_field_attrs_preserving_lines(source)
+  let impls = parse_mbt_ast(clean_src, file)
   let defs : Array[ParsedTypeDef] = []
-  let mut i = 0
-  let total = raw_lines.length()
-  while i < total {
-    let trimmed = strip_line_comment(raw_lines[i]).trim().to_owned()
-    if trimmed == "#ciallo.schema" || trimmed.has_prefix("#ciallo.schema(") {
-      let mut custom_id : String? = None
-      if trimmed.has_prefix("#ciallo.schema(") {
-        match trimmed.find("(") {
-          Some(lp) =>
-            match trimmed.rev_find(")") {
-              Some(rp) if rp > lp => {
-                let args = parse_attr_args(trimmed[lp + 1:rp].to_owned())
-                for pair in args {
-                  if pair.0 == "id" || pair.0 == "" {
-                    custom_id = Some(unquote_string_literal(pair.1))
-                  }
-                }
-              }
-              _ => ()
-            }
-          None => ()
+  for item in impls {
+    match item {
+      @syntax.Impl::TopTypeDef(td) => {
+        let top_attrs = collect_attr_strings(td.attrs, td.doc)
+        let (has_schema, custom_id) = find_ciallo_schema_attr(top_attrs)
+        if !has_schema {
+          continue
         }
-      }
-      i = i + 1
-      // Skip following attributes (#derive(...), etc.) and blank/comment lines
-      while i < total {
-        let t = strip_line_comment(raw_lines[i]).trim().to_owned()
-        if t.is_empty() || t.has_prefix("#") {
-          i = i + 1
-        } else {
-          break
-        }
-      }
-      if i >= total {
-        raise GenError::InvalidSource(
-          file~,
-          line=total,
-          message="dangling #ciallo.schema attribute at end of file",
-        )
-      }
-      let decl_line = i + 1
-      let decl = strip_visibility_prefix(strip_line_comment(raw_lines[i]))
-      if decl.has_prefix("struct ") {
-        let after_kw = decl[7:].to_owned()
-        let (name, type_params, rest) = parse_type_header(after_kw)
-        let schema_id = match custom_id {
-          Some(id) => id
-          None => name
-        }
-        if rest.has_prefix("(") {
-          // Newtype struct: pub(all) struct UserId(Int64)
-          match rest.find(")") {
-            Some(rp) => {
-              let inner_ty = rest[1:rp].trim().to_owned()
-              check_canonical_type_spelling(inner_ty, file, decl_line)
-              defs.push({
-                name,
-                type_params,
-                kind: NewtypeStruct(inner_ty, decl_line),
-                schema_id,
-              })
-              i = i + 1
-            }
-            None =>
-              raise GenError::InvalidSource(
-                file~,
-                line=decl_line,
-                message="unterminated newtype struct '\{name}'",
-              )
-          }
-        } else if rest.has_prefix("{") {
-          let fields : Array[ParsedField] = []
-          let mut cur_attr = FieldAttr::new()
-          if rest.contains("}") {
-            // Single-line empty or inline struct
-            i = i + 1
-          } else {
-            i = i + 1
-            while i < total {
-              let line_no = i + 1
-              let raw_trimmed = raw_lines[i].trim().to_owned()
-              if raw_trimmed.has_prefix("///") {
-                let doc_body = raw_trimmed[3:].trim().to_owned()
-                if doc_body.has_prefix("#ciallo.") {
-                  ignore(apply_field_attr(doc_body, cur_attr))
-                }
-                i = i + 1
-                continue
-              }
-              let ft = strip_line_comment(raw_lines[i]).trim().to_owned()
-              if ft.is_empty() {
-                i = i + 1
-                continue
-              }
-              if ft == "}" || ft.has_prefix("}") {
-                i = i + 1
-                break
-              }
-              if ft.has_prefix("#") {
-                ignore(apply_field_attr(ft, cur_attr))
-                i = i + 1
-                continue
-              }
-              // Field line: [mut] name : Type
-              let mut clean_f = ft
-              if clean_f.has_prefix("priv ") {
-                clean_f = clean_f[5:].trim().to_owned()
-              }
-              if clean_f.has_prefix("mut ") {
-                clean_f = clean_f[4:].trim().to_owned()
-              }
-              match clean_f.find(":") {
-                Some(colon) => {
-                  let fname = clean_f[:colon].trim().to_owned()
-                  let fty = clean_f[colon + 1:].trim().to_owned()
-                  check_canonical_type_spelling(fty, file, line_no)
-                  fields.push({ name: fname, ty: fty, attr: cur_attr, })
-                  cur_attr = FieldAttr::new()
-                }
+        let decl_line = td.loc.start.lnum
+        let type_params : Array[String] = []
+        let mut pcur = td.params
+        for ;; {
+          match pcur {
+            @list.List::Empty => break
+            @list.List::More(p, tail~) => {
+              match p.name {
+                Some(n) => type_params.push(n)
                 None => ()
               }
-              i = i + 1
+              pcur = tail
             }
           }
-          defs.push({
-            name,
-            type_params,
-            kind: RecordStruct(fields),
-            schema_id,
-          })
-        } else {
-          raise GenError::InvalidSource(
-            file~,
-            line=decl_line,
-            message="unexpected struct syntax for '\{name}'",
-          )
         }
-      } else if decl.has_prefix("enum ") {
-        let after_kw = decl[5:].to_owned()
-        let (name, type_params, _rest) = parse_type_header(after_kw)
-        let schema_id = match custom_id {
-          Some(id) => id
-          None => name
-        }
-        let variants : Array[String] = []
-        i = i + 1
-        while i < total {
-          let line_no = i + 1
-          let vt = strip_line_comment(raw_lines[i]).trim().to_owned()
-          if vt.is_empty() || vt.has_prefix("#") {
-            i = i + 1
-            continue
+        let schema_id = custom_id.unwrap_or(td.tycon)
+        let description = extract_doc_description(td.doc)
+        match td.components {
+          @syntax.TypeDesc::Record(fields~, ..) => {
+            let parsed_fields : Array[ParsedField] = []
+            let mut fcur = fields
+            for ;; {
+              match fcur {
+                @list.List::Empty => break
+                @list.List::More(fd, tail~) => {
+                  let fline = fd.loc.start.lnum
+                  check_syntax_type_canonical(fd.ty, file, fline)
+                  let attr = FieldAttr::new()
+                  // Inherit plain `///` field doc comment as default OpenAPI description
+                  match extract_doc_description(fd.doc) {
+                    Some(desc) => attr.description = Some(desc)
+                    None => ()
+                  }
+                  // Apply AST & doc-embedded attributes
+                  for a in collect_attr_strings(fd.attrs, fd.doc) {
+                    ignore(apply_field_attr(a, attr))
+                  }
+                  // Apply line-anchored `#ciallo.*` attributes directly above the field
+                  match inline_attrs.get(fline) {
+                    Some(list) =>
+                      for a in list {
+                        ignore(apply_field_attr(a, attr))
+                      }
+                    None => ()
+                  }
+                  let ty_str = render_syntax_type(fd.ty)
+                  let (is_optional, inner_ty, inner_ty_str) = match fd.ty {
+                    @syntax.Type::Option(ty=inner, ..) =>
+                      (true, inner, render_syntax_type(inner))
+                    other => (false, other, ty_str)
+                  }
+                  parsed_fields.push({
+                    name: fd.name.label,
+                    is_optional,
+                    inner_ty,
+                    inner_ty_str,
+                    attr,
+                  })
+                  fcur = tail
+                }
+              }
+            }
+            defs.push({
+              name: td.tycon,
+              type_params,
+              kind: RecordStruct(parsed_fields),
+              schema_id,
+              description,
+            })
           }
-          if vt == "}" || vt.has_prefix("}") {
-            i = i + 1
-            break
+          @syntax.TypeDesc::TupleStruct(tys) =>
+            match tys {
+              @list.List::More(inner, tail=@list.List::Empty) => {
+                check_syntax_type_canonical(inner, file, decl_line)
+                defs.push({
+                  name: td.tycon,
+                  type_params,
+                  kind: NewtypeStruct(render_syntax_type(inner), decl_line),
+                  schema_id,
+                  description,
+                })
+              }
+              _ =>
+                raise GenError::UnsupportedConstruct(
+                  file~,
+                  line=decl_line,
+                  message="#ciallo.schema only supports single-element newtype tuple structs for '\{td.tycon}'",
+                )
+            }
+          @syntax.TypeDesc::Variant(constrs) => {
+            let variants : Array[String] = []
+            let mut ccur = constrs
+            for ;; {
+              match ccur {
+                @list.List::Empty => break
+                @list.List::More(c, tail~) => {
+                  match c.args {
+                    Some(_) =>
+                      raise GenError::UnsupportedConstruct(
+                        file~,
+                        line=c.loc.start.lnum,
+                        message="payload ADT enum '\{td.tycon}' (variant '\{c.name.name}') is not auto-derived; implement @schema.Schema manually",
+                      )
+                    None => variants.push(c.name.name)
+                  }
+                  ccur = tail
+                }
+              }
+            }
+            defs.push({
+              name: td.tycon,
+              type_params,
+              kind: UnitEnum(variants),
+              schema_id,
+              description,
+            })
           }
-          if vt.contains("(") {
+          _ =>
             raise GenError::UnsupportedConstruct(
               file~,
-              line=line_no,
-              message="payload ADT enum '\{name}' (variant '\{vt}') is not auto-derived in v0.1; implement @schema.Schema manually",
+              line=decl_line,
+              message="#ciallo.schema only supports struct, newtype struct, and unit enum declarations",
             )
-          }
-          let clean_v = if vt.has_suffix(",") {
-            vt[:vt.length() - 1].trim().to_owned()
-          } else {
-            vt
-          }
-          if !clean_v.is_empty() {
-            variants.push(clean_v)
-          }
-          i = i + 1
         }
-        defs.push({ name, type_params, kind: UnitEnum(variants), schema_id, })
-      } else {
-        raise GenError::UnsupportedConstruct(
-          file~,
-          line=decl_line,
-          message="#ciallo.schema only supports struct, newtype struct, and unit enum declarations",
-        )
       }
-    } else {
-      i = i + 1
+      _ => ()
     }
   }
   defs
@@ -713,14 +782,16 @@ pub fn generate_schema_source(
       RecordStruct(fields) => {
         sb.write_string("  @schema.SchemaNode::object(\n    [\n")
         for f in fields {
-          let (is_opt, inner_ty) = if f.ty.has_suffix("?") {
-            (true, f.ty[:f.ty.length() - 1].trim().to_owned())
-          } else {
-            (false, f.ty)
+          if f.attr.sensitive {
+            continue
           }
-          let schema_expr = emit_field_schema_expr(inner_ty, f.attr)
+          let schema_expr = emit_field_schema_expr(
+            f.inner_ty,
+            f.inner_ty_str,
+            f.attr,
+          )
           let opt_args : Array[String] = []
-          if is_opt {
+          if f.is_optional {
             opt_args.push("required=false")
           }
           match f.attr.description {
@@ -738,8 +809,13 @@ pub fn generate_schema_source(
             )
           }
         }
+        let meta_arg = match def.description {
+          Some(d) =>
+            ",\n    meta=@schema.SchemaMeta::SchemaMeta(description=\"\{escape_mbt_string(d)}\")"
+          None => ""
+        }
         sb.write_string(
-          "    ],\n    schema_id?=@schema.Schema::schema_id((None : \{full_ty}?)),\n  )\n",
+          "    ],\n    schema_id?=@schema.Schema::schema_id((None : \{full_ty}?))\{meta_arg},\n  )\n",
         )
       }
       NewtypeStruct(inner_ty, _line) =>
@@ -771,20 +847,20 @@ pub fn generate_schema_source(
     )
     match def.kind {
       RecordStruct(fields) => {
+        let mut has_sensitive = false
         let checks : Array[String] = []
         for f in fields {
-          let inner_ty = if f.ty.has_suffix("?") {
-            f.ty[:f.ty.length() - 1].trim().to_owned()
-          } else {
-            f.ty
-          }
-          if inner_ty != full_ty {
+          if f.attr.sensitive {
+            has_sensitive = true
+          } else if f.inner_ty_str != full_ty {
             checks.push(
-              "@schema.Schema::contains_dynamic_or_sensitive((None : \{inner_ty}?))",
+              "@schema.Schema::contains_dynamic_or_sensitive((None : \{f.inner_ty_str}?))",
             )
           }
         }
-        if checks.is_empty() {
+        if has_sensitive {
+          sb.write_string("  true\n")
+        } else if checks.is_empty() {
           sb.write_string("  false\n")
         } else {
           sb.write_string("  ")

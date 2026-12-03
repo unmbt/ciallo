@@ -14,6 +14,8 @@ pub let kv_key : @runtime.ContextKey[&@runtime.KvStore]
 
 pub let redis_key : @runtime.ContextKey[@client.RedisClient]
 
+pub fn upstash_transport(url~ : String, token~ : String, http_client~ : &@runtime.HttpClient) -> @client.UpstashHttpTransport
+
 // Errors
 
 // Types and methods

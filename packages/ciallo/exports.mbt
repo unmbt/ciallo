@@ -17,6 +17,9 @@ pub using @webstd {
   type Body,
   type Request,
   type Response,
+  type WsCloseCode,
+  type WsMessage,
+  type WsError,
 }
 
 ///|
@@ -77,6 +80,10 @@ pub using @runtime {
   trait Clock,
   trait Lifecycle,
   trait HealthCheck,
+  trait WsPeer,
+  type WsUpgradeCallback,
+  type WsUpgradeSlot,
+  ws_upgrade_slot_key,
   type MemoryKv,
   type MockHttpClient,
   type FixedClock,
@@ -101,4 +108,5 @@ pub using @core {
   type RouteOptions,
   type AppOptions,
   type App,
+  type WsHandler,
 }

@@ -25,6 +25,11 @@ export class CialloHttpError extends Error {
   }
 }
 
+export interface RequestOptions {
+  signal?: AbortSignal;
+  headers?: Record<string, string>;
+}
+
 export type Priority = "Low" | "Normal" | "High";
 
 export type CreateTodoReq = {
@@ -55,14 +60,15 @@ async function* parseSseStream<T>(resp: Response): AsyncGenerator<T> {
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
+  const sepRe = /\r?\n\r?\n/;
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
     buf += decoder.decode(value, { stream: true });
-    let idx = buf.indexOf("\n\n");
-    while (idx !== -1) {
-      const raw = buf.slice(0, idx);
-      buf = buf.slice(idx + 2);
+    let match = sepRe.exec(buf);
+    while (match !== null) {
+      const raw = buf.slice(0, match.index);
+      buf = buf.slice(match.index + match[0].length);
       const dataLines: string[] = [];
       for (const line of raw.split(/\r?\n/)) {
         if (line.startsWith("data:")) {
@@ -72,7 +78,7 @@ async function* parseSseStream<T>(resp: Response): AsyncGenerator<T> {
       if (dataLines.length > 0) {
         yield JSON.parse(dataLines.join("\n")) as T;
       }
-      idx = buf.indexOf("\n\n");
+      match = sepRe.exec(buf);
     }
   }
 }
@@ -109,7 +115,7 @@ export interface ClientOptions {
 export function createClient(options: ClientOptions) {
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const base = options.baseUrl.replace(/\/+$/, "");
-  async function requestRaw(method: string, path: string, query?: Record<string, unknown>, body?: unknown): Promise<Response> {
+  async function requestRaw(method: string, path: string, query?: Record<string, unknown>, body?: unknown, reqOpts?: RequestOptions): Promise<Response> {
     let url = base + path;
     if (query) {
       const usp = new URLSearchParams();
@@ -124,13 +130,13 @@ export function createClient(options: ClientOptions) {
       const qs = usp.toString();
       if (qs.length > 0) url += "?" + qs;
     }
-    const headers: Record<string, string> = { ...(options.headers ?? {}) };
+    const headers: Record<string, string> = { ...(options.headers ?? {}), ...(reqOpts?.headers ?? {}) };
     let payload: string | undefined = undefined;
     if (body !== undefined) {
       headers["content-type"] = "application/json";
       payload = JSON.stringify(body);
     }
-    const resp = await fetchImpl(url, { method, headers, body: payload });
+    const resp = await fetchImpl(url, { method, headers, body: payload, signal: reqOpts?.signal });
     if (!resp.ok) {
       let problem: ProblemDetails | null = null;
       try { problem = (await resp.json()) as ProblemDetails; } catch {}
@@ -139,31 +145,31 @@ export function createClient(options: ClientOptions) {
     return resp;
   }
   return {
-    async getHealth(): Promise<unknown> {
-      const resp = await requestRaw("GET", "/health", undefined, undefined);
+    async getHealth(requestOptions?: RequestOptions): Promise<unknown> {
+      const resp = await requestRaw("GET", "/health", undefined, undefined, requestOptions);
       return (await resp.json()) as unknown;
     },
-    async createTodo(input: { body: CreateTodoReq }): Promise<TodoOut> {
-      const resp = await requestRaw("POST", "/todos", undefined, input.body);
+    async createTodo(input: { body: CreateTodoReq }, requestOptions?: RequestOptions): Promise<TodoOut> {
+      const resp = await requestRaw("POST", "/todos", undefined, input.body, requestOptions);
       return (await resp.json()) as TodoOut;
     },
-    async patchTodo(input: { params: { id: string }; body: PatchTodoReq }): Promise<TodoOut> {
-      const resp = await requestRaw("PATCH", "/todos/{id}".replace("{id}", encodeURIComponent(String(input.params.id))), undefined, input.body);
+    async patchTodo(input: { params: { id: string }; body: PatchTodoReq }, requestOptions?: RequestOptions): Promise<TodoOut> {
+      const resp = await requestRaw("PATCH", "/todos/{id}".replace("{id}", encodeURIComponent(String(input.params.id))), undefined, input.body, requestOptions);
       return (await resp.json()) as TodoOut;
     },
-    async deleteTodo(input: { params: { id: string } }): Promise<void> {
-      await requestRaw("DELETE", "/todos/{id}".replace("{id}", encodeURIComponent(String(input.params.id))), undefined, undefined);
+    async deleteTodo(input: { params: { id: string } }, requestOptions?: RequestOptions): Promise<void> {
+      await requestRaw("DELETE", "/todos/{id}".replace("{id}", encodeURIComponent(String(input.params.id))), undefined, undefined, requestOptions);
     },
-    async *streamTokens(): AsyncGenerator<StreamToken> {
-      const resp = await requestRaw("GET", "/stream/tokens", undefined, undefined);
+    async *streamTokens(requestOptions?: RequestOptions): AsyncGenerator<StreamToken> {
+      const resp = await requestRaw("GET", "/stream/tokens", undefined, undefined, requestOptions);
       yield* parseSseStream<StreamToken>(resp);
     },
-    async getOpenapi(): Promise<unknown> {
-      const resp = await requestRaw("GET", "/openapi.json", undefined, undefined);
+    async getOpenapi(requestOptions?: RequestOptions): Promise<unknown> {
+      const resp = await requestRaw("GET", "/openapi.json", undefined, undefined, requestOptions);
       return (await resp.json()) as unknown;
     },
-    async getDocs(): Promise<unknown> {
-      const resp = await requestRaw("GET", "/docs", undefined, undefined);
+    async getDocs(requestOptions?: RequestOptions): Promise<unknown> {
+      const resp = await requestRaw("GET", "/docs", undefined, undefined, requestOptions);
       return (await resp.json()) as unknown;
     },
   };

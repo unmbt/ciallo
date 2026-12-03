@@ -63,8 +63,9 @@ pub(all) struct RedisConfig {
   protocol_version : Int32
   auto_pipeline : Bool
   connect_timeout_ms : Int32
+  tls : Bool
 }
-pub fn RedisConfig::RedisConfig(host? : String, port? : Int32, password? : String, db? : Int32, protocol_version? : Int32, auto_pipeline? : Bool, connect_timeout_ms? : Int32) -> Self
+pub fn RedisConfig::RedisConfig(host? : String, port? : Int32, password? : String, db? : Int32, protocol_version? : Int32, auto_pipeline? : Bool, connect_timeout_ms? : Int32, tls? : Bool) -> Self
 
 pub struct RedisPubSub {
   // private fields
@@ -79,7 +80,14 @@ pub struct TypedCmd[R] {
   decode : (@resp.RespValue) -> R raise @codec.DataError
 }
 
+pub struct UpstashHttpTransport {
+  // private fields
+}
+pub fn UpstashHttpTransport::UpstashHttpTransport(url~ : String, token~ : String, post~ : async (String, Array[(String, String)], Bytes) -> (Int32, Bytes) raise @codec.DataError) -> Self
+pub impl RedisTransport for UpstashHttpTransport
+
 // Type aliases
+pub type HttpPostFn = async (String, Array[(String, String)], Bytes) -> (Int32, Bytes) raise @codec.DataError
 
 // Traits
 pub(open) trait RedisTransport {

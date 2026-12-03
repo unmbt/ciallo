@@ -290,7 +290,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "PATCH tri-state: omitted => keep, null => clear, string => set"
           }
         },
         "additionalProperties": false,

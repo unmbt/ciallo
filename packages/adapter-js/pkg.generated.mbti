@@ -3,21 +3,49 @@ package "unmbt/ciallo-js"
 
 import {
   "moonbitlang/core/async/js_async",
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
   "unmbt/ciallo/core",
   "unmbt/ciallo/runtime",
   "unmbt/webstd/http",
 }
 
 // Values
+pub fn fetch_http_client(timeout_ms? : Int32) -> FetchHttpClient
+
 pub async fn serve(@core.App, host? : String, port? : Int32, env_mapper? : (JsEnv) -> @runtime.Env, on_listen? : (Int32) -> Unit, trust_proxy? : Bool, install_signal_handlers? : Bool, shutdown_timeout_ms? : Int32) -> JsHttpServer
 
 pub fn to_fetch_handler(@core.App, env_mapper? : (JsEnv) -> @runtime.Env, trust_proxy? : Bool) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse]
 
 pub fn to_fetch_handler_with_ws(@core.App, ws_routes~ : Map[String, JsWsHandler], env_mapper? : (JsEnv) -> @runtime.Env) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse]
 
+pub fn to_queue_handler(async (CfQueueEntry, @runtime.Env, @runtime.ExecutionContext) -> QueueAction, env_mapper? : (JsEnv) -> @runtime.Env) -> (JsQueueBatch, JsEnv, JsExecutionContext) -> @js_async.Promise[Unit]
+
+pub fn to_scheduled_handler(async (CfScheduledTrigger, @runtime.Env, @runtime.ExecutionContext) -> Unit, env_mapper? : (JsEnv) -> @runtime.Env) -> (JsScheduledController, JsEnv, JsExecutionContext) -> @js_async.Promise[Unit]
+
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct CfQueueEntry {
+  id : String
+  queue : String
+  timestamp_ms : Int64
+  body : @json.Json
+  attempts : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CfScheduledTrigger {
+  cron : String
+  scheduled_time_ms : Int64
+}
+
+pub struct FetchHttpClient {
+  // private fields
+}
+pub impl @runtime.HttpClient for FetchHttpClient
+
 #external
 pub type JsEnv
 
@@ -31,10 +59,19 @@ pub async fn JsHttpServer::close(Self, shutdown_timeout_ms? : Int32) -> Unit
 pub fn JsHttpServer::port(Self) -> Int32
 
 #external
+pub type JsQueueBatch
+
+#external
+pub type JsQueueMessage
+
+#external
 pub type JsRequest
 
 #external
 pub type JsResponse
+
+#external
+pub type JsScheduledController
 
 #external
 pub type JsWebSocket
@@ -46,11 +83,27 @@ pub(all) struct JsWsHandler {
 }
 pub fn JsWsHandler::JsWsHandler(on_open? : (JsWsSession) -> Unit, on_message~ : (JsWsSession, @http.WsMessage) -> Unit, on_close? : (JsWsSession, @http.WsCloseCode, String) -> Unit) -> Self
 
+pub struct JsWsPeer {
+  // private fields
+}
+pub async fn JsWsPeer::close(Self, code? : @http.WsCloseCode, reason? : String) -> Unit
+pub fn JsWsPeer::from_js_socket(JsWebSocket) -> Self
+pub async fn JsWsPeer::recv(Self) -> @http.WsMessage? raise @http.WsError
+pub async fn JsWsPeer::send(Self, @http.WsMessage) -> Unit raise @http.WsError
+pub impl @runtime.WsPeer for JsWsPeer
+
 pub struct JsWsSession {
   ws : JsWebSocket
 }
 pub fn JsWsSession::close(Self, code? : @http.WsCloseCode, reason? : String) -> Unit
 pub fn JsWsSession::send(Self, @http.WsMessage) -> Unit
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum QueueAction {
+  Ack
+  Retry(delay_seconds~ : Int32?)
+}
 
 // Type aliases
 

@@ -1,6 +1,8 @@
 import {
   "moonbitlang/core/async",
   "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/json",
+  "unmbt/webstd/crypto",
   "unmbt/ciallo-data/codec",
   "unmbt/ciallo-orm/schema" @orm_schema,
   "unmbt/ciallo-orm/dialect",

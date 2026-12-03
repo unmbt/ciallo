@@ -180,3 +180,47 @@ pub fn bundle_client(
   let b : RedisBundle = { name, seed, client, namespace_prefix, }
   b as &@core.CapabilityBundle
 }
+
+///|
+/// Bridges any `@runtime.HttpClient` (`native_http_client` or `fetch_http_client`) into
+/// an Upstash REST `/pipeline` `RedisTransport` for Edge/Serverless deployments.
+pub fn upstash_transport(
+  url~ : String,
+  token~ : String,
+  http_client~ : &@runtime.HttpClient,
+) -> @redis_client.UpstashHttpTransport {
+  @redis_client.UpstashHttpTransport::UpstashHttpTransport(url~, token~, post=(
+    endpoint,
+    hdrs,
+    body_bytes,
+  ) => {
+    let req_headers = @http.Headers::Headers()
+    for pair in hdrs {
+      req_headers.set(pair.0, pair.1)
+    }
+    let req = @http.Request::Request(
+      meth=@http.Method::Post,
+      url=endpoint,
+      headers=req_headers,
+      body=@http.Body::Bytes(body_bytes),
+    ) catch {
+      err =>
+        raise @codec.DataError::ConnectionFailed(
+          "invalid Upstash request URL: \{Repr(err)}",
+        )
+    }
+    let resp = http_client.send(req) catch {
+      err =>
+        raise @codec.DataError::ConnectionFailed(
+          "Upstash HTTP request failed: \{Repr(err)}",
+        )
+    }
+    let out = resp.body.read_all_bytes() catch {
+      err =>
+        raise @codec.DataError::ProtocolError(
+          "failed reading Upstash HTTP response body: \{err}",
+        )
+    }
+    (resp.status, out)
+  })
+}

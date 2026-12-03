@@ -328,12 +328,43 @@ pub fn to_fetch_handler(
         js_req_remote_addr(js_req),
         trust_proxy,
       )
+      let ws_slot = @runtime.WsUpgradeSlot::WsUpgradeSlot()
+      let env_with_ws = base_env.with_binding(
+        @runtime.ws_upgrade_slot_key, ws_slot,
+      )
       let env = if client_ip.is_empty() {
-        base_env
+        env_with_ws
       } else {
-        base_env.with_binding(@core.remote_addr_key, client_ip)
+        env_with_ws.with_binding(@core.remote_addr_key, client_ip)
       }
       let resp = app.fetch(web_req, env~, exec_ctx~)
+      if resp.status == 101 {
+        match ws_slot.take() {
+          Some(ws_cb) =>
+            if js_ws_has_pair() {
+              let pair = js_create_ws_pair()
+              let client = pair[0]
+              let server = pair[1]
+              let peer = JsWsPeer::from_js_socket(server)
+              js_ws_accept(server)
+              let ws_promise = @js_async.Promise::from_async(() => {
+                defer @async.protect_from_cancel(() => peer.close())
+                ws_cb(peer as &@runtime.WsPeer)
+              })
+              js_wait_until(js_ctx, ws_promise)
+              return js_make_ws_upgrade_response(client)
+            } else {
+              return js_make_internal_ws_handoff_response(js_ws => {
+                @js_async.Promise::from_async(() => {
+                  let peer = JsWsPeer::from_js_socket(js_ws)
+                  defer @async.protect_from_cancel(() => peer.close())
+                  ws_cb(peer as &@runtime.WsPeer)
+                })
+              })
+            }
+          None => ()
+        }
+      }
       let flat = flatten_response_headers(resp)
       match resp.body {
         @http.Body::Empty => js_make_empty_response(resp.status, flat)

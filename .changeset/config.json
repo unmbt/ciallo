@@ -17,6 +17,8 @@
       "unmbt/ciallo-orm",
       "unmbt/ciallo-migrate",
       "unmbt/ciallo-driver-d1",
+      "unmbt/ciallo-driver-pg",
+      "unmbt/ciallo-driver-sqlite",
       "unmbt/ciallo-redis",
       "unmbt/ciallo-redis-plugin"
     ],

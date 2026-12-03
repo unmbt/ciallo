@@ -153,7 +153,11 @@ test "generate_eden_ts and generate_eden_mbt map Int64String, Nullable, optional
   assert_true(ts.contains("\"nick\"?: string;"))
   assert_true(ts.contains("async deleteUser("))
   assert_true(ts.contains("Promise<void>"))
-  assert_true(ts.contains("async *streamEvents(): AsyncGenerator<DemoUser>"))
+  assert_true(
+    ts.contains(
+      "async *streamEvents(requestOptions?: RequestOptions): AsyncGenerator<DemoUser>",
+    ),
+  )
 
   let mbt = @ciallo_gen.generate_eden_mbt(oa)
   assert_true(mbt.contains("pub async fn EdenClient::delete_user("))

@@ -1,4 +1,10 @@
 ///|
+/// `#orm.table` / `#orm.entity` & `#orm.sql` code generator powered by `moonbitlang/parser` AST.
+/// Emits full CRUD (`insert_*`, `find_*_by_id`, `update_*_by_id`, `delete_*_by_id`, `hard_delete_*_by_id`),
+/// offset & cursor pagination (`list_*_page`, `list_*_cursor`), arbitrary PK types, custom FK/table
+/// relations (`has_many` / `belongs_to`), and compile-time `:param`-validated `#orm.sql` queries.
+
+///|
 priv struct OrmFieldMeta {
   field_name : String
   col_name : String
@@ -15,6 +21,8 @@ priv struct OrmRelationMeta {
   field_name : String
   target : String
   fk : String
+  target_table : String?
+  key_type : String?
 }
 
 ///|
@@ -26,6 +34,9 @@ priv struct OrmTableSpec {
   version_col : String?
   fields : Array[OrmFieldMeta]
   relations : Array[OrmRelationMeta]
+  indexes : Array[@migrate.IndexDef]
+  foreign_keys : Array[@migrate.ForeignKeyDef]
+  composite_pk : Array[String]
 }
 
 ///|
@@ -147,8 +158,8 @@ fn orm_type_to_sql_type(ty : String) -> String {
     ty
   }
   match base {
-    "Int32" => "INTEGER"
-    "Int64" => "BIGINT"
+    "Int32" | "UInt32" => "INTEGER"
+    "Int64" | "UInt64" | "Snowflake" => "BIGINT"
     "Double" | "Float" => "DOUBLE PRECISION"
     "Bool" => "BOOLEAN"
     "Bytes" => "BYTEA"
@@ -182,6 +193,21 @@ fn sql_type_to_orm_type(sql_type : String, nullable : Bool) -> String {
     "\{base}?"
   } else {
     base
+  }
+}
+
+///|
+fn parse_fk_action(raw : String?) -> @migrate.ForeignKeyAction {
+  match raw {
+    Some(s) =>
+      match s.to_upper() {
+        "CASCADE" => @migrate.ForeignKeyAction::Cascade
+        "RESTRICT" => @migrate.ForeignKeyAction::Restrict
+        "SET NULL" | "SET_NULL" => @migrate.ForeignKeyAction::SetNull
+        "SET DEFAULT" | "SET_DEFAULT" => @migrate.ForeignKeyAction::SetDefault
+        _ => @migrate.ForeignKeyAction::NoAction
+      }
+    None => @migrate.ForeignKeyAction::NoAction
   }
 }
 
@@ -244,165 +270,154 @@ fn extract_sql_named_params(sql : String) -> Array[String] {
 }
 
 ///|
-fn parse_orm_source(
+fn parse_relation_attr(doc : String) -> OrmRelationMeta? {
+  if doc.has_prefix("#orm.has_many") {
+    let target = extract_attr_kv(doc, "target").unwrap_or("")
+    let fk = extract_attr_kv(doc, "fk").unwrap_or("")
+    let target_table = extract_attr_kv(doc, "table")
+    let key_type = extract_attr_kv(doc, "key_type")
+    let field_name = extract_attr_kv(doc, "field").unwrap_or(
+      to_snake_case(target) + "s",
+    )
+    if !target.is_empty() && !fk.is_empty() {
+      return Some({
+        kind: "has_many",
+        field_name,
+        target,
+        fk,
+        target_table,
+        key_type,
+      })
+    }
+  } else if doc.has_prefix("#orm.belongs_to") {
+    let target = extract_attr_kv(doc, "target").unwrap_or("")
+    let fk = extract_attr_kv(doc, "fk").unwrap_or("")
+    let target_table = extract_attr_kv(doc, "table")
+    let key_type = extract_attr_kv(doc, "key_type")
+    let field_name = extract_attr_kv(doc, "field").unwrap_or(
+      to_snake_case(target),
+    )
+    if !target.is_empty() && !fk.is_empty() {
+      return Some({
+        kind: "belongs_to",
+        field_name,
+        target,
+        fk,
+        target_table,
+        key_type,
+      })
+    }
+  }
+  None
+}
+
+///|
+fn parse_index_attr(
+  table_name : String,
+  raw : String,
+  idx_num : Int32,
+) -> @migrate.IndexDef? {
+  if !raw.has_prefix("#orm.index") {
+    return None
+  }
+  let cols_raw = extract_attr_kv(raw, "columns").unwrap_or("")
+  let cols : Array[String] = []
+  for part in cols_raw.split(",") {
+    let c = part.trim().to_owned()
+    if !c.is_empty() {
+      cols.push(c)
+    }
+  }
+  if cols.is_empty() {
+    return None
+  }
+  let unique = extract_attr_kv(raw, "unique") == Some("true")
+  let joined_cols = cols.join("_")
+  let name = extract_attr_kv(raw, "name").unwrap_or(
+    "idx_\{table_name}_\{joined_cols}_\{idx_num}",
+  )
+  Some(@migrate.IndexDef::IndexDef(name~, columns=cols, unique~))
+}
+
+///|
+fn parse_fk_attr(
+  table_name : String,
+  col_name : String,
+  raw : String,
+) -> @migrate.ForeignKeyDef? {
+  if !raw.has_prefix("#orm.fk") {
+    return None
+  }
+  let ref_table = extract_attr_kv(raw, "ref_table").unwrap_or(
+    extract_attr_kv(raw, "table").unwrap_or(""),
+  )
+  let ref_col = extract_attr_kv(raw, "ref_col").unwrap_or("id")
+  if ref_table.is_empty() {
+    return None
+  }
+  let name = extract_attr_kv(raw, "name").unwrap_or(
+    "fk_\{table_name}_\{col_name}",
+  )
+  let on_delete = parse_fk_action(extract_attr_kv(raw, "on_delete"))
+  let on_update = parse_fk_action(extract_attr_kv(raw, "on_update"))
+  Some(
+    @migrate.ForeignKeyDef::ForeignKeyDef(
+      name~,
+      columns=[col_name],
+      ref_table~,
+      ref_columns=[ref_col],
+      on_delete~,
+      on_update~,
+    ),
+  )
+}
+
+///|
+/// Scans trailing doc directives inside struct bodies (e.g., `/// #orm.has_many(...)` before `}`)
+/// and standalone `#orm.sql(...)` + `#orm.query_fn(...)` blocks without a following `fn`.
+fn extract_trailing_relations_and_standalone_sql(
   source : String,
   file : String,
-) -> (Array[OrmTableSpec], Array[OrmSqlFnSpec]) raise GenError {
+) -> (Map[Int32, Array[OrmRelationMeta]], Array[OrmSqlFnSpec]) raise GenError {
   let lines : Array[String] = []
   for l in source.split("\n") {
-    lines.push(l.trim_end().to_owned())
+    let s = l.to_owned()
+    lines.push(
+      if s.has_suffix("\r") {
+        s[:s.length() - 1].to_owned()
+      } else {
+        s
+      },
+    )
   }
-  let tables : Array[OrmTableSpec] = []
-  let sql_fns : Array[OrmSqlFnSpec] = []
+  let rels_by_end_line : Map[Int32, Array[OrmRelationMeta]] = Map([])
+  let standalone_sql : Array[OrmSqlFnSpec] = []
+  let mut pending_rels : Array[OrmRelationMeta] = []
   let mut i = 0
   while i < lines.length() {
-    let trimmed = lines[i].trim().to_owned()
-    if trimmed.has_prefix("#orm.table(") || trimmed == "#orm.table" {
-      let table_attr = trimmed
-      let mut j = i + 1
-      while j < lines.length() {
-        let lt = lines[j].trim().to_owned()
-        if lt.is_empty() ||
-          lt.has_prefix("///") ||
-          lt.has_prefix("//") ||
-          lt.has_prefix("#") {
-          j = j + 1
-        } else {
-          break
-        }
+    let t = lines[i].trim().to_owned()
+    if t.has_prefix("///") {
+      let body = t[3:].trim().to_owned()
+      match parse_relation_attr(body) {
+        Some(r) => pending_rels.push(r)
+        None => ()
       }
-      if j >= lines.length() {
-        raise GenError::InvalidSource(
-          file~,
-          line=i + 1,
-          message="expected struct after #orm.table",
-        )
+    } else if t.has_prefix("#orm.has_many") || t.has_prefix("#orm.belongs_to") {
+      match parse_relation_attr(t) {
+        Some(r) => pending_rels.push(r)
+        None => ()
       }
-      let header = lines[j].trim().to_owned()
-      let struct_idx = match header.find("struct ") {
-        Some(idx) => idx + 7
-        None =>
-          raise GenError::InvalidSource(
-            file~,
-            line=j + 1,
-            message="expected struct declaration after #orm.table",
-          )
+    } else if t == "}" || t.has_prefix("}") {
+      if !pending_rels.is_empty() {
+        rels_by_end_line[i + 1] = pending_rels.copy()
+        pending_rels = []
       }
-      let after_struct = header[struct_idx:].trim().to_owned()
-      let mut name_end = 0
-      while name_end < after_struct.length() {
-        let c = after_struct.code_unit_at(name_end).to_int()
-        if c == 32 || c == 123 || c == 91 {
-          break
-        }
-        name_end = name_end + 1
-      }
-      let struct_name = after_struct[:name_end].to_owned()
-      let table_name = extract_attr_kv(table_attr, "name").unwrap_or(
-        to_snake_case(struct_name),
-      )
-      let soft_delete_col = extract_attr_kv(table_attr, "soft_delete")
-      let tenant_col = extract_attr_kv(table_attr, "tenant")
-      let version_col = extract_attr_kv(table_attr, "version")
-
-      let fields : Array[OrmFieldMeta] = []
-      let relations : Array[OrmRelationMeta] = []
-      let mut pending_pk = false
-      let mut pending_auto = false
-      let mut pending_col_name : String? = None
-      let mut pending_unique = false
-      let mut pending_default : String? = None
-      let mut k = j + 1
-      while k < lines.length() {
-        let fl = lines[k].trim().to_owned()
-        if fl == "}" || fl.has_prefix("}") {
-          break
-        }
-        if fl.has_prefix("///") {
-          let doc = fl[3:].trim().to_owned()
-          if doc.has_prefix("#orm.pk") {
-            pending_pk = true
-            pending_auto = extract_attr_kv(doc, "auto_increment") ==
-              Some("true") ||
-              extract_attr_kv(doc, "auto") == Some("true")
-          } else if doc.has_prefix("#orm.col") {
-            pending_col_name = extract_attr_kv(doc, "name")
-            pending_unique = extract_attr_kv(doc, "unique") == Some("true")
-            pending_default = extract_attr_kv(doc, "default")
-          } else if doc.has_prefix("#orm.has_many") {
-            let target = extract_attr_kv(doc, "target").unwrap_or("")
-            let fk = extract_attr_kv(doc, "fk").unwrap_or("")
-            let field_name = extract_attr_kv(doc, "field").unwrap_or(
-              to_snake_case(target) + "s",
-            )
-            if !target.is_empty() && !fk.is_empty() {
-              relations.push({ kind: "has_many", field_name, target, fk, })
-            }
-          } else if doc.has_prefix("#orm.belongs_to") {
-            let target = extract_attr_kv(doc, "target").unwrap_or("")
-            let fk = extract_attr_kv(doc, "fk").unwrap_or("")
-            let field_name = extract_attr_kv(doc, "field").unwrap_or(
-              to_snake_case(target),
-            )
-            if !target.is_empty() && !fk.is_empty() {
-              relations.push({ kind: "belongs_to", field_name, target, fk, })
-            }
-          }
-          k = k + 1
-          continue
-        }
-        if fl.is_empty() || fl.has_prefix("//") {
-          k = k + 1
-          continue
-        }
-        match fl.find(":") {
-          Some(colon) => {
-            let fname = fl[:colon].trim().to_owned()
-            let raw_ty = fl[colon + 1:].trim().to_owned()
-            let clean_ty = if raw_ty.has_suffix(",") {
-              raw_ty[:raw_ty.length() - 1].trim().to_owned()
-            } else {
-              raw_ty
-            }
-            check_canonical_orm_type(clean_ty, file, k + 1)
-            fields.push({
-              field_name: fname,
-              col_name: pending_col_name.unwrap_or(fname),
-              ty: clean_ty,
-              is_pk: pending_pk,
-              auto_increment: pending_auto,
-              unique: pending_unique,
-              default_expr: pending_default,
-            })
-            pending_pk = false
-            pending_auto = false
-            pending_col_name = None
-            pending_unique = false
-            pending_default = None
-          }
-          None => ()
-        }
-        k = k + 1
-      }
-      tables.push({
-        struct_name,
-        table_name,
-        soft_delete_col,
-        tenant_col,
-        version_col,
-        fields,
-        relations,
-      })
-      i = k + 1
-      continue
-    }
-
-    if trimmed.has_prefix("#orm.sql(") {
-      let sql = extract_attr_kv(trimmed, "sql").unwrap_or(
-        match trimmed.find("\"") {
+    } else if t.has_prefix("#orm.sql(") {
+      let sql = extract_attr_kv(t, "sql").unwrap_or(
+        match t.find("\"") {
           Some(s0) => {
-            let tail = trimmed[s0 + 1:].to_owned()
-            match tail.find("\"") {
+            let tail = t[s0 + 1:].to_owned()
+            match tail.rev_find("\"") {
               Some(s1) => tail[:s1].to_owned()
               None => ""
             }
@@ -410,14 +425,16 @@ fn parse_orm_source(
           None => ""
         },
       )
-      let mut fn_name = "custom_query"
-      let mut returns = "SqlRow"
-      let params : Array[(String, String)] = []
       if i + 1 < lines.length() {
         let next_line = lines[i + 1].trim().to_owned()
         if next_line.has_prefix("#orm.query_fn(") {
-          fn_name = extract_attr_kv(next_line, "name").unwrap_or("custom_query")
-          returns = extract_attr_kv(next_line, "returns").unwrap_or("SqlRow")
+          let fn_name = extract_attr_kv(next_line, "name").unwrap_or(
+            "custom_query",
+          )
+          let returns = extract_attr_kv(next_line, "returns").unwrap_or(
+            "SqlRow",
+          )
+          let params : Array[(String, String)] = []
           match extract_attr_kv(next_line, "params") {
             Some(pstr) =>
               for entry in pstr.split(",") {
@@ -437,17 +454,405 @@ fn parse_orm_source(
               }
             None => ()
           }
+          standalone_sql.push({ fn_name, sql, params, returns, line: i + 1, })
         }
       }
-      sql_fns.push({ fn_name, sql, params, returns, line: i + 1, })
+    } else if !t.is_empty() && !t.has_prefix("//") {
+      // Field encountered; reset trailing-only list (field-attached relations are read via AST)
+      pending_rels = []
     }
-    i = i + 1
+    i += 1
+  }
+  (rels_by_end_line, standalone_sql)
+}
+
+///|
+/// Strips standalone `#orm.sql`/`#orm.query_fn` lines (not followed by `fn`) and inline struct `#orm.*` lines
+/// while preserving exact line numbers so `moonbitlang/parser` parses the full module cleanly.
+fn sanitize_orm_source_for_parser(source : String) -> String {
+  let lines : Array[String] = []
+  for l in source.split("\n") {
+    let s = l.to_owned()
+    lines.push(
+      if s.has_suffix("\r") {
+        s[:s.length() - 1].to_owned()
+      } else {
+        s
+      },
+    )
+  }
+  let out : Array[String] = []
+  let mut brace_depth = 0
+  let mut i = 0
+  while i < lines.length() {
+    let line = lines[i]
+    let t = line.trim().to_owned()
+    if brace_depth > 0 && t.has_prefix("#orm.") {
+      let (o0, c0) = count_parens_outside_strings(t)
+      let mut open_p = o0
+      let mut close_p = c0
+      out.push("")
+      while open_p > close_p && i + 1 < lines.length() {
+        i += 1
+        let (on, cn) = count_parens_outside_strings(lines[i])
+        open_p += on
+        close_p += cn
+        out.push("")
+      }
+      i += 1
+      continue
+    }
+    if brace_depth == 0 && t.has_prefix("#orm.sql(") {
+      // Check if followed by #orm.query_fn(...) without a real fn decl
+      if i + 1 < lines.length() &&
+        lines[i + 1].trim().to_owned().has_prefix("#orm.query_fn(") {
+        out.push("")
+        out.push("")
+        i += 2
+        continue
+      }
+    }
+    let mut in_str = false
+    let mut esc = false
+    for ch in line {
+      if in_str {
+        if esc {
+          esc = false
+        } else if ch == '\\' {
+          esc = true
+        } else if ch == '"' {
+          in_str = false
+        }
+      } else if ch == '"' {
+        in_str = true
+      } else if ch == '{' {
+        brace_depth += 1
+      } else if ch == '}' {
+        if brace_depth > 0 {
+          brace_depth -= 1
+        }
+      }
+    }
+    out.push(line)
+    i += 1
+  }
+  out.join("\n")
+}
+
+///|
+fn extract_inline_orm_field_attrs_by_line(
+  source : String,
+) -> Map[Int32, Array[String]] {
+  let result : Map[Int32, Array[String]] = Map([])
+  let lines : Array[String] = []
+  for l in source.split("\n") {
+    let s = l.to_owned()
+    lines.push(
+      if s.has_suffix("\r") {
+        s[:s.length() - 1].to_owned()
+      } else {
+        s
+      },
+    )
+  }
+  let pending : Array[String] = []
+  let mut i = 0
+  while i < lines.length() {
+    let t = lines[i].trim().to_owned()
+    if t.has_prefix("#orm.") || t.has_prefix("/// #orm.") {
+      let cleaned = if t.has_prefix("///") {
+        t[3:].trim().to_owned()
+      } else {
+        t
+      }
+      let sb = StringBuilder()
+      sb.write_string(cleaned)
+      let (o0, c0) = count_parens_outside_strings(cleaned)
+      let mut open_p = o0
+      let mut close_p = c0
+      while open_p > close_p && i + 1 < lines.length() {
+        i += 1
+        let nxt = lines[i].trim().to_owned()
+        let nxt_clean = if nxt.has_prefix("///") {
+          nxt[3:].trim().to_owned()
+        } else {
+          nxt
+        }
+        sb.write_char(' ')
+        sb.write_string(nxt_clean)
+        let (on, cn) = count_parens_outside_strings(nxt_clean)
+        open_p += on
+        close_p += cn
+      }
+      pending.push(sb.to_string())
+    } else if !t.is_empty() && !t.has_prefix("///") && !t.has_prefix("//") {
+      if !pending.is_empty() {
+        result[i + 1] = pending.copy()
+        pending.clear()
+      }
+    }
+    i += 1
+  }
+  result
+}
+
+///|
+fn find_orm_table_attr(attrs : Array[String]) -> String? {
+  for a in attrs {
+    if a == "#orm.table" ||
+      a.has_prefix("#orm.table(") ||
+      a == "#orm.entity" ||
+      a.has_prefix("#orm.entity(") {
+      return Some(a)
+    }
+  }
+  None
+}
+
+///|
+fn find_orm_sql_attr(attrs : Array[String]) -> String? {
+  for a in attrs {
+    if a.has_prefix("#orm.sql(") {
+      return Some(a)
+    }
+  }
+  None
+}
+
+///|
+fn parse_orm_source(
+  source : String,
+  file : String,
+) -> (Array[OrmTableSpec], Array[OrmSqlFnSpec]) raise GenError {
+  let (trailing_rels, standalone_sql) = extract_trailing_relations_and_standalone_sql(
+    source, file,
+  )
+  let inline_attrs = extract_inline_orm_field_attrs_by_line(source)
+  let clean_src = sanitize_orm_source_for_parser(source)
+  let impls = parse_mbt_ast(clean_src, file)
+  let tables : Array[OrmTableSpec] = []
+  let sql_fns : Array[OrmSqlFnSpec] = []
+  for s in standalone_sql {
+    sql_fns.push(s)
+  }
+
+  for item in impls {
+    match item {
+      @syntax.Impl::TopTypeDef(td) => {
+        let top_attrs = collect_attr_strings(td.attrs, td.doc)
+        let table_attr = match find_orm_table_attr(top_attrs) {
+          Some(a) => a
+          None => continue
+        }
+        let table_name = extract_attr_kv(table_attr, "name").unwrap_or(
+          to_snake_case(td.tycon),
+        )
+        let soft_delete_col = extract_attr_kv(table_attr, "soft_delete")
+        let tenant_col = extract_attr_kv(table_attr, "tenant")
+        let version_col = extract_attr_kv(table_attr, "version")
+        let indexes : Array[@migrate.IndexDef] = []
+        let relations : Array[OrmRelationMeta] = []
+        let foreign_keys : Array[@migrate.ForeignKeyDef] = []
+        let mut idx_seq = 1
+        for a in top_attrs {
+          match parse_index_attr(table_name, a, idx_seq) {
+            Some(ix) => {
+              indexes.push(ix)
+              idx_seq += 1
+            }
+            None => ()
+          }
+          match parse_relation_attr(a) {
+            Some(r) => relations.push(r)
+            None => ()
+          }
+        }
+        match td.components {
+          @syntax.TypeDesc::Record(fields~, ..) => {
+            let parsed_fields : Array[OrmFieldMeta] = []
+            let pk_cols : Array[String] = []
+            let mut fcur = fields
+            for ;; {
+              match fcur {
+                @list.List::Empty => break
+                @list.List::More(fd, tail~) => {
+                  let fline = fd.loc.start.lnum
+                  check_syntax_type_canonical(
+                    fd.ty,
+                    file,
+                    fline,
+                    as_unsupported=true,
+                  )
+                  let f_attrs = collect_attr_strings(fd.attrs, fd.doc)
+                  match inline_attrs.get(fline) {
+                    Some(extra) =>
+                      for a in extra {
+                        if !f_attrs.contains(a) {
+                          f_attrs.push(a)
+                        }
+                      }
+                    None => ()
+                  }
+                  let mut is_pk = false
+                  let mut auto_increment = false
+                  let mut col_name = fd.name.label
+                  let mut unique = false
+                  let mut default_expr : String? = None
+                  for a in f_attrs {
+                    if a.has_prefix("#orm.pk") {
+                      is_pk = true
+                      auto_increment = extract_attr_kv(a, "auto_increment") ==
+                        Some("true") ||
+                        extract_attr_kv(a, "auto") == Some("true")
+                    } else if a.has_prefix("#orm.col") {
+                      match extract_attr_kv(a, "name") {
+                        Some(cn) => col_name = cn
+                        None => ()
+                      }
+                      if extract_attr_kv(a, "unique") == Some("true") {
+                        unique = true
+                      }
+                      match extract_attr_kv(a, "default") {
+                        Some(d) => default_expr = Some(d)
+                        None => ()
+                      }
+                    } else if a.has_prefix("#orm.fk") {
+                      match parse_fk_attr(table_name, col_name, a) {
+                        Some(fk) => foreign_keys.push(fk)
+                        None => ()
+                      }
+                    } else {
+                      match parse_relation_attr(a) {
+                        Some(r) => relations.push(r)
+                        None => ()
+                      }
+                    }
+                  }
+                  if is_pk {
+                    pk_cols.push(col_name)
+                  }
+                  parsed_fields.push({
+                    field_name: fd.name.label,
+                    col_name,
+                    ty: render_syntax_type(fd.ty),
+                    is_pk,
+                    auto_increment,
+                    unique,
+                    default_expr,
+                  })
+                  fcur = tail
+                }
+              }
+            }
+            // Attach trailing struct-body relations (e.g. `/// #orm.has_many(...)` right before `}`)
+            let end_line = td.loc.end.lnum
+            match trailing_rels.get(end_line) {
+              Some(trels) =>
+                for r in trels {
+                  relations.push(r)
+                }
+              None => ()
+            }
+            let composite_pk = if pk_cols.length() > 1 { pk_cols } else { [] }
+            tables.push({
+              struct_name: td.tycon,
+              table_name,
+              soft_delete_col,
+              tenant_col,
+              version_col,
+              fields: parsed_fields,
+              relations,
+              indexes,
+              foreign_keys,
+              composite_pk,
+            })
+          }
+          _ => ()
+        }
+      }
+      @syntax.Impl::TopFuncDef(fun_decl~, ..) => {
+        // Real `#orm.sql("SELECT ...")` attached to a MoonBit function signature!
+        let attrs = collect_attr_strings(fun_decl.attrs, fun_decl.doc)
+        match find_orm_sql_attr(attrs) {
+          Some(sql_attr) => {
+            let line = fun_decl.loc.start.lnum
+            let sql = extract_attr_kv(sql_attr, "sql").unwrap_or(
+              match sql_attr.find("\"") {
+                Some(s0) => {
+                  let tail = sql_attr[s0 + 1:].to_owned()
+                  match tail.rev_find("\"") {
+                    Some(s1) => tail[:s1].to_owned()
+                    None => ""
+                  }
+                }
+                None => ""
+              },
+            )
+            let params : Array[(String, String)] = []
+            match fun_decl.decl_params {
+              Some(plist) => {
+                let mut cur = plist
+                for ;; {
+                  match cur {
+                    @list.List::Empty => break
+                    @list.List::More(p, tail~) => {
+                      match p {
+                        @syntax.Parameter::Positional(binder~, ty~)
+                        | @syntax.Parameter::Labelled(binder~, ty~)
+                        | @syntax.Parameter::Optional(binder~, ty~, ..)
+                        | @syntax.Parameter::QuestionOptional(binder~, ty~) =>
+                          if binder.name != "exec" && binder.name != "self" {
+                            match ty {
+                              Some(t) => {
+                                check_syntax_type_canonical(
+                                  t,
+                                  file,
+                                  line,
+                                  as_unsupported=true,
+                                )
+                                params.push(
+                                  (binder.name, render_syntax_type(t)),
+                                )
+                              }
+                              None => ()
+                            }
+                          }
+                        @syntax.Parameter::DiscardPositional(..) => ()
+                      }
+                      cur = tail
+                    }
+                  }
+                }
+              }
+              None => ()
+            }
+            let returns = match fun_decl.return_type {
+              Some(rt) =>
+                match unwrap_array_type(rt) {
+                  Some(elem) => elem
+                  None => render_syntax_type(rt)
+                }
+              None => "SqlRow"
+            }
+            sql_fns.push({
+              fn_name: fun_decl.name.name,
+              sql,
+              params,
+              returns,
+              line,
+            })
+          }
+          None => ()
+        }
+      }
+      _ => ()
+    }
   }
   (tables, sql_fns)
 }
 
 ///|
-/// 从带 #orm.table 注解的 MoonBit 源码提取 SchemaSnapshot（供 ciallo-gen migrate diff 使用）
+/// 从带 #orm.table / #orm.entity 注解的 MoonBit 源码提取 SchemaSnapshot（含索引、外键与复合主键）
 pub fn extract_orm_snapshot(
   source : String,
   file_name~ : String = "<input>",
@@ -469,7 +874,15 @@ pub fn extract_orm_snapshot(
         ),
       )
     }
-    out.push({ name: t.table_name, columns: cols, })
+    out.push(
+      @migrate.TableDef::TableDef(
+        name=t.table_name,
+        columns=cols,
+        indexes=t.indexes,
+        foreign_keys=t.foreign_keys,
+        composite_primary_key=t.composite_pk,
+      ),
+    )
   }
   { tables: out, }
 }
@@ -510,13 +923,23 @@ pub fn introspect_snapshot_to_mbt(snapshot : @migrate.SchemaSnapshot) -> String 
 }
 
 ///|
-/// 编译期生成 #orm.table 与 #orm.sql 对应的零反射 ORM 绑定代码（TableRef / Col / FromRow / UserQueries[E] / 防 N+1 预加载 / 参数校验）
+fn find_pk_field(t : OrmTableSpec) -> OrmFieldMeta? {
+  for f in t.fields {
+    if f.is_pk {
+      return Some(f)
+    }
+  }
+  None
+}
+
+///|
+/// 编译期生成 #orm.table / #orm.entity 与 #orm.sql 对应的零反射 ORM 绑定代码
+/// （TableRef / Col / FromRow / UserQueries[E] 全套 CRUD+分页 / 自定义外键预加载 / 参数校验）
 pub fn generate_orm_source(
   source : String,
   file_name~ : String = "<input>",
 ) -> String raise GenError {
   let (tables, sql_fns) = parse_orm_source(source, file_name)
-  // 校验所有 #orm.sql 占位符与 #orm.query_fn 参数完全一致
   for qfn in sql_fns {
     let sql_params = extract_sql_named_params(qfn.sql)
     let declared : Map[String, Bool] = Map([])
@@ -549,7 +972,6 @@ pub fn generate_orm_source(
   for t in tables {
     let snake = to_snake_case(t.struct_name)
     let sname = t.struct_name
-    // TableRef
     let ref_args : Array[String] = ["name=\"\{t.table_name}\""]
     match t.soft_delete_col {
       Some(c) => ref_args.push("soft_delete_col=\"\{c}\"")
@@ -568,7 +990,6 @@ pub fn generate_orm_source(
       "///|\npub let \{snake}_table : @ast.TableRef[\{sname}] = @ast.TableRef::TableRef(\{joined_ref})\n\n",
     )
 
-    // Typed Col constants
     for f in t.fields {
       let nullable = if f.ty.has_suffix("?") { "true" } else { "false" }
       sb.write_string(
@@ -576,7 +997,6 @@ pub fn generate_orm_source(
       )
     }
 
-    // FromRow impl
     sb.write_string(
       "///|\npub impl @orm_schema.FromRow for \{sname} with fn from_row(row) -> \{sname} raise @codec.DataError {\n  {\n",
     )
@@ -587,13 +1007,21 @@ pub fn generate_orm_source(
     }
     sb.write_string("  }\n}\n\n")
 
-    // Queries[E] wrapper
     sb.write_string("///|\npub struct \{sname}Queries[E] {\n  exec : E\n}\n\n")
     sb.write_string(
       "///|\npub fn[E : @driver.SqlExecutor] \{sname}Queries::of(exec : E) -> \{sname}Queries[E] {\n  { exec, }\n}\n\n",
     )
 
-    // insert_* method with optional params for auto_increment/nullable/defaulted fields
+    let tenant_arg = match t.tenant_col {
+      Some(tc) => ", tenant_col=\"\{tc}\""
+      None => ""
+    }
+    let sd_arg = match t.soft_delete_col {
+      Some(sd) => ", soft_delete_col=\"\{sd}\""
+      None => ""
+    }
+
+    // 1. insert_*
     let ins_params : Array[String] = []
     let ins_cols : Array[String] = []
     let ins_vals : Array[String] = []
@@ -615,28 +1043,35 @@ pub fn generate_orm_source(
     let ins_sig = ins_params.join(", ")
     let cols_lit = ins_cols.join(", ")
     let vals_lit = ins_vals.join(", ")
-    sb.write_string(
-      "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::insert_\{snake}(\n  self : \{sname}Queries[E],\n  \{ins_sig},\n  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
-    )
-    let tenant_arg = match t.tenant_col {
-      Some(tc) => ", tenant_col=\"\{tc}\""
-      None => ""
+    let ins_param_block = if ins_sig.is_empty() {
+      ""
+    } else {
+      "  \{ins_sig},\n"
     }
+    sb.write_string(
+      "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::insert_\{snake}(\n  self : \{sname}Queries[E],\n\{ins_param_block}  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
+    )
     sb.write_string(
       "  let ast = @ast.InsertAst::InsertAst(table=\"\{t.table_name}\"\{tenant_arg}, columns=[\{cols_lit}], values=[[\{vals_lit}]])\n",
     )
     sb.write_string("  self.exec.exec_insert_ast(ast, loc)\n}\n\n")
 
-    // update_*_by_id using Patch[T] if a PK exists
-    let mut pk_field : OrmFieldMeta? = None
-    for f in t.fields {
-      if f.is_pk {
-        pk_field = Some(f)
-        break
-      }
-    }
+    // 2. PK-based methods: find_*_by_id, update_*_by_id, delete_*_by_id (+ hard_delete_*_by_id)
+    let pk_field = find_pk_field(t)
     match pk_field {
       Some(pk) => {
+        // find_*_by_id
+        sb.write_string(
+          "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::find_\{snake}_by_id(\n  self : \{sname}Queries[E],\n  id : \{pk.ty},\n  loc~ : SourceLoc,\n) -> \{sname}? raise @codec.DataError {\n",
+        )
+        sb.write_string(
+          "  let ast = @ast.SelectAst::SelectAst(from_table=\"\{t.table_name}\"\{tenant_arg}\{sd_arg}, where_clause=\{snake}_col_\{pk.field_name}.eq(id), limit=1)\n",
+        )
+        sb.write_string(
+          "  let rows = self.exec.exec_select_ast(ast, loc)\n  if rows.is_empty() { None } else { Some(@orm_schema.FromRow::from_row(rows[0])) }\n}\n\n",
+        )
+
+        // update_*_by_id
         let patch_params : Array[String] = []
         for f in t.fields {
           if f.is_pk {
@@ -652,8 +1087,13 @@ pub fn generate_orm_source(
           )
         }
         let patch_sig = patch_params.join(", ")
+        let patch_block = if patch_sig.is_empty() {
+          ""
+        } else {
+          "  \{patch_sig},\n"
+        }
         sb.write_string(
-          "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::update_\{snake}_by_id(\n  self : \{sname}Queries[E],\n  id : \{pk.ty},\n  \{patch_sig},\n  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
+          "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::update_\{snake}_by_id(\n  self : \{sname}Queries[E],\n  id : \{pk.ty},\n\{patch_block}  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
         )
         sb.write_string("  let sets : Array[(String, @ast.Expr)] = []\n")
         for f in t.fields {
@@ -667,50 +1107,152 @@ pub fn generate_orm_source(
         sb.write_string(
           "  if sets.is_empty() { return @driver.ExecResult::ExecResult(rows_affected=0L) }\n",
         )
-        let upd_tenant_arg = match t.tenant_col {
-          Some(tc) => ", tenant_col=\"\{tc}\""
-          None => ""
-        }
         sb.write_string(
-          "  let ast = @ast.UpdateAst::UpdateAst(table=\"\{t.table_name}\"\{upd_tenant_arg}, assignments=sets, where_clause=\{snake}_col_\{pk.field_name}.eq(id))\n",
+          "  let ast = @ast.UpdateAst::UpdateAst(table=\"\{t.table_name}\"\{tenant_arg}, assignments=sets, where_clause=\{snake}_col_\{pk.field_name}.eq(id))\n",
         )
         sb.write_string("  self.exec.exec_update_ast(ast, loc)\n}\n\n")
+
+        // delete_*_by_id (soft delete UPDATE when soft_delete_col configured, plus hard_delete_*_by_id)
+        match t.soft_delete_col {
+          Some(sd_col) => {
+            sb.write_string(
+              "///|\n/// Soft-deletes \{sname} by setting `\{sd_col}` (hook-safe; use `hard_delete_\{snake}_by_id` to physically remove).\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::delete_\{snake}_by_id(\n  self : \{sname}Queries[E],\n  id : \{pk.ty},\n  deleted_at~ : @orm_schema.SqlValue = @orm_schema.SqlValue::Int64(1L),\n  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
+            )
+            sb.write_string(
+              "  let ast = @ast.UpdateAst::UpdateAst(table=\"\{t.table_name}\"\{tenant_arg}, assignments=[(\"\{sd_col}\", @ast.Expr::Param(deleted_at))], where_clause=\{snake}_col_\{pk.field_name}.eq(id))\n",
+            )
+            sb.write_string("  self.exec.exec_update_ast(ast, loc)\n}\n\n")
+            sb.write_string(
+              "///|\n/// Physically deletes \{sname} by primary key (still respects tenant isolation hooks).\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::hard_delete_\{snake}_by_id(\n  self : \{sname}Queries[E],\n  id : \{pk.ty},\n  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
+            )
+            sb.write_string(
+              "  let ast = @ast.DeleteAst::DeleteAst(table=\"\{t.table_name}\"\{tenant_arg}, where_clause=\{snake}_col_\{pk.field_name}.eq(id))\n",
+            )
+            sb.write_string("  self.exec.exec_delete_ast(ast, loc)\n}\n\n")
+          }
+          None => {
+            sb.write_string(
+              "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::delete_\{snake}_by_id(\n  self : \{sname}Queries[E],\n  id : \{pk.ty},\n  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
+            )
+            sb.write_string(
+              "  let ast = @ast.DeleteAst::DeleteAst(table=\"\{t.table_name}\"\{tenant_arg}, where_clause=\{snake}_col_\{pk.field_name}.eq(id))\n",
+            )
+            sb.write_string("  self.exec.exec_delete_ast(ast, loc)\n}\n\n")
+          }
+        }
       }
       None => ()
     }
 
-    // Anti-N+1 batch IN preloader for has_many relations
+    // 3. list_*_page (offset pagination) & list_*_cursor (keyset pagination)
+    sb.write_string(
+      "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::list_\{snake}_page(\n  self : \{sname}Queries[E],\n  where_? : @ast.Expr,\n  order_by~ : Array[@ast.OrderBy] = [],\n  page~ : Int32 = 1,\n  page_size~ : Int32 = 20,\n  loc~ : SourceLoc,\n) -> @ciallo_schema.Page[\{sname}] raise @codec.DataError {\n",
+    )
+    sb.write_string(
+      "  let eff_page = if page < 1 { 1 } else { page }\n  let eff_size = if page_size < 1 { 20 } else { page_size }\n  let offset_i64 = (eff_page.to_int64() - 1L) * eff_size.to_int64()\n  let offset = if offset_i64 > 2147483647L { 2147483647 } else { offset_i64.to_int() }\n",
+    )
+    sb.write_string(
+      "  let count_ast = @ast.SelectAst::SelectAst(columns=[@ast.Expr::Agg(func=@ast.AggFunc::Count, expr=None)], from_table=\"\{t.table_name}\"\{tenant_arg}\{sd_arg}, where_clause?=where_)\n",
+    )
+    sb.write_string(
+      "  let count_rows = self.exec.exec_select_ast(count_ast, loc)\n  let total : Int64 = if count_rows.is_empty() { 0L } else { count_rows[0].decode_at(0) }\n",
+    )
+    sb.write_string(
+      "  let list_ast = @ast.SelectAst::SelectAst(from_table=\"\{t.table_name}\"\{tenant_arg}\{sd_arg}, where_clause?=where_, order_by~, limit=eff_size, offset~)\n",
+    )
+    sb.write_string(
+      "  let rows = self.exec.exec_select_ast(list_ast, loc)\n  let items : Array[\{sname}] = []\n  for r in rows { items.push(@orm_schema.FromRow::from_row(r)) }\n  { items, total, page: eff_page, page_size: eff_size, }\n}\n\n",
+    )
+
+    sb.write_string(
+      "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::list_\{snake}_cursor(\n  self : \{sname}Queries[E],\n  where_? : @ast.Expr,\n  order_by~ : Array[@ast.OrderBy] = [],\n  limit~ : Int32 = 20,\n  extract_cursor~ : (\{sname}) -> String,\n  loc~ : SourceLoc,\n) -> @ciallo_schema.CursorPage[\{sname}] raise @codec.DataError {\n",
+    )
+    sb.write_string(
+      "  let eff_limit = if limit < 1 { 20 } else { limit }\n  let list_ast = @ast.SelectAst::SelectAst(from_table=\"\{t.table_name}\"\{tenant_arg}\{sd_arg}, where_clause?=where_, order_by~, limit=eff_limit + 1)\n",
+    )
+    sb.write_string(
+      "  let rows = self.exec.exec_select_ast(list_ast, loc)\n  let has_more = rows.length() > eff_limit\n  let take = if has_more { eff_limit } else { rows.length() }\n  let items : Array[\{sname}] = []\n  for i in 0..<take { items.push(@orm_schema.FromRow::from_row(rows[i])) }\n  let next_cursor : String? = if has_more && !items.is_empty() { Some(extract_cursor(items[items.length() - 1])) } else { None }\n  { items, next_cursor, has_more, }\n}\n\n",
+    )
+
+    // 4. Anti-N+1 batch IN preloaders for both has_many and belongs_to (respecting custom table & arbitrary PK/FK types!)
+    let self_pk_ty = match pk_field {
+      Some(pk) => pk.ty
+      None => "Int64"
+    }
     for rel in t.relations {
-      if rel.kind == "has_many" {
-        let target_snake = to_snake_case(rel.target)
-        let mut target_table_name = "\{target_snake}s"
-        let mut target_tenant_col : String? = None
-        let mut target_soft_delete_col : String? = None
-        for cand in tables {
-          if cand.struct_name == rel.target {
+      let mut target_table_name = match rel.target_table {
+        Some(tt) => tt
+        None => "\{to_snake_case(rel.target)}s"
+      }
+      let mut target_tenant_col : String? = None
+      let mut target_soft_delete_col : String? = None
+      let mut target_pk_col = "id"
+      let mut target_pk_ty = "Int64"
+      for cand in tables {
+        if cand.struct_name == rel.target {
+          if rel.target_table is None {
             target_table_name = cand.table_name
-            target_tenant_col = cand.tenant_col
-            target_soft_delete_col = cand.soft_delete_col
-            break
           }
+          target_tenant_col = cand.tenant_col
+          target_soft_delete_col = cand.soft_delete_col
+          match find_pk_field(cand) {
+            Some(cpk) => {
+              target_pk_col = cpk.col_name
+              target_pk_ty = cpk.ty
+            }
+            None => ()
+          }
+          break
         }
-        let target_tenant_arg = match target_tenant_col {
-          Some(tc) => ", tenant_col=\"\{tc}\""
-          None => ""
-        }
-        let target_sd_arg = match target_soft_delete_col {
-          Some(sd) => ", soft_delete_col=\"\{sd}\""
-          None => ""
-        }
+      }
+      let target_tenant_arg = match target_tenant_col {
+        Some(tc) => ", tenant_col=\"\{tc}\""
+        None => ""
+      }
+      let target_sd_arg = match target_soft_delete_col {
+        Some(sd) => ", soft_delete_col=\"\{sd}\""
+        None => ""
+      }
+      if rel.kind == "has_many" {
+        let key_ty = rel.key_type.unwrap_or(self_pk_ty)
         sb.write_string(
-          "///|\n/// Anti-N+1 batch IN preloader for \{sname}.\{rel.field_name} -> \{rel.target}\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::preload_\{rel.field_name}(\n  self : \{sname}Queries[E],\n  parent_ids : Array[Int64],\n  loc~ : SourceLoc,\n) -> Array[\{rel.target}] raise @codec.DataError {\n",
+          "///|\n/// Anti-N+1 batch IN preloader for \{sname}.\{rel.field_name} -> \{rel.target}\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::preload_\{rel.field_name}(\n  self : \{sname}Queries[E],\n  parent_ids : Array[\{key_ty}],\n  loc~ : SourceLoc,\n) -> Array[\{rel.target}] raise @codec.DataError {\n",
         )
         sb.write_string("  if parent_ids.is_empty() { return [] }\n")
         sb.write_string(
-          "  let fk_col : @ast.Col[\{rel.target}, Int64] = @ast.Col::Col(table=\"\{target_table_name}\", name=\"\{rel.fk}\")\n",
+          "  let fk_col : @ast.Col[\{rel.target}, \{key_ty}] = @ast.Col::Col(table=\"\{target_table_name}\", name=\"\{rel.fk}\")\n",
         )
         sb.write_string(
           "  let ast = @ast.SelectAst::SelectAst(from_table=\"\{target_table_name}\"\{target_tenant_arg}\{target_sd_arg}, where_clause=fk_col.in_list(parent_ids))\n",
+        )
+        sb.write_string("  let rows = self.exec.exec_select_ast(ast, loc)\n")
+        sb.write_string(
+          "  let out : Array[\{rel.target}] = []\n  for r in rows { out.push(@orm_schema.FromRow::from_row(r)) }\n  out\n}\n\n",
+        )
+      } else if rel.kind == "belongs_to" {
+        // Infer FK type from local field if present, else target PK type
+        let mut fk_ty = rel.key_type.unwrap_or(target_pk_ty)
+        if rel.key_type is None {
+          for lf in t.fields {
+            if lf.col_name == rel.fk || lf.field_name == rel.fk {
+              fk_ty = if lf.ty.has_suffix("?") {
+                lf.ty[:lf.ty.length() - 1].to_owned()
+              } else {
+                lf.ty
+              }
+              break
+            }
+          }
+        }
+        sb.write_string(
+          "///|\n/// Anti-N+1 batch IN preloader for belongs_to \{sname}.\{rel.field_name} -> \{rel.target}\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::preload_\{rel.field_name}(\n  self : \{sname}Queries[E],\n  fk_ids : Array[\{fk_ty}],\n  loc~ : SourceLoc,\n) -> Array[\{rel.target}] raise @codec.DataError {\n",
+        )
+        sb.write_string("  if fk_ids.is_empty() { return [] }\n")
+        sb.write_string(
+          "  let pk_col : @ast.Col[\{rel.target}, \{fk_ty}] = @ast.Col::Col(table=\"\{target_table_name}\", name=\"\{target_pk_col}\")\n",
+        )
+        sb.write_string(
+          "  let ast = @ast.SelectAst::SelectAst(from_table=\"\{target_table_name}\"\{target_tenant_arg}\{target_sd_arg}, where_clause=pk_col.in_list(fk_ids))\n",
         )
         sb.write_string("  let rows = self.exec.exec_select_ast(ast, loc)\n")
         sb.write_string(
@@ -726,11 +1268,12 @@ pub fn generate_orm_source(
     let param_pairs = qfn.params
       .map(p => "(\"\{p.0}\", @orm_schema.ToSqlValue::to_sql_value(\{p.0}))")
       .join(", ")
+    let p_block = if param_sigs.is_empty() { "" } else { "  \{param_sigs},\n" }
     sb.write_string(
-      "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{qfn.fn_name}(\n  exec : E,\n  \{param_sigs},\n  loc~ : SourceLoc,\n) -> Array[\{qfn.returns}] raise @codec.DataError {\n",
+      "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{qfn.fn_name}(\n  exec : E,\n\{p_block}  loc~ : SourceLoc,\n) -> Array[\{qfn.returns}] raise @codec.DataError {\n",
     )
     sb.write_string(
-      "  @query.raw_query(exec, \"\{qfn.sql}\", params=[\{param_pairs}], loc~)\n}\n\n",
+      "  @query.raw_query(exec, \"\{escape_mbt_string(qfn.sql)}\", params=[\{param_pairs}], loc~)\n}\n\n",
     )
   }
 

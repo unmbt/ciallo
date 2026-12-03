@@ -104,6 +104,33 @@ pub fn NativeWsConn::close(self : NativeWsConn) -> Unit {
 }
 
 ///|
+pub impl @runtime.WsPeer for NativeWsConn with fn recv(self) -> @http.WsMessage? raise @http.WsError {
+  NativeWsConn::recv(self)
+}
+
+///|
+pub impl @runtime.WsPeer for NativeWsConn with fn send(self, msg) -> Unit raise @http.WsError {
+  NativeWsConn::send(self, msg)
+}
+
+///|
+pub impl @runtime.WsPeer for NativeWsConn with fn close(self, code?, reason?) -> Unit {
+  try {
+    match code {
+      Some(c) =>
+        self.conn.send_close(
+          code=ws_close_to_std(c),
+          reason=reason.unwrap_or(""),
+        )
+      None => ()
+    }
+  } catch {
+    _ => ()
+  }
+  self.conn.close()
+}
+
+///|
 fn request_path_only(raw_path : String) -> String {
   match raw_path.find("?") {
     Some(idx) => raw_path[:idx].to_owned()

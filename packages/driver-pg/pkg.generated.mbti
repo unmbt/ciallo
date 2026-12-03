@@ -1,0 +1,139 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-driver-pg"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-data/pool",
+  "unmbt/ciallo-driver-pg/proto",
+  "unmbt/ciallo-orm/dialect",
+  "unmbt/ciallo-orm/driver",
+  "unmbt/ciallo-orm/schema",
+}
+
+// Values
+pub fn decode_backend_message(BytesView) -> (@proto.BackendMessage, Int32)? raise @codec.DataError
+
+pub fn decode_sql_cell(@proto.FieldDesc, Bytes?) -> @schema.SqlValue raise @codec.DataError
+
+pub fn decode_sql_row(Array[@proto.FieldDesc], Array[Bytes?]) -> @schema.SqlRow raise @codec.DataError
+
+pub fn default_pg_connector() -> PgConnector
+
+pub fn encode_bind(portal_name~ : String, stmt_name~ : String, params~ : Array[Bytes?]) -> Bytes
+
+pub fn encode_cancel_request(process_id~ : Int32, secret_key~ : Int32) -> Bytes
+
+pub fn encode_close(target~ : Byte, name~ : String) -> Bytes
+
+pub fn encode_describe(target~ : Byte, name~ : String) -> Bytes
+
+pub fn encode_execute(portal_name~ : String, max_rows? : Int32) -> Bytes
+
+pub fn encode_parse(stmt_name~ : String, sql~ : String, param_oids? : Array[Int32]) -> Bytes
+
+pub fn encode_password_message(StringView) -> Bytes
+
+pub fn encode_sasl_initial_response(StringView, BytesView) -> Bytes
+
+pub fn encode_sasl_response(BytesView) -> Bytes
+
+pub fn encode_simple_query(StringView) -> Bytes
+
+pub fn encode_sql_param(@schema.SqlValue) -> Bytes?
+
+pub fn encode_ssl_request() -> Bytes
+
+pub fn encode_startup(user~ : String, database~ : String, params? : Array[(String, String)]) -> Bytes
+
+pub fn encode_sync() -> Bytes
+
+pub fn encode_terminate() -> Bytes
+
+pub fn map_pg_error(@proto.PgErrorFields) -> @codec.DataError
+
+pub fn parse_command_complete_rows(StringView) -> Int64
+
+// Errors
+
+// Types and methods
+pub struct MockPgTransport {
+  // private fields
+}
+pub fn MockPgTransport::MockPgTransport(responses? : Array[Bytes], responder? : (Bytes) -> Array[Bytes]) -> Self
+pub fn MockPgTransport::is_closed(Self) -> Bool
+pub fn MockPgTransport::push_response(Self, Bytes) -> Unit
+pub fn MockPgTransport::set_responder(Self, (Bytes) -> Array[Bytes]) -> Unit
+pub fn MockPgTransport::written_frames(Self) -> Array[Bytes]
+pub impl PgTransport for MockPgTransport
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PgConfig {
+  host : String
+  port : Int32
+  user : String
+  password : String
+  database : String
+  ssl_mode : SslMode
+  connect_timeout_ms : Int32
+  cancel_timeout_ms : Int32
+  statement_cache_size : Int32
+  pool : @pool.PoolConfig
+  application_name : String
+}
+pub fn PgConfig::PgConfig(host? : String, port? : Int32, user? : String, password? : String, database? : String, ssl_mode? : SslMode, connect_timeout_ms? : Int32, cancel_timeout_ms? : Int32, statement_cache_size? : Int32, pool? : @pool.PoolConfig, application_name? : String) -> Self
+pub fn PgConfig::from_url(StringView) -> Self raise @codec.DataError
+
+pub struct PgConnection {
+  // private fields
+}
+pub fn PgConnection::backend_key(Self) -> (Int32, Int32)
+pub fn PgConnection::cached_statement_count(Self) -> Int32
+pub async fn PgConnection::close(Self) -> Unit
+pub async fn PgConnection::handshake(&PgTransport, PgConfig, scram_nonce? : String) -> Self raise @codec.DataError
+pub async fn PgConnection::run_extended(Self, String, Array[@schema.SqlValue]) -> (Array[@schema.SqlRow], Int64) raise @codec.DataError
+pub async fn PgConnection::run_simple(Self, String) -> Unit raise @codec.DataError
+
+pub struct PgConnector {
+  open : async (PgConfig) -> &PgTransport raise @codec.DataError
+  cancel : async (PgConfig, Int32, Int32) -> Unit
+}
+pub fn PgConnector::PgConnector(open~ : async (PgConfig) -> &PgTransport raise @codec.DataError, cancel? : async (PgConfig, Int32, Int32) -> Unit) -> Self
+
+pub struct PgDriver {
+  // private fields
+}
+pub fn PgDriver::PgDriver(PgConfig) -> Self
+pub async fn PgDriver::close(Self) -> Unit
+pub fn PgDriver::from_url(StringView) -> Self raise @codec.DataError
+pub fn PgDriver::pool_stats(Self) -> @pool.PoolStats
+pub fn PgDriver::with_connector(PgConfig, PgConnector) -> Self
+pub impl @driver.SqlDriver for PgDriver
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum SslMode {
+  Disable
+  Prefer
+  Require
+}
+
+// Type aliases
+pub using @proto {type AuthRequest}
+
+pub using @proto {type BackendMessage}
+
+pub using @proto {type FieldDesc}
+
+pub using @proto {type PgDecoder}
+
+pub using @proto {type PgErrorFields}
+
+pub using @proto {type ScramClient}
+
+// Traits
+pub(open) trait PgTransport {
+  async fn write_all(Self, Bytes) -> Unit raise @codec.DataError
+  async fn read_chunk(Self) -> Bytes? raise @codec.DataError
+  async fn close(Self) -> Unit
+}

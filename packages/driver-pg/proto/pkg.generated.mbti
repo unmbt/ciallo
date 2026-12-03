@@ -1,0 +1,158 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-driver-pg/proto"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-orm/schema",
+}
+
+// Values
+pub fn decode_backend_message(BytesView) -> (BackendMessage, Int32)? raise @codec.DataError
+
+pub fn decode_sql_cell(FieldDesc, Bytes?) -> @schema.SqlValue raise @codec.DataError
+
+pub fn decode_sql_row(Array[FieldDesc], Array[Bytes?]) -> @schema.SqlRow raise @codec.DataError
+
+pub fn encode_bind(portal_name~ : String, stmt_name~ : String, params~ : Array[Bytes?]) -> Bytes
+
+pub fn encode_cancel_request(process_id~ : Int32, secret_key~ : Int32) -> Bytes
+
+pub fn encode_close(target~ : Byte, name~ : String) -> Bytes
+
+pub fn encode_describe(target~ : Byte, name~ : String) -> Bytes
+
+pub fn encode_execute(portal_name~ : String, max_rows? : Int32) -> Bytes
+
+pub fn encode_parse(stmt_name~ : String, sql~ : String, param_oids? : Array[Int32]) -> Bytes
+
+pub fn encode_password_message(StringView) -> Bytes
+
+pub fn encode_sasl_initial_response(StringView, BytesView) -> Bytes
+
+pub fn encode_sasl_response(BytesView) -> Bytes
+
+pub fn encode_simple_query(StringView) -> Bytes
+
+pub fn encode_sql_param(@schema.SqlValue) -> Bytes?
+
+pub fn encode_ssl_request() -> Bytes
+
+pub fn encode_startup(user~ : String, database~ : String, params? : Array[(String, String)]) -> Bytes
+
+pub fn encode_sync() -> Bytes
+
+pub fn encode_terminate() -> Bytes
+
+pub fn map_pg_error(PgErrorFields) -> @codec.DataError
+
+pub let oid_bool : Int32
+
+pub let oid_bytea : Int32
+
+pub let oid_float4 : Int32
+
+pub let oid_float8 : Int32
+
+pub let oid_int2 : Int32
+
+pub let oid_int4 : Int32
+
+pub let oid_int8 : Int32
+
+pub let oid_json : Int32
+
+pub let oid_jsonb : Int32
+
+pub let oid_numeric : Int32
+
+pub let oid_text : Int32
+
+pub let oid_uuid : Int32
+
+pub let oid_varchar : Int32
+
+pub fn parse_command_complete_rows(StringView) -> Int64
+
+pub let pg_cancel_request_code : Int32
+
+pub let pg_protocol_version : Int32
+
+pub let pg_ssl_request_code : Int32
+
+// Errors
+
+// Types and methods
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum AuthRequest {
+  Ok
+  CleartextPassword
+  Md5Password(Bytes)
+  Sasl(Array[String])
+  SaslContinue(Bytes)
+  SaslFinal(Bytes)
+  Unsupported(Int32)
+}
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum BackendMessage {
+  Authentication(AuthRequest)
+  BackendKeyData(process_id~ : Int32, secret_key~ : Int32)
+  ParameterStatus(name~ : String, value~ : String)
+  ReadyForQuery(status~ : Byte)
+  ParseComplete
+  BindComplete
+  CloseComplete
+  EmptyQueryResponse
+  NoData
+  ParameterDescription(Array[Int32])
+  RowDescription(Array[FieldDesc])
+  DataRow(Array[Bytes?])
+  CommandComplete(String)
+  ErrorResponse(PgErrorFields)
+  NoticeResponse(PgErrorFields)
+  PortalSuspended
+  Unknown(tag~ : Byte, payload~ : Bytes)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct FieldDesc {
+  name : String
+  table_oid : Int32
+  column_attr : Int32
+  type_oid : Int32
+  type_size : Int32
+  type_modifier : Int32
+  format_code : Int32
+}
+
+pub struct PgDecoder {
+  // private fields
+}
+pub fn PgDecoder::PgDecoder() -> Self
+pub fn PgDecoder::feed(Self, BytesView) -> Unit
+pub fn PgDecoder::next_message(Self) -> BackendMessage? raise @codec.DataError
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PgErrorFields {
+  severity : String
+  code : String
+  message : String
+  detail : String?
+  constraint : String?
+  table : String?
+}
+
+pub struct ScramClient {
+  // private fields
+}
+pub fn ScramClient::ScramClient(user~ : String, password~ : String, client_nonce~ : String) -> Self
+pub fn ScramClient::client_first_message(Self) -> Bytes
+pub fn ScramClient::process_server_first(Self, BytesView) -> Bytes raise @codec.DataError
+pub fn ScramClient::verify_server_final(Self, BytesView) -> Unit raise @codec.DataError
+
+// Type aliases
+
+// Traits

@@ -1,6 +1,16 @@
 import {
+  "moonbitlang/core/json",
+  "moonbitlang/core/string",
+  "unmbt/ciallo/schema" @ciallo_schema,
+  "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-orm/schema" @orm_schema,
+}
+
+import {
   "unmbt/ciallo-id" @ciallo_id,
 } for "test"
+
+supported_targets = "+native+js+wasm+wasm-gc"
 
 options(
   "native-stub": [ "entropy_stub.c" ],

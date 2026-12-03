@@ -27,14 +27,33 @@ fn ts_ident(raw : String) -> String {
 }
 
 ///|
+/// Converts arbitrary OpenAPI operationId / parameter names (including hyphens like `x-request-id`)
+/// into valid camelCase TypeScript identifiers.
 fn ts_method_name(op_id : String) -> String {
   let sb = StringBuilder()
   let mut cap = false
+  let mut first = true
   for ch in op_id {
-    if ch == '_' || ch == '-' || ch == '.' || ch == '/' {
-      cap = true
+    let c = ch.to_int()
+    let is_alnum = (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      (c >= 48 && c <= 57)
+    if !is_alnum {
+      if !first {
+        cap = true
+      }
+    } else if first {
+      if c >= 48 && c <= 57 {
+        sb.write_char('_')
+      }
+      if c >= 65 && c <= 90 {
+        sb.write_char((c + 32).unsafe_to_char())
+      } else {
+        sb.write_char(ch)
+      }
+      first = false
+      cap = false
     } else if cap {
-      let c = ch.to_int()
       if c >= 97 && c <= 122 {
         sb.write_char((c - 32).unsafe_to_char())
       } else {
@@ -154,6 +173,9 @@ pub fn generate_eden_ts(openapi_json : Json) -> String raise GenError {
   sb.write_string(
     "export class CialloHttpError extends Error {\n  readonly status: number;\n  readonly problem: ProblemDetails | null;\n  constructor(status: number, problem: ProblemDetails | null, fallback: string) {\n    super(problem?.detail ?? fallback);\n    this.name = \"CialloHttpError\";\n    this.status = status;\n    this.problem = problem;\n  }\n}\n\n",
   )
+  sb.write_string(
+    "export interface RequestOptions {\n  signal?: AbortSignal;\n  headers?: Record<string, string>;\n}\n\n",
+  )
 
   // Emit components.schemas
   match root.get("components") {
@@ -170,9 +192,9 @@ pub fn generate_eden_ts(openapi_json : Json) -> String raise GenError {
     _ => ()
   }
 
-  // Helpers for SSE & NDJSON
+  // Helpers for SSE (CRLF-compatible /\r?\n\r?\n/) & NDJSON
   sb.write_string(
-    "async function* parseSseStream<T>(resp: Response): AsyncGenerator<T> {\n  if (!resp.body) return;\n  const reader = resp.body.getReader();\n  const decoder = new TextDecoder();\n  let buf = \"\";\n  while (true) {\n    const { done, value } = await reader.read();\n    if (done) break;\n    buf += decoder.decode(value, { stream: true });\n    let idx = buf.indexOf(\"\\n\\n\");\n    while (idx !== -1) {\n      const raw = buf.slice(0, idx);\n      buf = buf.slice(idx + 2);\n      const dataLines: string[] = [];\n      for (const line of raw.split(/\\r?\\n/)) {\n        if (line.startsWith(\"data:\")) {\n          dataLines.push(line.slice(5).trimStart());\n        }\n      }\n      if (dataLines.length > 0) {\n        yield JSON.parse(dataLines.join(\"\\n\")) as T;\n      }\n      idx = buf.indexOf(\"\\n\\n\");\n    }\n  }\n}\n\n",
+    "async function* parseSseStream<T>(resp: Response): AsyncGenerator<T> {\n  if (!resp.body) return;\n  const reader = resp.body.getReader();\n  const decoder = new TextDecoder();\n  let buf = \"\";\n  const sepRe = /\\r?\\n\\r?\\n/;\n  while (true) {\n    const { done, value } = await reader.read();\n    if (done) break;\n    buf += decoder.decode(value, { stream: true });\n    let match = sepRe.exec(buf);\n    while (match !== null) {\n      const raw = buf.slice(0, match.index);\n      buf = buf.slice(match.index + match[0].length);\n      const dataLines: string[] = [];\n      for (const line of raw.split(/\\r?\\n/)) {\n        if (line.startsWith(\"data:\")) {\n          dataLines.push(line.slice(5).trimStart());\n        }\n      }\n      if (dataLines.length > 0) {\n        yield JSON.parse(dataLines.join(\"\\n\")) as T;\n      }\n      match = sepRe.exec(buf);\n    }\n  }\n}\n\n",
   )
   sb.write_string(
     "async function* parseNdjsonStream<T>(resp: Response): AsyncGenerator<T> {\n  if (!resp.body) return;\n  const reader = resp.body.getReader();\n  const decoder = new TextDecoder();\n  let buf = \"\";\n  while (true) {\n    const { done, value } = await reader.read();\n    if (done) break;\n    buf += decoder.decode(value, { stream: true });\n    const lines = buf.split(/\\r?\\n/);\n    buf = lines.pop() ?? \"\";\n    for (const line of lines) {\n      const trimmed = line.trim();\n      if (trimmed.length > 0) {\n        yield JSON.parse(trimmed) as T;\n      }\n    }\n  }\n  if (buf.trim().length > 0) {\n    yield JSON.parse(buf.trim()) as T;\n  }\n}\n\n",
@@ -181,7 +203,7 @@ pub fn generate_eden_ts(openapi_json : Json) -> String raise GenError {
     "export interface ClientOptions {\n  baseUrl: string;\n  headers?: Record<string, string>;\n  fetch?: typeof globalThis.fetch;\n}\n\n",
   )
   sb.write_string(
-    "export function createClient(options: ClientOptions) {\n  const fetchImpl = options.fetch ?? globalThis.fetch;\n  const base = options.baseUrl.replace(/\\/+$/, \"\");\n  async function requestRaw(method: string, path: string, query?: Record<string, unknown>, body?: unknown): Promise<Response> {\n    let url = base + path;\n    if (query) {\n      const usp = new URLSearchParams();\n      for (const [k, v] of Object.entries(query)) {\n        if (v === undefined) continue;\n        if (Array.isArray(v)) {\n          for (const item of v) usp.append(k, String(item));\n        } else {\n          usp.set(k, String(v));\n        }\n      }\n      const qs = usp.toString();\n      if (qs.length > 0) url += \"?\" + qs;\n    }\n    const headers: Record<string, string> = { ...(options.headers ?? {}) };\n    let payload: string | undefined = undefined;\n    if (body !== undefined) {\n      headers[\"content-type\"] = \"application/json\";\n      payload = JSON.stringify(body);\n    }\n    const resp = await fetchImpl(url, { method, headers, body: payload });\n    if (!resp.ok) {\n      let problem: ProblemDetails | null = null;\n      try { problem = (await resp.json()) as ProblemDetails; } catch {}\n      throw new CialloHttpError(resp.status, problem, `HTTP ${resp.status}`);\n    }\n    return resp;\n  }\n  return {\n",
+    "export function createClient(options: ClientOptions) {\n  const fetchImpl = options.fetch ?? globalThis.fetch;\n  const base = options.baseUrl.replace(/\\/+$/, \"\");\n  async function requestRaw(method: string, path: string, query?: Record<string, unknown>, body?: unknown, reqOpts?: RequestOptions): Promise<Response> {\n    let url = base + path;\n    if (query) {\n      const usp = new URLSearchParams();\n      for (const [k, v] of Object.entries(query)) {\n        if (v === undefined) continue;\n        if (Array.isArray(v)) {\n          for (const item of v) usp.append(k, String(item));\n        } else {\n          usp.set(k, String(v));\n        }\n      }\n      const qs = usp.toString();\n      if (qs.length > 0) url += \"?\" + qs;\n    }\n    const headers: Record<string, string> = { ...(options.headers ?? {}), ...(reqOpts?.headers ?? {}) };\n    let payload: string | undefined = undefined;\n    if (body !== undefined) {\n      headers[\"content-type\"] = \"application/json\";\n      payload = JSON.stringify(body);\n    }\n    const resp = await fetchImpl(url, { method, headers, body: payload, signal: reqOpts?.signal });\n    if (!resp.ok) {\n      let problem: ProblemDetails | null = null;\n      try { problem = (await resp.json()) as ProblemDetails; } catch {}\n      throw new CialloHttpError(resp.status, problem, `HTTP ${resp.status}`);\n    }\n    return resp;\n  }\n  return {\n",
   )
 
   // Emit one method per operation
@@ -201,8 +223,8 @@ pub fn generate_eden_ts(openapi_json : Json) -> String raise GenError {
                   let meth_upper = meth_lower.to_upper()
 
                   // Path & query params
-                  let path_params : Array[(String, String)] = []
-                  let query_params : Array[(String, String, Bool)] = []
+                  let path_params : Array[(String, String, String)] = []
+                  let query_params : Array[(String, String, String, Bool)] = []
                   match op.get("parameters") {
                     Some(Array(plist)) =>
                       for p in plist {
@@ -225,9 +247,13 @@ pub fn generate_eden_ts(openapi_json : Json) -> String raise GenError {
                               None => "string"
                             }
                             if pin == "path" && !pname.is_empty() {
-                              path_params.push((pname, pty))
+                              path_params.push(
+                                (pname, ts_method_name(pname), pty),
+                              )
                             } else if pin == "query" && !pname.is_empty() {
-                              query_params.push((pname, pty, req))
+                              query_params.push(
+                                (pname, ts_method_name(pname), pty, req),
+                              )
                             }
                           }
                           _ => ()
@@ -315,18 +341,18 @@ pub fn generate_eden_ts(openapi_json : Json) -> String raise GenError {
                     _ => is_void = true
                   }
 
-                  // Build input signature
+                  // Build input signature + optional RequestOptions
                   let arg_fields : Array[String] = []
                   if !path_params.is_empty() {
-                    let pf = path_params.map(p => "\{p.0}: \{p.1}").join("; ")
+                    let pf = path_params.map(p => "\{p.1}: \{p.2}").join("; ")
                     arg_fields.push("params: { \{pf} }")
                   }
                   if !query_params.is_empty() {
-                    let any_req = query_params.iter().any(q => q.2)
+                    let any_req = query_params.iter().any(q => q.3)
                     let qf = query_params
                       .map(q => {
-                        let opt = if q.2 { "" } else { "?" }
-                        "\{q.0}\{opt}: \{q.1}"
+                        let opt = if q.3 { "" } else { "?" }
+                        "\{q.1}\{opt}: \{q.2}"
                       })
                       .join("; ")
                     let q_opt = if any_req { "" } else { "?" }
@@ -337,26 +363,37 @@ pub fn generate_eden_ts(openapi_json : Json) -> String raise GenError {
                     None => ()
                   }
                   let sig_arg = if arg_fields.is_empty() {
-                    ""
+                    "requestOptions?: RequestOptions"
                   } else {
                     let all_opt = path_params.is_empty() &&
                       body_ts is None &&
-                      !query_params.iter().any(q => q.2)
+                      !query_params.iter().any(q => q.3)
                     let opt_mark = if all_opt { "?" } else { "" }
                     let fields_joined = arg_fields.join("; ")
-                    "input\{opt_mark}: { \{fields_joined} }"
+                    "input\{opt_mark}: { \{fields_joined} }, requestOptions?: RequestOptions"
                   }
 
-                  // Build path expression with encodeURIComponent
+                  // Build path expression with encodeURIComponent using camelCase identifier
                   let mut path_expr = "\"\{escape_mbt_string(oa_path)}\""
                   for pp in path_params {
                     let placeholder = "{\{pp.0}}"
-                    path_expr = "\{path_expr}.replace(\"\{placeholder}\", encodeURIComponent(String(input.params.\{pp.0})))"
+                    path_expr = "\{path_expr}.replace(\"\{placeholder}\", encodeURIComponent(String(input.params.\{pp.1})))"
                   }
+                  // Map camelCase query property names back to original wire query parameter names
                   let q_arg = if query_params.is_empty() {
                     "undefined"
                   } else {
-                    "input?.query as Record<string, unknown> | undefined"
+                    let has_renamed = query_params.iter().any(q => q.0 != q.1)
+                    if has_renamed {
+                      let pairs = query_params
+                        .map(q => {
+                          "\"\{escape_mbt_string(q.0)}\": input?.query?.\{q.1}"
+                        })
+                        .join(", ")
+                      "input?.query ? { \{pairs} } : undefined"
+                    } else {
+                      "input?.query as Record<string, unknown> | undefined"
+                    }
                   }
                   let b_arg = match body_ts {
                     Some(_) => "input.body"
@@ -365,19 +402,19 @@ pub fn generate_eden_ts(openapi_json : Json) -> String raise GenError {
 
                   if is_sse {
                     sb.write_string(
-                      "    async *\{mname}(\{sig_arg}): AsyncGenerator<\{resp_ts}> {\n      const resp = await requestRaw(\"\{meth_upper}\", \{path_expr}, \{q_arg}, \{b_arg});\n      yield* parseSseStream<\{resp_ts}>(resp);\n    },\n",
+                      "    async *\{mname}(\{sig_arg}): AsyncGenerator<\{resp_ts}> {\n      const resp = await requestRaw(\"\{meth_upper}\", \{path_expr}, \{q_arg}, \{b_arg}, requestOptions);\n      yield* parseSseStream<\{resp_ts}>(resp);\n    },\n",
                     )
                   } else if is_ndjson {
                     sb.write_string(
-                      "    async *\{mname}(\{sig_arg}): AsyncGenerator<\{resp_ts}> {\n      const resp = await requestRaw(\"\{meth_upper}\", \{path_expr}, \{q_arg}, \{b_arg});\n      yield* parseNdjsonStream<\{resp_ts}>(resp);\n    },\n",
+                      "    async *\{mname}(\{sig_arg}): AsyncGenerator<\{resp_ts}> {\n      const resp = await requestRaw(\"\{meth_upper}\", \{path_expr}, \{q_arg}, \{b_arg}, requestOptions);\n      yield* parseNdjsonStream<\{resp_ts}>(resp);\n    },\n",
                     )
                   } else if is_void {
                     sb.write_string(
-                      "    async \{mname}(\{sig_arg}): Promise<void> {\n      await requestRaw(\"\{meth_upper}\", \{path_expr}, \{q_arg}, \{b_arg});\n    },\n",
+                      "    async \{mname}(\{sig_arg}): Promise<void> {\n      await requestRaw(\"\{meth_upper}\", \{path_expr}, \{q_arg}, \{b_arg}, requestOptions);\n    },\n",
                     )
                   } else {
                     sb.write_string(
-                      "    async \{mname}(\{sig_arg}): Promise<\{resp_ts}> {\n      const resp = await requestRaw(\"\{meth_upper}\", \{path_expr}, \{q_arg}, \{b_arg});\n      return (await resp.json()) as \{resp_ts};\n    },\n",
+                      "    async \{mname}(\{sig_arg}): Promise<\{resp_ts}> {\n      const resp = await requestRaw(\"\{meth_upper}\", \{path_expr}, \{q_arg}, \{b_arg}, requestOptions);\n      return (await resp.json()) as \{resp_ts};\n    },\n",
                     )
                   }
                 }

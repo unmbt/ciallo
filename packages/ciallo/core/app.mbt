@@ -691,6 +691,47 @@ pub fn App::patch(
 }
 
 ///|
+/// First-class WebSocket route handler receiving the authenticated request `Context`
+/// (with path params, DI state, and TraceContext) and the upgraded `&@runtime.WsPeer`.
+pub type WsHandler = async (Context, &@runtime.WsPeer) -> Unit
+
+///|
+/// Registers a first-class WebSocket route on `path`.
+/// The HTTP upgrade handshake executes the full `App` pipeline (Stage 1 `Request` ->
+/// Stage 4 `BeforeHandle` auth/CORS/rate-limit guards -> Stage 5 upgrade).
+/// Failed guards short-circuit with standard RFC 9457 `401`/`403`/`429` responses before upgrading.
+pub fn App::ws(
+  self : App,
+  path : StringView,
+  options~ : RouteOptions = RouteOptions::RouteOptions(),
+  handler : WsHandler,
+) -> App raise AppBuildError {
+  self.route(@http.Method::Get, path, options~, ctx => {
+    let is_upgrade = match ctx.header("upgrade") {
+      Some(v) => v.to_lower() == "websocket"
+      None => false
+    }
+    if !is_upgrade {
+      raise HttpError::Custom(
+        status=426,
+        code="UPGRADE_REQUIRED",
+        message="WebSocket upgrade required (missing 'Upgrade: websocket' header)",
+        extensions=None,
+        loc=None,
+      )
+    }
+    match ctx.env.get_binding(@runtime.ws_upgrade_slot_key) {
+      Some(slot) => slot.set(peer => handler(ctx, peer))
+      None => ()
+    }
+    let hdrs = @http.Headers::Headers()
+    hdrs.set("upgrade", "websocket")
+    hdrs.set("connection", "Upgrade")
+    @http.Response::Response(status=101, headers=hdrs, body=@http.Body::Empty)
+  })
+}
+
+///|
 pub fn App::delete(
   self : App,
   path : StringView,

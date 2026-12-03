@@ -10,6 +10,20 @@ import {
 // Values
 pub async fn handle_incoming_request(@core.App, WasiIncomingRequest, env? : @runtime.Env) -> WasiOutgoingResponse raise WasiErrorCode
 
+pub async fn handle_wasi_component_request(@core.App, &WasiStreamHost, WasiHandle, WasiHandle, env? : @runtime.Env, read_chunk_bytes? : Int64) -> Unit
+
+pub fn wasi_error_to_abi_tag(WasiErrorCode) -> Int32
+
+pub fn wasi_fields_to_abi_entries(WasiFields) -> Array[(String, Bytes)]
+
+pub fn wasi_method_from_abi_tag(Int32, String) -> WasiMethod
+
+pub fn wasi_scheme_from_abi_tag(Int32, String) -> WasiScheme
+
+pub fn wasi_status_is_valid(Int32) -> Bool
+
+pub fn wasi_stream_error_is_closed(Int32) -> Bool
+
 // Errors
 #non_exhaustive
 #derive(Eq, @debug.Debug)
@@ -29,6 +43,9 @@ pub fn WasiFields::append(Self, StringView, Bytes) -> Unit
 pub fn WasiFields::append_str(Self, StringView, StringView) -> Unit
 pub fn WasiFields::entries(Self) -> Array[(String, Bytes)]
 pub fn WasiFields::get_all(Self, StringView) -> Array[Bytes]
+
+#derive(Eq, Hash, @debug.Debug)
+pub(all) struct WasiHandle(Int32)
 
 pub struct WasiIncomingHandler {
   app : @core.App
@@ -86,6 +103,37 @@ pub(all) enum WasiScheme {
 }
 pub fn WasiScheme::as_str(Self) -> String
 
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum WasiStreamRead {
+  Chunk(Bytes)
+  Closed
+}
+
 // Type aliases
 
 // Traits
+pub(open) trait WasiStreamHost {
+  fn request_method(Self, WasiHandle) -> WasiMethod raise WasiErrorCode
+  fn request_scheme(Self, WasiHandle) -> WasiScheme raise WasiErrorCode
+  fn request_authority(Self, WasiHandle) -> String raise WasiErrorCode
+  fn request_path_with_query(Self, WasiHandle) -> String raise WasiErrorCode
+  fn request_headers(Self, WasiHandle) -> WasiFields raise WasiErrorCode
+  fn request_consume_body(Self, WasiHandle) -> WasiHandle raise WasiErrorCode
+  fn incoming_body_stream(Self, WasiHandle) -> WasiHandle raise WasiErrorCode
+  fn input_stream_blocking_read(Self, WasiHandle, Int64) -> WasiStreamRead raise WasiErrorCode
+  fn drop_input_stream(Self, WasiHandle) -> Unit
+  fn incoming_body_finish(Self, WasiHandle) -> Unit
+  fn new_outgoing_response(Self, Int32, WasiFields) -> WasiHandle raise WasiErrorCode
+  fn outgoing_response_body(Self, WasiHandle) -> WasiHandle raise WasiErrorCode
+  fn response_outparam_set_ok(Self, WasiHandle, WasiHandle) -> Unit
+  fn response_outparam_set_err(Self, WasiHandle, WasiErrorCode) -> Unit
+  fn outgoing_body_write(Self, WasiHandle) -> WasiHandle raise WasiErrorCode
+  fn output_stream_check_write(Self, WasiHandle) -> Int64 raise WasiErrorCode
+  fn output_stream_blocking_write_and_flush(Self, WasiHandle, BytesView) -> Unit raise WasiErrorCode
+  fn output_stream_subscribe(Self, WasiHandle) -> WasiHandle
+  fn pollable_block(Self, WasiHandle) -> Unit
+  fn drop_pollable(Self, WasiHandle) -> Unit
+  fn drop_output_stream(Self, WasiHandle) -> Unit
+  fn outgoing_body_finish(Self, WasiHandle) -> Unit raise WasiErrorCode
+}

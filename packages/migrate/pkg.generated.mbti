@@ -15,11 +15,15 @@ pub fn diff_schemas(SchemaSnapshot, SchemaSnapshot, dialect? : @dialect.DialectK
 
 pub async fn migration_status(&@driver.SqlDriver, Array[MigrationFile]) -> Array[MigrationStatusEntry]
 
+pub fn render_sqlite_table_rebuild(TableDef, TableDef) -> String
+
+pub async fn rollback_migrations(&@driver.SqlDriver, Array[MigrationFile], steps? : Int32) -> Array[MigrationRecord]
+
 pub async fn run_seeds(&@driver.SqlDriver, Array[SeedFile]) -> Array[String]
 
-pub fn sha256_bytes_hex(Bytes) -> String
-
 pub fn sha256_str_hex(StringView) -> String
+
+pub fn split_sql_statements(StringView) -> Array[String]
 
 pub async fn verify_migrations(&@driver.SqlDriver, Array[MigrationFile]) -> Unit
 
@@ -43,6 +47,36 @@ pub(all) struct ColumnDef {
   default_expr : String?
 }
 pub fn ColumnDef::ColumnDef(name~ : String, sql_type~ : String, nullable? : Bool, primary_key? : Bool, auto_increment? : Bool, unique? : Bool, default_expr? : String) -> Self
+
+#non_exhaustive
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) enum ForeignKeyAction {
+  NoAction
+  Restrict
+  Cascade
+  SetNull
+  SetDefault
+}
+pub fn ForeignKeyAction::to_sql(Self) -> String
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct ForeignKeyDef {
+  name : String
+  columns : Array[String]
+  ref_table : String
+  ref_columns : Array[String]
+  on_delete : ForeignKeyAction
+  on_update : ForeignKeyAction
+}
+pub fn ForeignKeyDef::ForeignKeyDef(name~ : String, columns~ : Array[String], ref_table~ : String, ref_columns~ : Array[String], on_delete? : ForeignKeyAction, on_update? : ForeignKeyAction) -> Self
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct IndexDef {
+  name : String
+  columns : Array[String]
+  unique : Bool
+}
+pub fn IndexDef::IndexDef(name~ : String, columns~ : Array[String], unique? : Bool) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct MigrationFile {
@@ -89,11 +123,17 @@ pub(all) struct SeedFile {
   sql : String
 }
 
-#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+#derive(Eq, @debug.Debug)
 pub(all) struct TableDef {
   name : String
   columns : Array[ColumnDef]
+  indexes : Array[IndexDef]
+  foreign_keys : Array[ForeignKeyDef]
+  composite_primary_key : Array[String]
 }
+pub fn TableDef::TableDef(name~ : String, columns~ : Array[ColumnDef], indexes? : Array[IndexDef], foreign_keys? : Array[ForeignKeyDef], composite_primary_key? : Array[String]) -> Self
+pub impl @json.FromJson for TableDef
+pub impl @json.ToJson for TableDef
 
 // Type aliases
 

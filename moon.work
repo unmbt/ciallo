@@ -9,6 +9,8 @@ members = [
   "./packages/orm",
   "./packages/migrate",
   "./packages/driver-d1",
+  "./packages/driver-pg",
+  "./packages/driver-sqlite",
   "./packages/redis",
   "./packages/redis-plugin",
   "./packages/kit-id",

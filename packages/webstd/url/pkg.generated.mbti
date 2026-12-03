@@ -32,10 +32,12 @@ pub(all) struct Url {
   raw_query : String
 }
 pub fn Url::hostname(Self) -> String
+pub fn Url::href(Self) -> String
 pub fn Url::parse(StringView) -> Self raise UrlError
 pub fn Url::port(Self) -> String
 pub fn Url::query_first(Self, StringView) -> String? raise UrlError
 pub fn Url::query_params(Self) -> Map[String, Array[String]] raise UrlError
+pub fn Url::to_string(Self) -> String
 
 #derive(Eq, @debug.Debug)
 pub struct UrlPattern {

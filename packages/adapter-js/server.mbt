@@ -76,20 +76,69 @@ extern "js" fn js_start_http_server(
   #|     },
   #|   });
   #|
-  #|   // 1. Bun runtime fast path (native Bun.serve; idleTimeout=255 prevents 10s default from killing SSE streams)
+  #|   // 1. Bun runtime fast path (native Bun.serve + native ServerWebSocket upgrade)
   #|   if (typeof globalThis.Bun !== "undefined" && typeof globalThis.Bun.serve === "function") {
   #|     const srv = globalThis.Bun.serve({
   #|       hostname: host,
   #|       port,
   #|       idleTimeout: 255,
-  #|       fetch(req, server) {
+  #|       async fetch(req, server) {
   #|         try {
   #|           const ip = server && typeof server.requestIP === "function" ? server.requestIP(req) : null;
   #|           if (ip && ip.address) req.__cialloRemoteAddr = String(ip.address);
   #|         } catch (_) {}
   #|         const respPromise = handler(req, getEnv(), makeExecCtx());
   #|         trackPromise(respPromise);
-  #|         return respPromise;
+  #|         const webResp = await respPromise;
+  #|         if (webResp && typeof webResp.__cialloWsUpgrade === "function") {
+  #|           const ok = server.upgrade(req, { data: { onUpgrade: webResp.__cialloWsUpgrade } });
+  #|           if (ok) return undefined;
+  #|           return new Response("WebSocket upgrade failed", { status: 400 });
+  #|         }
+  #|         return webResp;
+  #|       },
+  #|       websocket: {
+  #|         open(ws) {
+  #|           const q = [];
+  #|           let listeners = null;
+  #|           const adapter = {
+  #|             send(data) { ws.send(data); },
+  #|             close(code, reason) { try { ws.close(code, reason); } catch (_) {} },
+  #|             __cialloAttach(onText, onBinary, onClose) {
+  #|               listeners = { onText, onBinary, onClose };
+  #|               while (q.length > 0) {
+  #|                 const ev = q.shift();
+  #|                 if (ev.t === "text") onText(ev.v);
+  #|                 else if (ev.t === "bin") onBinary(ev.v);
+  #|                 else onClose(ev.code, ev.reason);
+  #|               }
+  #|             },
+  #|           };
+  #|           ws.data.__adapter = adapter;
+  #|           ws.data.__push = (ev) => {
+  #|             if (listeners) {
+  #|               if (ev.t === "text") listeners.onText(ev.v);
+  #|               else if (ev.t === "bin") listeners.onBinary(ev.v);
+  #|               else listeners.onClose(ev.code, ev.reason);
+  #|             } else {
+  #|               q.push(ev);
+  #|             }
+  #|           };
+  #|           if (ws.data && typeof ws.data.onUpgrade === "function") {
+  #|             trackPromise(ws.data.onUpgrade(adapter));
+  #|           }
+  #|         },
+  #|         message(ws, msg) {
+  #|           if (!ws.data || !ws.data.__push) return;
+  #|           if (typeof msg === "string") ws.data.__push({ t: "text", v: msg });
+  #|           else if (msg instanceof Uint8Array) ws.data.__push({ t: "bin", v: msg });
+  #|           else ws.data.__push({ t: "bin", v: new Uint8Array(msg) });
+  #|         },
+  #|         close(ws, code, reason) {
+  #|           if (ws.data && ws.data.__push) {
+  #|             ws.data.__push({ t: "close", code: code || 1000, reason: reason || "" });
+  #|           }
+  #|         },
   #|       },
   #|     });
   #|     return {
@@ -105,7 +154,215 @@ extern "js" fn js_start_http_server(
   #|   // 2. Node.js 18+ runtime path (dynamic import keeps Cloudflare Workers bundle clean)
   #|   const httpMod = await import("node:http");
   #|   const http = httpMod.default || httpMod;
+  #|   const cryptoMod = await import("node:crypto");
+  #|   const nodeCrypto = cryptoMod.default || cryptoMod;
   #|   let actualPort = port;
+  #|
+  #|   // Minimal RFC 6455 server WebSocket framer over Node net.Socket
+  #|   const encodeWsFrame = (opcode, payloadBuf) => {
+  #|     const len = payloadBuf.length;
+  #|     let header;
+  #|     if (len < 126) {
+  #|       header = new Uint8Array(2);
+  #|       header[0] = 0x80 | (opcode & 0x0f);
+  #|       header[1] = len;
+  #|     } else if (len < 65536) {
+  #|       header = new Uint8Array(4);
+  #|       header[0] = 0x80 | (opcode & 0x0f);
+  #|       header[1] = 126;
+  #|       header[2] = (len >> 8) & 0xff;
+  #|       header[3] = len & 0xff;
+  #|     } else {
+  #|       header = new Uint8Array(10);
+  #|       header[0] = 0x80 | (opcode & 0x0f);
+  #|       header[1] = 127;
+  #|       const big = BigInt(len);
+  #|       for (let i = 0; i < 8; i++) header[9 - i] = Number((big >> BigInt(i * 8)) & 0xffn);
+  #|     }
+  #|     const out = new Uint8Array(header.length + len);
+  #|     out.set(header, 0);
+  #|     out.set(payloadBuf, header.length);
+  #|     return out;
+  #|   };
+  #|   const MAX_WS_PAYLOAD = 16 * 1024 * 1024;
+  #|   const attachNodeWsSocket = (socket, head, onUpgrade) => {
+  #|     let listeners = null;
+  #|     const pendingEvents = [];
+  #|     let closed = false;
+  #|     let fragOpcode = 0;
+  #|     let fragChunks = [];
+  #|     let fragTotalLen = 0;
+  #|     const dispatchEvent = (ev) => {
+  #|       if (listeners) {
+  #|         if (ev.t === "text") listeners.onText(ev.v);
+  #|         else if (ev.t === "bin") listeners.onBinary(ev.v);
+  #|         else listeners.onClose(ev.code, ev.reason);
+  #|       } else {
+  #|         pendingEvents.push(ev);
+  #|       }
+  #|     };
+  #|     const emitClose = (code, reason) => {
+  #|       if (closed) return;
+  #|       closed = true;
+  #|       dispatchEvent({ t: "close", code, reason });
+  #|     };
+  #|     const concatChunks = (chunks, totalLen) => {
+  #|       const merged = new Uint8Array(totalLen);
+  #|       let off = 0;
+  #|       for (const c of chunks) { merged.set(c, off); off += c.length; }
+  #|       return merged;
+  #|     };
+  #|     const adapter = {
+  #|       send(data) {
+  #|         if (closed || socket.destroyed) return;
+  #|         if (typeof data === "string") {
+  #|           socket.write(encodeWsFrame(0x1, new TextEncoder().encode(data)));
+  #|         } else {
+  #|           const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+  #|           socket.write(encodeWsFrame(0x2, bytes));
+  #|         }
+  #|       },
+  #|       __cialloPing(data) {
+  #|         if (closed || socket.destroyed) return;
+  #|         const bytes = data instanceof Uint8Array ? data : new Uint8Array(data || 0);
+  #|         socket.write(encodeWsFrame(0x9, bytes));
+  #|       },
+  #|       __cialloPong(data) {
+  #|         if (closed || socket.destroyed) return;
+  #|         const bytes = data instanceof Uint8Array ? data : new Uint8Array(data || 0);
+  #|         socket.write(encodeWsFrame(0xA, bytes));
+  #|       },
+  #|       close(code, reason) {
+  #|         if (closed) return;
+  #|         const reasonBytes = new TextEncoder().encode(reason || "");
+  #|         const payload = new Uint8Array(2 + reasonBytes.length);
+  #|         const c = code || 1000;
+  #|         payload[0] = (c >> 8) & 0xff;
+  #|         payload[1] = c & 0xff;
+  #|         payload.set(reasonBytes, 2);
+  #|         try { if (!socket.destroyed) socket.write(encodeWsFrame(0x8, payload)); } catch (_) {}
+  #|         try { socket.end(); } catch (_) {}
+  #|         emitClose(c, reason || "");
+  #|       },
+  #|       __cialloAttach(onText, onBinary, onClose) {
+  #|         listeners = { onText, onBinary, onClose };
+  #|         while (pendingEvents.length > 0) {
+  #|           const ev = pendingEvents.shift();
+  #|           if (ev.t === "text") onText(ev.v);
+  #|           else if (ev.t === "bin") onBinary(ev.v);
+  #|           else onClose(ev.code, ev.reason);
+  #|         }
+  #|       },
+  #|     };
+  #|     let buf = new Uint8Array(0);
+  #|     const appendBuf = (chunk) => {
+  #|       const u8 = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+  #|       if (u8.length === 0) return;
+  #|       const merged = new Uint8Array(buf.length + u8.length);
+  #|       merged.set(buf, 0);
+  #|       merged.set(u8, buf.length);
+  #|       buf = merged;
+  #|     };
+  #|     const drainFrames = () => {
+  #|       while (!closed && buf.length >= 2) {
+  #|         const b0 = buf[0];
+  #|         const b1 = buf[1];
+  #|         const fin = (b0 & 0x80) !== 0;
+  #|         const opcode = b0 & 0x0f;
+  #|         const masked = (b1 & 0x80) !== 0;
+  #|         if (!masked) {
+  #|           adapter.close(1002, "unmasked_client_frame");
+  #|           return;
+  #|         }
+  #|         let payloadLen = b1 & 0x7f;
+  #|         let pos = 2;
+  #|         if (payloadLen === 126) {
+  #|           if (buf.length < 4) return;
+  #|           payloadLen = (buf[2] << 8) | buf[3];
+  #|           pos = 4;
+  #|         } else if (payloadLen === 127) {
+  #|           if (buf.length < 10) return;
+  #|           let n = 0n;
+  #|           for (let i = 0; i < 8; i++) n = (n << 8n) | BigInt(buf[2 + i]);
+  #|           if (n > BigInt(MAX_WS_PAYLOAD)) {
+  #|             adapter.close(1009, "message_too_big");
+  #|             return;
+  #|           }
+  #|           payloadLen = Number(n);
+  #|           pos = 10;
+  #|         }
+  #|         if (payloadLen > MAX_WS_PAYLOAD) {
+  #|           adapter.close(1009, "message_too_big");
+  #|           return;
+  #|         }
+  #|         if (buf.length < pos + 4 + payloadLen) return;
+  #|         const maskKey = buf.subarray(pos, pos + 4);
+  #|         pos += 4;
+  #|         const payload = new Uint8Array(payloadLen);
+  #|         for (let i = 0; i < payloadLen; i++) {
+  #|           payload[i] = buf[pos + i] ^ maskKey[i & 3];
+  #|         }
+  #|         buf = buf.subarray(pos + payloadLen);
+  #|         if (opcode === 0x9) {
+  #|           if (!socket.destroyed) socket.write(encodeWsFrame(0xA, payload));
+  #|         } else if (opcode === 0xA) {
+  #|           // Pong received
+  #|         } else if (opcode === 0x8) {
+  #|           let code = 1000;
+  #|           let reason = "";
+  #|           if (payload.length >= 2) {
+  #|             code = (payload[0] << 8) | payload[1];
+  #|             reason = new TextDecoder().decode(payload.subarray(2));
+  #|           }
+  #|           try { if (!socket.destroyed) socket.write(encodeWsFrame(0x8, payload)); } catch (_) {}
+  #|           try { socket.end(); } catch (_) {}
+  #|           emitClose(code, reason);
+  #|           return;
+  #|         } else if (opcode === 0x1 || opcode === 0x2) {
+  #|           if (fragOpcode !== 0) {
+  #|             adapter.close(1002, "interleaved_data_frame");
+  #|             return;
+  #|           }
+  #|           if (fin) {
+  #|             if (opcode === 0x1) dispatchEvent({ t: "text", v: new TextDecoder().decode(payload) });
+  #|             else dispatchEvent({ t: "bin", v: payload });
+  #|           } else {
+  #|             fragOpcode = opcode;
+  #|             fragChunks = [payload];
+  #|             fragTotalLen = payload.length;
+  #|           }
+  #|         } else if (opcode === 0x0) {
+  #|           if (fragOpcode === 0) {
+  #|             adapter.close(1002, "unexpected_continuation");
+  #|             return;
+  #|           }
+  #|           fragTotalLen += payload.length;
+  #|           if (fragTotalLen > MAX_WS_PAYLOAD) {
+  #|             adapter.close(1009, "message_too_big");
+  #|             return;
+  #|           }
+  #|           fragChunks.push(payload);
+  #|           if (fin) {
+  #|             const full = concatChunks(fragChunks, fragTotalLen);
+  #|             const op = fragOpcode;
+  #|             fragOpcode = 0;
+  #|             fragChunks = [];
+  #|             fragTotalLen = 0;
+  #|             if (op === 0x1) dispatchEvent({ t: "text", v: new TextDecoder().decode(full) });
+  #|             else dispatchEvent({ t: "bin", v: full });
+  #|           }
+  #|         } else {
+  #|           adapter.close(1002, "unsupported_opcode");
+  #|           return;
+  #|         }
+  #|       }
+  #|     };
+  #|     trackPromise(onUpgrade(adapter));
+  #|     if (head && head.length > 0) { appendBuf(head); drainFrames(); }
+  #|     socket.on("data", (chunk) => { appendBuf(chunk); drainFrames(); });
+  #|     socket.on("close", () => emitClose(1000, ""));
+  #|     socket.on("error", () => emitClose(1006, "socket_error"));
+  #|   };
   #|
   #|   const server = http.createServer((nodeReq, nodeRes) => {
   #|     const reqTask = (async () => {
@@ -208,6 +465,61 @@ extern "js" fn js_start_http_server(
   #|       }
   #|     })();
   #|     trackPromise(reqTask);
+  #|   });
+  #|
+  #|   server.on("upgrade", (nodeReq, socket, head) => {
+  #|     const upTask = (async () => {
+  #|       try {
+  #|         const formattedHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  #|         const reqHost = nodeReq.headers.host || `${formattedHost}:${actualPort}`;
+  #|         const url = `http://${reqHost}${nodeReq.url || "/"}`;
+  #|         const headers = new Headers();
+  #|         for (const [k, v] of Object.entries(nodeReq.headers)) {
+  #|           if (v === undefined) continue;
+  #|           if (Array.isArray(v)) {
+  #|             for (const item of v) headers.append(k, String(item));
+  #|           } else {
+  #|             headers.append(k, String(v));
+  #|           }
+  #|         }
+  #|         const webReq = new Request(url, { method: "GET", headers });
+  #|         const remoteAddr = nodeReq.socket && nodeReq.socket.remoteAddress ? String(nodeReq.socket.remoteAddress) : "";
+  #|         if (remoteAddr) webReq.__cialloRemoteAddr = remoteAddr;
+  #|         const webResp = await handler(webReq, getEnv(), makeExecCtx());
+  #|         if (webResp && typeof webResp.__cialloWsUpgrade === "function") {
+  #|           const key = nodeReq.headers["sec-websocket-key"];
+  #|           if (!key) {
+  #|             socket.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+  #|             socket.destroy();
+  #|             return;
+  #|           }
+  #|           const accept = nodeCrypto
+  #|             .createHash("sha1")
+  #|             .update(String(key).trim() + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+  #|             .digest("base64");
+  #|           socket.write(
+  #|             "HTTP/1.1 101 Switching Protocols\r\n" +
+  #|             "Upgrade: websocket\r\n" +
+  #|             "Connection: Upgrade\r\n" +
+  #|             `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
+  #|           );
+  #|           attachNodeWsSocket(socket, head, webResp.__cialloWsUpgrade);
+  #|         } else {
+  #|           const body = webResp ? await webResp.text() : "";
+  #|           const st = webResp ? webResp.status : 404;
+  #|           const ct = (webResp && webResp.headers.get("content-type")) || "application/problem+json";
+  #|           const bodyBuf = new TextEncoder().encode(body);
+  #|           socket.write(
+  #|             `HTTP/1.1 ${st} Error\r\nContent-Type: ${ct}\r\nContent-Length: ${bodyBuf.length}\r\nConnection: close\r\n\r\n`
+  #|           );
+  #|           socket.write(bodyBuf);
+  #|           socket.end();
+  #|         }
+  #|       } catch (_) {
+  #|         try { socket.destroy(); } catch (_e) {}
+  #|       }
+  #|     })();
+  #|     trackPromise(upTask);
   #|   });
   #|
   #|   await new Promise((resolve, reject) => {

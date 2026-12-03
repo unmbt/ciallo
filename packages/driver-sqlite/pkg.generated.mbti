@@ -1,0 +1,47 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-driver-sqlite"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-data/pool",
+  "unmbt/ciallo-orm/dialect",
+  "unmbt/ciallo-orm/driver",
+  "unmbt/ciallo-orm/schema",
+}
+
+// Values
+pub fn is_read_only_sql(StringView) -> Bool
+
+pub fn map_sqlite_error(Int32, String) -> @codec.DataError
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct SqliteConfig {
+  path : String
+  wal_mode : Bool
+  synchronous : String
+  foreign_keys : Bool
+  busy_timeout_ms : Int32
+  reader_pool_size : Int32
+  acquire_timeout_ms : Int32
+}
+pub fn SqliteConfig::SqliteConfig(path? : String, wal_mode? : Bool, synchronous? : String, foreign_keys? : Bool, busy_timeout_ms? : Int32, reader_pool_size? : Int32, acquire_timeout_ms? : Int32) -> Self
+pub fn SqliteConfig::in_memory() -> Self
+pub fn SqliteConfig::is_memory(Self) -> Bool
+
+pub struct SqliteDriver {
+  // private fields
+}
+pub async fn SqliteDriver::close(Self) -> Unit
+pub async fn SqliteDriver::open(SqliteConfig) -> Self raise @codec.DataError
+pub async fn SqliteDriver::open_memory() -> Self raise @codec.DataError
+pub fn SqliteDriver::reader_stats(Self) -> @pool.PoolStats?
+pub fn SqliteDriver::writer_stats(Self) -> @pool.PoolStats
+pub impl @driver.SqlDriver for SqliteDriver
+
+// Type aliases
+
+// Traits

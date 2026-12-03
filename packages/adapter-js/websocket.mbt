@@ -35,6 +35,14 @@ extern "js" fn js_ws_send_bytes(ws : JsWebSocket, data : Bytes) -> Unit =
   #| (ws, data) => { ws.send(data); }
 
 ///|
+extern "js" fn js_ws_send_ping(ws : JsWebSocket, data : Bytes) -> Unit =
+  #| (ws, data) => { if (typeof ws.__cialloPing === "function") ws.__cialloPing(data); }
+
+///|
+extern "js" fn js_ws_send_pong(ws : JsWebSocket, data : Bytes) -> Unit =
+  #| (ws, data) => { if (typeof ws.__cialloPong === "function") ws.__cialloPong(data); }
+
+///|
 extern "js" fn js_ws_close(
   ws : JsWebSocket,
   code : Int32,
@@ -76,6 +84,133 @@ extern "js" fn js_make_ws_upgrade_response(client : JsWebSocket) -> JsResponse =
   #| (client) => new Response(null, { status: 101, webSocket: client })
 
 ///|
+/// Async `@runtime.WsPeer` adapter wrapping any JS WebSocket object (Cloudflare `WebSocketPair`,
+/// Bun `ServerWebSocket`, or Node.js RFC 6455 upgrade socket wrapper).
+pub struct JsWsPeer {
+  priv ws : JsWebSocket
+  priv inbox : @aqueue.Queue[@http.WsMessage?]
+  priv mut closed : Bool
+}
+
+///|
+extern "js" fn js_ws_has_pair() -> Bool =
+  #| () => typeof globalThis.WebSocketPair === "function"
+
+///|
+extern "js" fn js_ws_attach_universal(
+  ws : JsWebSocket,
+  on_text : (String) -> Unit,
+  on_binary : (Bytes) -> Unit,
+  on_close : (Int32, String) -> Unit,
+) -> Unit =
+  #| (ws, onText, onBinary, onClose) => {
+  #|   if (typeof ws.__cialloAttach === "function") {
+  #|     ws.__cialloAttach(onText, onBinary, onClose);
+  #|     return;
+  #|   }
+  #|   if (typeof ws.addEventListener === "function") {
+  #|     ws.addEventListener("message", (ev) => {
+  #|       if (typeof ev.data === "string") onText(ev.data);
+  #|       else if (ev.data instanceof Uint8Array) onBinary(ev.data);
+  #|       else if (ev.data instanceof ArrayBuffer) onBinary(new Uint8Array(ev.data));
+  #|     });
+  #|     ws.addEventListener("close", (ev) => {
+  #|       onClose((ev && ev.code) || 1000, (ev && ev.reason) || "");
+  #|     });
+  #|   }
+  #| }
+
+///|
+pub fn JsWsPeer::from_js_socket(ws : JsWebSocket) -> JsWsPeer {
+  let inbox : @aqueue.Queue[@http.WsMessage?] = @aqueue.Queue::Queue(
+    kind=Blocking(1024),
+  )
+  let peer : JsWsPeer = { ws, inbox, closed: false, }
+  js_ws_attach_universal(
+    ws,
+    txt => {
+      ignore(
+        peer.inbox.try_put(Some(@http.WsMessage::Text(txt))) catch {
+          _ => false
+        },
+      )
+    },
+    bin => {
+      ignore(
+        peer.inbox.try_put(Some(@http.WsMessage::Binary(bin))) catch {
+          _ => false
+        },
+      )
+    },
+    (code, reason) => {
+      peer.closed = true
+      ignore(
+        peer.inbox.try_put(
+          Some(
+            @http.WsMessage::Close(
+              code=@http.WsCloseCode::from_code(code),
+              reason~,
+            ),
+          ),
+        ) catch {
+          _ => false
+        },
+      )
+      ignore(peer.inbox.try_put(None) catch { _ => false })
+    },
+  )
+  peer
+}
+
+///|
+pub impl @runtime.WsPeer for JsWsPeer with fn recv(self) -> @http.WsMessage? raise @http.WsError {
+  self.inbox.get() catch {
+    err => raise @http.WsError::IoFailure("JS WebSocket recv failed: \{err}")
+  }
+}
+
+///|
+pub impl @runtime.WsPeer for JsWsPeer with fn send(self, msg) -> Unit raise @http.WsError {
+  if self.closed {
+    raise @http.WsError::Closed(code=@http.WsCloseCode::Normal, reason="closed")
+  }
+  match msg {
+    @http.WsMessage::Text(t) => js_ws_send_text(self.ws, t)
+    @http.WsMessage::Binary(b) => js_ws_send_bytes(self.ws, b)
+    @http.WsMessage::Ping(b) => js_ws_send_ping(self.ws, b)
+    @http.WsMessage::Pong(b) => js_ws_send_pong(self.ws, b)
+    @http.WsMessage::Close(code~, reason~) => {
+      self.closed = true
+      js_ws_close(self.ws, code.code(), reason)
+    }
+    @http.WsMessage::.. => ()
+  }
+}
+
+///|
+pub impl @runtime.WsPeer for JsWsPeer with fn close(self, code?, reason?) -> Unit {
+  if !self.closed {
+    self.closed = true
+    let c = code.unwrap_or(@http.WsCloseCode::Normal)
+    js_ws_close(self.ws, c.code(), reason.unwrap_or(""))
+    ignore(self.inbox.try_put(None) catch { _ => false })
+  }
+}
+
+///|
+pub extend JsWsPeer with @runtime.WsPeer::{recv, send, close}
+
+///|
+extern "js" fn js_make_internal_ws_handoff_response(
+  on_upgrade : (JsWebSocket) -> @js_async.Promise[Unit],
+) -> JsResponse =
+  #| (onUpgrade) => {
+  #|   const resp = new Response(null, { status: 200 });
+  #|   resp.__cialloWsUpgrade = onUpgrade;
+  #|   return resp;
+  #| }
+
+///|
 /// Cloudflare Workers / Edge WebSocket session wrapping the server end of `WebSocketPair`.
 pub struct JsWsSession {
   ws : JsWebSocket
@@ -86,8 +221,8 @@ pub fn JsWsSession::send(self : JsWsSession, msg : @http.WsMessage) -> Unit {
   match msg {
     @http.WsMessage::Text(t) => js_ws_send_text(self.ws, t)
     @http.WsMessage::Binary(b) => js_ws_send_bytes(self.ws, b)
-    @http.WsMessage::Ping(b) => js_ws_send_bytes(self.ws, b)
-    @http.WsMessage::Pong(b) => js_ws_send_bytes(self.ws, b)
+    @http.WsMessage::Ping(b) => js_ws_send_ping(self.ws, b)
+    @http.WsMessage::Pong(b) => js_ws_send_pong(self.ws, b)
     @http.WsMessage::Close(code~, reason~) =>
       js_ws_close(self.ws, code.code(), reason)
     @http.WsMessage::.. => ()

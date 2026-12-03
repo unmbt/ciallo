@@ -35,6 +35,8 @@ pub fn status_reason(Int32) -> String
 
 pub fn validate_json(@json.Json, @schema.SchemaNode) -> Array[@schema.ValidationIssue]
 
+pub let ws_upgrade_slot_key : @runtime.ContextKey[@runtime.WsUpgradeSlot]
+
 // Errors
 
 // Types and methods
@@ -162,11 +164,23 @@ pub using @schema {type ValidationError}
 
 pub using @schema {type ValidationIssue}
 
+pub using @http {type WsCloseCode}
+
+pub using @http {type WsError}
+
+pub type WsHandler = async (@core.Context, &@runtime.WsPeer) -> Unit
+
+pub using @http {type WsMessage}
+
+pub type WsUpgradeCallback = async (&@runtime.WsPeer) -> Unit
+
+pub using @runtime {type WsUpgradeSlot}
+
 pub using @core {trait CapabilityBundle}
 
 pub using @runtime {trait Clock}
 
-pub using @core {trait FromParam}
+pub using @schema {trait FromParam}
 
 pub using @runtime {trait HealthCheck}
 
@@ -179,5 +193,7 @@ pub using @runtime {trait KvStore}
 pub using @runtime {trait Lifecycle}
 
 pub using @schema {trait Schema}
+
+pub using @runtime {trait WsPeer}
 
 // Traits

@@ -30,6 +30,8 @@ pub fn sha1_str_hex(StringView) -> String
 // Types and methods
 
 // Type aliases
+pub type HttpPostFn = async (String, Array[(String, String)], Bytes) -> (Int32, Bytes) raise @codec.DataError
+
 pub using @client {type LuaScript}
 
 pub using @client {type RedisClient}
@@ -45,6 +47,8 @@ pub using @resp {type RespDecoder}
 pub using @resp {type RespValue}
 
 pub using @client {type TypedCmd}
+
+pub using @client {type UpstashHttpTransport}
 
 pub using @client {trait RedisTransport}
 

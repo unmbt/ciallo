@@ -1,0 +1,15 @@
+import {
+  "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/json",
+  "moonbitlang/core/string",
+  "unmbt/webstd/crypto",
+  "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-orm/schema" @orm_schema,
+}
+
+import {
+  "unmbt/ciallo-driver-pg/proto",
+} for "test"
+
+supported_targets = "+native+js+wasm+wasm-gc"

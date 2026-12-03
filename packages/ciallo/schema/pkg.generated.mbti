@@ -153,6 +153,16 @@ pub fn ValidationIssue::to_json(Self) -> @json.Json
 // Type aliases
 
 // Traits
+pub(open) trait FromParam {
+  fn from_param(String, StringView) -> Self raise ValidationError
+}
+pub impl FromParam for Bool
+pub impl FromParam for Int32
+pub impl FromParam for Int64
+pub impl FromParam for UInt32
+pub impl FromParam for UInt64
+pub impl FromParam for String
+
 pub(open) trait Schema {
   fn schema_node(Self?) -> SchemaNode
   fn schema_ref(Self?) -> SchemaNode = _

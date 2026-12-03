@@ -108,6 +108,7 @@ pub async fn App::start_lifecycles(Self) -> Unit
 pub async fn App::stop_lifecycles(Self) -> Unit
 pub fn App::use_bundle(Self, &CapabilityBundle) -> Self raise AppBuildError
 pub fn App::use_plugin(Self, meta? : PluginMeta, Self) -> Self raise AppBuildError
+pub fn App::ws(Self, StringView, options? : RouteOptions, async (Context, &@runtime.WsPeer) -> Unit) -> Self raise AppBuildError
 
 #derive(Eq, @debug.Debug)
 pub(all) struct AppOptions {
@@ -142,7 +143,7 @@ pub fn Context::no_content(Self) -> @http.Response
 pub fn[T : @json.ToJson + @schema.Schema] Context::ok(Self, T) -> @http.Response
 pub fn Context::on_cleanup(Self, () -> Unit) -> Unit
 pub fn Context::param(Self, StringView) -> String?
-pub fn[T : FromParam] Context::param_as(Self, StringView) -> T raise @schema.ValidationError
+pub fn[T : @schema.FromParam] Context::param_as(Self, StringView) -> T raise @schema.ValidationError
 pub fn Context::params(Self) -> @router.RouteParams
 pub fn Context::queries(Self) -> Map[String, Array[String]] raise HttpError
 pub fn Context::query(Self, StringView) -> String? raise HttpError
@@ -261,21 +262,15 @@ pub type ResponseHook = async (Context, @http.Response) -> @http.Response
 
 pub type TraceListener = (TraceSummary) -> Unit
 
+pub type WsHandler = async (Context, &@runtime.WsPeer) -> Unit
+
+pub using @schema {trait FromParam}
+
 // Traits
 pub(open) trait CapabilityBundle {
   fn meta(Self) -> PluginMeta
   fn install(Self, App) -> Unit raise AppBuildError
 }
-
-pub(open) trait FromParam {
-  fn from_param(String, StringView) -> Self raise @schema.ValidationError
-}
-pub impl FromParam for Bool
-pub impl FromParam for Int32
-pub impl FromParam for Int64
-pub impl FromParam for UInt32
-pub impl FromParam for UInt64
-pub impl FromParam for String
 
 pub(open) trait IntoResponse {
   fn into_response(Self) -> @http.Response
