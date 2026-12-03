@@ -1,0 +1,11 @@
+{
+  "migrations": [
+    {
+      "version": "0001",
+      "name": "init",
+      "checksum_sha256": "7fcab2e919c634fd1e0bf02da765e4edadbdfa2aac04a348dfe7c7045f2c37b1",
+      "applied_at_ms": 1796281851093
+    }
+  ],
+  "seeds": []
+}

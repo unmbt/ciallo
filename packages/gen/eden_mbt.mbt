@@ -243,17 +243,92 @@ pub fn generate_eden_mbt(openapi_json : Json) -> String raise GenError {
     "///|\npub fn EdenClient::EdenClient(\n  base_url~ : String,\n  transport~ : &@runtime.HttpClient,\n  default_headers~ : Array[(String, String)] = [],\n) -> EdenClient {\n  let mut clean = base_url\n  while clean.has_suffix(\"/\") && clean.length() > 1 {\n    clean = clean[:clean.length() - 1].to_owned()\n  }\n  { base_url: clean, transport, default_headers, }\n}\n\n",
   )
   sb.write_string(
-    "///|\nasync fn EdenClient::send_checked(\n  self : EdenClient,\n  req : @http.Request,\n) -> @http.Response raise EdenApiError {\n  let resp = self.transport.send(req) catch {\n    err => raise EdenApiError::Transport(err)\n  }\n  if resp.status >= 400 {\n    let raw = resp.body.read_all_text() catch { _ => \"\" }\n    let parsed_opt : Json? = Some(@json.parse(raw)) catch { _ => None }\n    match parsed_opt {\n      Some(j) => {\n        let pd : @core.ProblemDetails? = Some(@json.from_json(j)) catch { _ => None }\n        match pd {\n          Some(details) => raise EdenApiError::Problem(details)\n          None => raise EdenApiError::HttpStatus(status=resp.status, body=raw)\n        }\n      }\n      None => raise EdenApiError::HttpStatus(status=resp.status, body=raw)\n    }\n  }\n  resp\n}\n\n",
+    "///|\nasync fn EdenClient::send_checked(\n  self : EdenClient,\n  req : @http.Request,\n) -> @http.Response raise EdenApiError {\n  let resp = self.transport.send(req) catch {\n    err => raise EdenApiError::Transport(err)\n  }\n  if resp.status >= 400 {\n    let raw = resp.body.read_all_text() catch { _ => \"\" }\n    let parsed_opt : Json? = Some(@json.parse(raw)) catch { _ => None }\n    match parsed_opt {\n      Some(j) => {\n        let pd : @core.ProblemDetails? = Some(@json.from_json(j)) catch {\n          _ => None\n        }\n        match pd {\n          Some(details) => raise EdenApiError::Problem(details)\n          None => raise EdenApiError::HttpStatus(status=resp.status, body=raw)\n        }\n      }\n      None => raise EdenApiError::HttpStatus(status=resp.status, body=raw)\n    }\n  }\n  resp\n}\n",
   )
-  sb.write_string(
-    "///|\nfn[T : @json.FromJson] eden_decode_json(raw : String) -> T raise EdenApiError {\n  let j = @json.parse(raw) catch {\n    err => raise EdenApiError::DecodeFailed(\"invalid JSON: \\{err}\")\n  }\n  @json.from_json(j) catch {\n    err => raise EdenApiError::DecodeFailed(\"JSON decode failed: \\{err}\")\n  }\n}\n\n",
-  )
-  sb.write_string(
-    "///|\nfn[T : @json.FromJson] eden_sse_stream(resp : @http.Response) -> EdenStream[T] {\n  let dec = @http.SseDecoder::SseDecoder()\n  let buffered : Array[T] = []\n  let mut buf_idx = 0\n  let mut done = false\n  match resp.body {\n    @http.Body::Stream(stream) =>\n      {\n        next_fn: () => {\n          for ;; {\n            if buf_idx < buffered.length() {\n              let item = buffered[buf_idx]\n              buf_idx += 1\n              return Some(item)\n            }\n            if done { return None }\n            let chunk_opt = (stream.next_chunk)() catch {\n              err => raise EdenApiError::DecodeFailed(\"SSE stream read error: \\{err}\")\n            }\n            match chunk_opt {\n              Some(chunk) => {\n                let evs = dec.push(chunk[:]) catch {\n                  err => raise EdenApiError::DecodeFailed(\"SSE decode error: \\{Repr(err)}\")\n                }\n                for ev in evs {\n                  if !ev.data.is_empty() {\n                    buffered.push(eden_decode_json(ev.data))\n                  }\n                }\n              }\n              None => {\n                done = true\n                for ev in dec.finish() {\n                  if !ev.data.is_empty() {\n                    buffered.push(eden_decode_json(ev.data))\n                  }\n                }\n              }\n            }\n          }\n        },\n        cancel_fn: stream.cancel,\n      }\n    _ =>\n      {\n        next_fn: () => {\n          if buf_idx < buffered.length() {\n            let item = buffered[buf_idx]\n            buf_idx += 1\n            return Some(item)\n          }\n          if done { return None }\n          done = true\n          let txt = resp.body.read_all_text() catch { _ => \"\" }\n          let evs = dec.push(@utf8.encode(txt)[:]) catch { _ => [] }\n          for ev in evs {\n            if !ev.data.is_empty() {\n              buffered.push(eden_decode_json(ev.data))\n            }\n          }\n          for ev in dec.finish() {\n            if !ev.data.is_empty() {\n              buffered.push(eden_decode_json(ev.data))\n            }\n          }\n          if buf_idx < buffered.length() {\n            let item = buffered[buf_idx]\n            buf_idx += 1\n            Some(item)\n          } else {\n            None\n          }\n        },\n        cancel_fn: _ => {\n          done = true\n          buf_idx = buffered.length()\n        },\n      }\n  }\n}\n\n",
-  )
-  sb.write_string(
-    "///|\nfn[T : @json.FromJson] eden_ndjson_stream(resp : @http.Response) -> EdenStream[T] {\n  let dec = @http.NdjsonDecoder::NdjsonDecoder()\n  let buffered : Array[T] = []\n  let mut buf_idx = 0\n  let mut done = false\n  match resp.body {\n    @http.Body::Stream(stream) =>\n      {\n        next_fn: () => {\n          for ;; {\n            if buf_idx < buffered.length() {\n              let item = buffered[buf_idx]\n              buf_idx += 1\n              return Some(item)\n            }\n            if done { return None }\n            let chunk_opt = (stream.next_chunk)() catch {\n              err => raise EdenApiError::DecodeFailed(\"NDJSON stream read error: \\{err}\")\n            }\n            match chunk_opt {\n              Some(chunk) => {\n                let lines = dec.push(chunk[:]) catch {\n                  err => raise EdenApiError::DecodeFailed(\"NDJSON decode error: \\{Repr(err)}\")\n                }\n                for line in lines {\n                  if !line.trim().is_empty() {\n                    buffered.push(eden_decode_json(line))\n                  }\n                }\n              }\n              None => {\n                done = true\n                match (dec.finish() catch { _ => None }) {\n                  Some(line) if !line.trim().is_empty() => buffered.push(eden_decode_json(line))\n                  _ => ()\n                }\n              }\n            }\n          }\n        },\n        cancel_fn: stream.cancel,\n      }\n    _ =>\n      {\n        next_fn: () => {\n          if buf_idx < buffered.length() {\n            let item = buffered[buf_idx]\n            buf_idx += 1\n            return Some(item)\n          }\n          if done { return None }\n          done = true\n          let txt = resp.body.read_all_text() catch { _ => \"\" }\n          let lines = dec.push(@utf8.encode(txt)[:]) catch { _ => [] }\n          for line in lines {\n            if !line.trim().is_empty() {\n              buffered.push(eden_decode_json(line))\n            }\n          }\n          match (dec.finish() catch { _ => None }) {\n            Some(line) if !line.trim().is_empty() => buffered.push(eden_decode_json(line))\n            _ => ()\n          }\n          if buf_idx < buffered.length() {\n            let item = buffered[buf_idx]\n            buf_idx += 1\n            Some(item)\n          } else {\n            None\n          }\n        },\n        cancel_fn: _ => {\n          done = true\n          buf_idx = buffered.length()\n        },\n      }\n  }\n}\n",
-  )
+  // Pre-scan operations so only referenced stream/decode helpers are emitted (--deny-warn clean)
+  let mut uses_sse = false
+  let mut uses_ndjson = false
+  let mut uses_decode_json = false
+  match root.get("paths") {
+    Some(Object(paths)) =>
+      paths.each((_oa_path, path_val) => {
+        match path_val {
+          Object(methods) =>
+            methods.each((_meth_lower, op_val) => {
+              match op_val {
+                Object(op) =>
+                  match op.get("responses") {
+                    Some(Object(resps)) => {
+                      let mut picked : Json? = None
+                      let mut is_void = false
+                      for code in ["200", "201", "202", "204"] {
+                        match resps.get(code) {
+                          Some(r) => {
+                            picked = Some(r)
+                            if code == "204" {
+                              is_void = true
+                            }
+                            break
+                          }
+                          None => ()
+                        }
+                      }
+                      if !is_void {
+                        match picked {
+                          Some(Object(rm)) =>
+                            match rm.get("content") {
+                              Some(Object(ct)) =>
+                                match ct.get("text/event-stream") {
+                                  Some(Object(_)) => {
+                                    uses_sse = true
+                                    uses_decode_json = true
+                                  }
+                                  _ =>
+                                    match ct.get("application/x-ndjson") {
+                                      Some(Object(_)) => uses_ndjson = true
+                                      _ =>
+                                        match ct.get("application/json") {
+                                          Some(Object(_)) =>
+                                            uses_decode_json = true
+                                          _ => ()
+                                        }
+                                    }
+                                }
+                              _ => ()
+                            }
+                          _ => ()
+                        }
+                      }
+                    }
+                    _ => ()
+                  }
+                _ => ()
+              }
+            })
+          _ => ()
+        }
+      })
+    _ => ()
+  }
+
+  if uses_decode_json {
+    sb.write_string(
+      "\n///|\nfn[T : @json.FromJson] eden_decode_json(raw : String) -> T raise EdenApiError {\n  let j = @json.parse(raw) catch {\n    err => raise EdenApiError::DecodeFailed(\"invalid JSON: \\{err}\")\n  }\n  @json.from_json(j) catch {\n    err => raise EdenApiError::DecodeFailed(\"JSON decode failed: \\{err}\")\n  }\n}\n",
+    )
+  }
+  if uses_sse {
+    sb.write_string(
+      "\n///|\nfn[T : @json.FromJson] eden_sse_stream(resp : @http.Response) -> EdenStream[T] {\n  let dec = @http.SseDecoder::SseDecoder()\n  let buffered : Array[T] = []\n  let mut buf_idx = 0\n  let mut done = false\n  match resp.body {\n    @http.Body::Stream(stream) =>\n      {\n        next_fn: () => {\n          for ;; {\n            if buf_idx < buffered.length() {\n              let item = buffered[buf_idx]\n              buf_idx += 1\n              return Some(item)\n            }\n            if done {\n              return None\n            }\n            let chunk_opt = (stream.next_chunk)() catch {\n              err =>\n                raise EdenApiError::DecodeFailed(\n                  \"SSE stream read error: \\{err}\",\n                )\n            }\n            match chunk_opt {\n              Some(chunk) => {\n                let evs = dec.feed(chunk[:]) catch {\n                  err =>\n                    raise EdenApiError::DecodeFailed(\n                      \"SSE decode error: \\{Repr(err)}\",\n                    )\n                }\n                for ev in evs {\n                  if !ev.data.is_empty() {\n                    buffered.push(eden_decode_json(ev.data))\n                  }\n                }\n              }\n              None => {\n                done = true\n                for ev in dec.finish() {\n                  if !ev.data.is_empty() {\n                    buffered.push(eden_decode_json(ev.data))\n                  }\n                }\n              }\n            }\n          }\n        },\n        cancel_fn: stream.cancel,\n      }\n    _ =>\n      {\n        next_fn: () => {\n          if buf_idx < buffered.length() {\n            let item = buffered[buf_idx]\n            buf_idx += 1\n            return Some(item)\n          }\n          if done {\n            return None\n          }\n          done = true\n          let txt = resp.body.read_all_text() catch {\n            err =>\n              raise EdenApiError::DecodeFailed(\"SSE stream read error: \\{err}\")\n          }\n          let evs = dec.feed(@utf8.encode(txt)[:]) catch {\n            err =>\n              raise EdenApiError::DecodeFailed(\"SSE decode error: \\{Repr(err)}\")\n          }\n          for ev in evs {\n            if !ev.data.is_empty() {\n              buffered.push(eden_decode_json(ev.data))\n            }\n          }\n          for ev in dec.finish() {\n            if !ev.data.is_empty() {\n              buffered.push(eden_decode_json(ev.data))\n            }\n          }\n          if buf_idx < buffered.length() {\n            let item = buffered[buf_idx]\n            buf_idx += 1\n            Some(item)\n          } else {\n            None\n          }\n        },\n        cancel_fn: _ => {\n          done = true\n          buf_idx = buffered.length()\n        },\n      }\n  }\n}\n",
+    )
+  }
+  if uses_ndjson {
+    sb.write_string(
+      "\n///|\nfn[T : @json.FromJson] eden_decode_json_value(j : Json) -> T raise EdenApiError {\n  @json.from_json(j) catch {\n    err => raise EdenApiError::DecodeFailed(\"JSON decode failed: \\{err}\")\n  }\n}\n",
+    )
+    sb.write_string(
+      "\n///|\nfn[T : @json.FromJson] eden_ndjson_stream(resp : @http.Response) -> EdenStream[T] {\n  let dec = @http.NdjsonDecoder::NdjsonDecoder()\n  let buffered : Array[T] = []\n  let mut buf_idx = 0\n  let mut done = false\n  match resp.body {\n    @http.Body::Stream(stream) =>\n      {\n        next_fn: () => {\n          for ;; {\n            if buf_idx < buffered.length() {\n              let item = buffered[buf_idx]\n              buf_idx += 1\n              return Some(item)\n            }\n            if done {\n              return None\n            }\n            let chunk_opt = (stream.next_chunk)() catch {\n              err =>\n                raise EdenApiError::DecodeFailed(\n                  \"NDJSON stream read error: \\{err}\",\n                )\n            }\n            match chunk_opt {\n              Some(chunk) => {\n                let items = dec.feed(chunk[:]) catch {\n                  err =>\n                    raise EdenApiError::DecodeFailed(\n                      \"NDJSON decode error: \\{Repr(err)}\",\n                    )\n                }\n                for item in items {\n                  buffered.push(eden_decode_json_value(item))\n                }\n              }\n              None => {\n                done = true\n                let tail = dec.finish() catch {\n                  err =>\n                    raise EdenApiError::DecodeFailed(\n                      \"NDJSON decode error: \\{Repr(err)}\",\n                    )\n                }\n                for item in tail {\n                  buffered.push(eden_decode_json_value(item))\n                }\n              }\n            }\n          }\n        },\n        cancel_fn: stream.cancel,\n      }\n    _ =>\n      {\n        next_fn: () => {\n          if buf_idx < buffered.length() {\n            let item = buffered[buf_idx]\n            buf_idx += 1\n            return Some(item)\n          }\n          if done {\n            return None\n          }\n          done = true\n          let txt = resp.body.read_all_text() catch {\n            err =>\n              raise EdenApiError::DecodeFailed(\n                \"NDJSON stream read error: \\{err}\",\n              )\n          }\n          let items = dec.feed(@utf8.encode(txt)[:]) catch {\n            err =>\n              raise EdenApiError::DecodeFailed(\n                \"NDJSON decode error: \\{Repr(err)}\",\n              )\n          }\n          for item in items {\n            buffered.push(eden_decode_json_value(item))\n          }\n          let tail = dec.finish() catch {\n            err =>\n              raise EdenApiError::DecodeFailed(\n                \"NDJSON decode error: \\{Repr(err)}\",\n              )\n          }\n          for item in tail {\n            buffered.push(eden_decode_json_value(item))\n          }\n          if buf_idx < buffered.length() {\n            let item = buffered[buf_idx]\n            buf_idx += 1\n            Some(item)\n          } else {\n            None\n          }\n        },\n        cancel_fn: _ => {\n          done = true\n          buf_idx = buffered.length()\n        },\n      }\n  }\n}\n",
+    )
+  }
 
   // Emit typed operation methods
   match root.get("paths") {
@@ -395,7 +470,6 @@ pub fn generate_eden_mbt(openapi_json : Json) -> String raise GenError {
                     None => ()
                   }
                   sig_params.push("headers~ : Array[(String, String)] = []")
-                  let sig_joined = sig_params.join(", ")
                   let ret_ty = if is_sse {
                     "EdenStream[\{resp_ty}]"
                   } else if is_ndjson {
@@ -406,17 +480,36 @@ pub fn generate_eden_mbt(openapi_json : Json) -> String raise GenError {
                     resp_ty
                   }
                   sb.write_string("\n///|\n")
+                  let sig_joined = sig_params.join(", ")
+                  let single_line_sig = "pub async fn EdenClient::\{fn_name}(\{sig_joined}) -> \{ret_ty} raise EdenApiError {"
+                  if single_line_sig.length() <= 80 {
+                    sb.write_string("\{single_line_sig}\n")
+                  } else {
+                    sb.write_string("pub async fn EdenClient::\{fn_name}(\n")
+                    for sp in sig_params {
+                      sb.write_string("  \{sp},\n")
+                    }
+                    sb.write_string(") -> \{ret_ty} raise EdenApiError {\n")
+                  }
+                  let mut_kw = if path_params.is_empty() &&
+                    query_params.is_empty() {
+                    ""
+                  } else {
+                    "mut "
+                  }
                   sb.write_string(
-                    "pub async fn EdenClient::\{fn_name}(\{sig_joined}) -> \{ret_ty} raise EdenApiError {\n",
-                  )
-                  sb.write_string(
-                    "  let mut path = \"\{escape_mbt_string(oa_path)}\"\n",
+                    "  let \{mut_kw}path = \"\{escape_mbt_string(oa_path)}\"\n",
                   )
                   for pp in path_params {
                     let p_ident = mbt_fn_ident(pp.0)
-                    sb.write_string(
-                      "  path = path.replace(old=\"{\{pp.0}}\", new=@url.percent_encode(\{p_ident}))\n",
-                    )
+                    let rep_line = "  path = path.replace(old=\"{\{pp.0}}\", new=@url.percent_encode(\{p_ident}))"
+                    if rep_line.length() <= 80 {
+                      sb.write_string("\{rep_line}\n")
+                    } else {
+                      sb.write_string(
+                        "  path = path.replace(\n    old=\"{\{pp.0}}\",\n    new=@url.percent_encode(\{p_ident}),\n  )\n",
+                      )
+                    }
                   }
                   if !query_params.is_empty() {
                     sb.write_string("  let qs_parts : Array[String] = []\n")
@@ -441,10 +534,10 @@ pub fn generate_eden_mbt(openapi_json : Json) -> String raise GenError {
                     "  let req_headers = @http.Headers::Headers()\n",
                   )
                   sb.write_string(
-                    "  for h in self.default_headers { req_headers.set(h.0, h.1) }\n",
+                    "  for h in self.default_headers {\n    req_headers.set(h.0, h.1)\n  }\n",
                   )
                   sb.write_string(
-                    "  for h in headers { req_headers.set(h.0, h.1) }\n",
+                    "  for h in headers {\n    req_headers.set(h.0, h.1)\n  }\n",
                   )
                   match body_ty {
                     Some(_) => {
@@ -452,12 +545,12 @@ pub fn generate_eden_mbt(openapi_json : Json) -> String raise GenError {
                         "  req_headers.set(\"content-type\", \"application/json\")\n",
                       )
                       sb.write_string(
-                        "  let req = @http.Request::Request(meth=@http.Method::parse(\"\{meth_upper}\"), url=\"\\{self.base_url}\\{path}\", headers=req_headers, body=@http.Body::Text(@json.ToJson::to_json(body).stringify())) catch {\n    err => raise EdenApiError::DecodeFailed(\"invalid URL: \\{Repr(err)}\")\n  }\n",
+                        "  let req = @http.Request::Request(\n    meth=@http.Method::parse(\"\{meth_upper}\"),\n    url=\"\\{self.base_url}\\{path}\",\n    headers=req_headers,\n    body=@http.Body::Text(@json.ToJson::to_json(body).stringify()),\n  ) catch {\n    err => raise EdenApiError::DecodeFailed(\"invalid URL: \\{Repr(err)}\")\n  }\n",
                       )
                     }
                     None =>
                       sb.write_string(
-                        "  let req = @http.Request::Request(meth=@http.Method::parse(\"\{meth_upper}\"), url=\"\\{self.base_url}\\{path}\", headers=req_headers) catch {\n    err => raise EdenApiError::DecodeFailed(\"invalid URL: \\{Repr(err)}\")\n  }\n",
+                        "  let req = @http.Request::Request(\n    meth=@http.Method::parse(\"\{meth_upper}\"),\n    url=\"\\{self.base_url}\\{path}\",\n    headers=req_headers,\n  ) catch {\n    err => raise EdenApiError::DecodeFailed(\"invalid URL: \\{Repr(err)}\")\n  }\n",
                       )
                   }
                   sb.write_string("  let resp = self.send_checked(req)\n")
@@ -469,7 +562,7 @@ pub fn generate_eden_mbt(openapi_json : Json) -> String raise GenError {
                     sb.write_string("  ignore(resp)\n}\n")
                   } else {
                     sb.write_string(
-                      "  let raw = resp.body.read_all_text() catch {\n    err => raise EdenApiError::DecodeFailed(\"failed reading response body: \\{err}\")\n  }\n",
+                      "  let raw = resp.body.read_all_text() catch {\n    err =>\n      raise EdenApiError::DecodeFailed(\"failed reading response body: \\{err}\")\n  }\n",
                     )
                     sb.write_string("  eden_decode_json(raw)\n}\n")
                   }

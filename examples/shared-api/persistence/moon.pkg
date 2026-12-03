@@ -1,0 +1,19 @@
+import {
+  "unmbt/ciallo/schema" @ciallo_schema,
+  "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-orm/ast",
+  "unmbt/ciallo-orm/driver",
+  "unmbt/ciallo-orm/query",
+  "unmbt/ciallo-orm/schema" @orm_schema,
+}
+
+import {
+  "moonbitlang/core/async",
+  "unmbt/ciallo-example-shared/persistence",
+} for "test"
+
+supported_targets = "-all+native+js+wasm"
+
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/async" ],
+)

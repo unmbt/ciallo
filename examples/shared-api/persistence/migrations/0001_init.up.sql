@@ -1,0 +1,6 @@
+CREATE TABLE "todos" (
+  "id" BIGSERIAL PRIMARY KEY,
+  "slug" TEXT NOT NULL UNIQUE,
+  "title" TEXT NOT NULL,
+  "done" BOOLEAN NOT NULL
+);

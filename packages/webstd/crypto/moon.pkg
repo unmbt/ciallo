@@ -5,3 +5,7 @@ import {
 import {
   "unmbt/webstd/crypto",
 } for "test"
+
+import {
+  "moonbitlang/core/bench",
+} for "wbtest"

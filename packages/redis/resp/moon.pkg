@@ -8,4 +8,8 @@ import {
   "unmbt/ciallo-redis/resp",
 } for "test"
 
+import {
+  "moonbitlang/core/bench",
+} for "wbtest"
+
 supported_targets = "-all+native+js+wasm+wasm-gc"

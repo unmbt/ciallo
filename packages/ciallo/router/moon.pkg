@@ -2,3 +2,7 @@ import {
   "unmbt/webstd/http",
   "unmbt/webstd/url",
 }
+
+import {
+  "moonbitlang/core/bench",
+} for "wbtest"

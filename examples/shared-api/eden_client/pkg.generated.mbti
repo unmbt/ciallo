@@ -1,0 +1,81 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-example-shared/eden_client"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "unmbt/ciallo/core",
+  "unmbt/ciallo/runtime",
+  "unmbt/ciallo/schema",
+}
+
+// Values
+
+// Errors
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) suberror EdenApiError {
+  Problem(@core.ProblemDetails)
+  HttpStatus(status~ : Int32, body~ : String)
+  DecodeFailed(String)
+  Transport(@runtime.RuntimeError)
+}
+
+// Types and methods
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct CreateTodoReq {
+  title : String
+  note : String?
+  priority : Priority?
+}
+
+pub struct EdenClient {
+  base_url : String
+  transport : &@runtime.HttpClient
+  default_headers : Array[(String, String)]
+}
+pub fn EdenClient::EdenClient(base_url~ : String, transport~ : &@runtime.HttpClient, default_headers? : Array[(String, String)]) -> Self
+pub async fn EdenClient::create_todo(Self, body~ : CreateTodoReq, headers? : Array[(String, String)]) -> TodoOut raise EdenApiError
+pub async fn EdenClient::delete_todo(Self, id~ : String, headers? : Array[(String, String)]) -> Unit raise EdenApiError
+pub async fn EdenClient::get_docs(Self, headers? : Array[(String, String)]) -> @json.Json raise EdenApiError
+pub async fn EdenClient::get_health(Self, headers? : Array[(String, String)]) -> @json.Json raise EdenApiError
+pub async fn EdenClient::get_openapi(Self, headers? : Array[(String, String)]) -> @json.Json raise EdenApiError
+pub async fn EdenClient::patch_todo(Self, id~ : String, body~ : PatchTodoReq, headers? : Array[(String, String)]) -> TodoOut raise EdenApiError
+pub async fn EdenClient::stream_tokens(Self, headers? : Array[(String, String)]) -> EdenStream[StreamToken] raise EdenApiError
+
+pub struct EdenStream[T] {
+  // private fields
+}
+pub fn[T] EdenStream::close(Self[T]) -> Unit
+pub async fn[T] EdenStream::next(Self[T]) -> T? raise EdenApiError
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct PatchTodoReq {
+  title : String?
+  note : @schema.Nullable[String]?
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) enum Priority {
+  Low
+  Normal
+  High
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct StreamToken {
+  seq : Int32
+  text : String
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct TodoOut {
+  id : String
+  title : String
+  note : @schema.Nullable[String]
+  priority : Priority
+}
+
+// Type aliases
+
+// Traits

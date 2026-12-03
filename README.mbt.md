@@ -12,7 +12,7 @@ A WinterTC-inspired, cross-runtime, full-stack Web framework for MoonBit — pla
 
 <br/>
 
-![Status](https://img.shields.io/badge/status-v0.1%20%C2%B7%20Phase%200--6%20Implemented-22C55E?style=flat-square)
+![Status](https://img.shields.io/badge/status-v0.1--v0.3%20%C2%B7%2025%20Modules%20Implemented-22C55E?style=flat-square)
 ![MoonBit](https://img.shields.io/badge/MoonBit-v1.0.0--rc1%2B%20Workspace-8B5CF6?style=flat-square)
 ![Targets](https://img.shields.io/badge/targets-Native%20%C2%B7%20JS%20%2F%20Edge%20%C2%B7%20WASI-06B6D4?style=flat-square)
 ![Release](https://img.shields.io/badge/release-unmbt%2Fmoonset-F59E0B?style=flat-square)
@@ -44,11 +44,11 @@ Yo，欢迎误入（或者慕名点进）**ciallo** 的地盘！(ﾉ>ω<)ﾉ
 - **全平台随时空降 & 生态按需生长**：业务代码只写这一份！裸机挂 **`unmbt/ciallo-native`**（含 `SIGTERM` 拓扑逆序优雅停机 + 请求级 `TaskGroup` 取消传播）；边缘云挂 **`unmbt/ciallo-js`** 用 `--target js` 零依赖空降 Cloudflare Workers / Vercel Edge / Deno / Bun / Node.js；全部公开包自带面向 `mooncakes.io` AI Agent 的 **`SKILL.md`**，版本联动与拓扑发版全权交给同家族的 [`unmbt/moonset`](https://github.com/unmbt/moonset)！
 
 > [!NOTE]
-> **当前进度：`v0.1`（Phase 0 → Phase 6）已全面实施并通过全目标 `--deny-warn`、`moon fmt --check`、`tsc --noEmit --strict` 与 `moonset` 发版门禁**
-> 工程总纲 [AGENTS.md](AGENTS.md)、十四篇架构决策 [ADR-001 ~ ADR-014](docs/decisions/README.md) 以及 Web / 代码生成 / 测试 / 数据套件全量 `declare` 强类型接口契约已全部定稿。按三代清晰闭环推进：
-> - **`v0.1`（Web 立威 · Phase 0–6）**：`webstd`（一等公民结构化 `Cookie` + `status_reason` + `StreamError` + 四目标纯同步 `SseDecoder`/`NdjsonDecoder`）+ `ciallo`（统一 `Int32`/`UInt32` 规范名、强类型 `ContextKey[T]`、`EnvBuilder`/只读 `Env`、`AppBuildError`、`*_typed` & `*_sse_typed` 路由 + `with_query`、`NoContent` `204` 哨兵、`Nullable[T]` 三态与 `Base64Bytes`、防爆栈 `SchemaRef`、`Int64String` 字符串契约、双轨脱敏、手写 RFC 9457 `ProblemDetails`、有界队列取消安全 SSE 心跳、统一 `Page[T]`/`CursorPage[T]`）+ `ciallo-native`（纯 `native`：`idle_conns` 秒醒 + 子协程有界排空 + 早退未读 Body 断连 + UTF-8 `Content-Length` + 1:1 `Cookie` 桥接）+ `ciallo-js`（`FixedArray` FFI + `#export_name("fetch")` + `worker.mjs` 薄胶水）+ `ciallo-gen`（双模 `rule`/`dev_build` + `moonx`：`#ciallo.schema` 严格规范拼写编译器委托 + 消费 `openapi.json` 的 `ciallo-eden` MoonBit/TS RPC SDK）+ `ciallo-testing`（含 `sync_openapi`）+ 可离线转义 Scalar UI + 包级 `SKILL.md`；
-> - **`v0.2`（全栈数据闭环 · Phase 7–9）**：`ciallo-data`（含 `Lease::mark_tainted` 脏连接驱逐）+ `ciallo-orm`（纯核 + 独立 PG/SQLite/D1 驱动桥接包 + `UserQueries[E]`）+ **`ciallo-migrate`** + 纯独立 `ciallo-redis`（纯值 `RedisKey` + `SingleFlight` 内置 `RedisClient`，配 `ciallo-redis-plugin`）+ ORM 事务回滚测试 + `ciallo-gen wire` 编译期 DI & `FieldMask`；
-> - **`v0.3`（企业级与 AI 生态 · Phase 10 / 10.5）**：按需 Tree-shake 的 **`ciallo-kit` 微包集群**（`config`/`Secret[T]`、`problem`、`log` 含 `StderrSink`、`id` UUIDv7、`security`、`resilience`、`actuator`、`otel`、`queue`）、**`ciallo-mcp`（路由即 MCP Server：Streamable HTTP + `unmbt/ciallo-mcp/stdio` 生产级 Stdio 子包）** 与 WASI / WebSocket；`ciallo-mongo` 与 MySQL 方言归入独立孵化轨道。
+> **当前进度：`v0.1`（Web 立威）+ `v0.2`（全栈数据闭环，含 PG/SQLite/D1 驱动）+ `v0.3`（企业级微包、MCP `2026-07-28`/`2025-11-25` 双纪元四包分层、WASI Preview 2 与 `App::ws`）及全链路安全加固与热路径性能优化已全面落盘，并通过四目标 `--deny-warn`、`moon fmt --check`、全套 `ciallo-gen --check`、Node.js/Bun 双运行时、Wasmtime 冒烟、`moon bench` 与 `moonset` 发版门禁**
+> 工程总纲 [AGENTS.md](AGENTS.md)、十六篇架构决策 [ADR-001 ~ ADR-016](docs/decisions/README.md) 以及 25 个公开模块 + 3 个私有同源验证示例均已落盘验收：
+> - **`v0.1`（Web 立威 · Phase 0–6）**：`webstd`（四目标纯核：`url` 含 IPv6/端口、`http` 含结构化 `Cookie`/CRLF 防护/`FormData`/有界 `SseDecoder`/`NdjsonDecoder`、`crypto` 零分配 SHA-256/PBKDF2 Midstate/BLAKE2b）+ `ciallo`（预编译 `CompiledRoutePlan`、零拷贝 Radix 路由、`CompiledSchema`、`Nullable[T]`/`Base64Bytes`/`SchemaRef`/`Int64String`/`Page[T]`/`CursorPage[T]`/`FieldMask`、Track 2 AST 直通脱敏、手写 RFC 9457、`*_typed`/`*_sse_typed`/`*_ndjson_typed`、`App::ws`、三目标 `SystemClock`）+ `ciallo-native`（单协程请求模型 + `native_http_client` + `App::ws` + 优雅排空）+ `ciallo-js`（CF Workers `fetch`/Queue/Cron + Node.js/Bun `serve()` + `fetch_http_client` + 全端 `App::ws`）+ `ciallo-gen`（`moonbitlang/parser` AST 代码生成 + `ciallo-eden` TS/MoonBit 双端 SDK + `migrate` CLI）+ `ciallo-testing`（含 `sync_openapi` 与 `with_rollback_tx`）；
+> - **`v0.2`（全栈数据闭环 · Phase 7–9）**：`ciallo-data`（统一超时预算 `Pool` + `Lease::mark_tainted` + `min_idle` + `SingleFlight`）+ `ciallo-orm`（$O(1)$ 列索引共享 `SqlRow` + 统一 AST `QueryHook` + 完整 `DbTx`）+ 官方三大独立驱动包 **`ciallo-driver-pg`**（纯 MoonBit PG Wire v3 + SCRAM-SHA-256 + 取消传播 + JS 桥接）/ **`ciallo-driver-sqlite`**（Native `sqlite3.c` WAL C FFI + `node:sqlite`/`bun:sqlite`）/ **`ciallo-driver-d1`**（64 位安全绑定 + Buffered Batch）+ **`ciallo-migrate`**（索引/外键 Diff + SQLite 12 步重建表 + `rollback_migrations`）+ 纯独立 `ciallo-redis`（RESP2/3 全帧 + 游标 `RespDecoder` + 独占 `RedisPubSub` + Native/Node/Bun TCP + Edge `UpstashHttpTransport`）+ `ciallo-redis-plugin`；
+> - **`v0.3`（企业级与 AI 生态 · Phase 10 / 10.5 / 10.6）**：按需 Tree-shake 的 **`ciallo-kit` 微包集群**（`config`/`Secret[T]`、`problem`、`log` 含 `StderrSink`、`id` 含 CSPRNG 与全栈 Trait、`security`、`resilience`、`actuator`、`otel`、`queue`）、**`ciallo-mcp`（ADR-016 四包分层：`protocol` 全 4 目标含 `wasm-gc` 纯核 + 零异步根包引擎 + 对称 `http`/`stdio` 子包，完整支持 `2026-07-28` & `2025-11-25` 双纪元）** 与 **`ciallo-wasi`（`wasi:http@0.2.0` 流式组件桥接）**；`ciallo-mongo` 与 MySQL 方言归入独立孵化轨道。
 > 详见 [需求规格矩阵](docs/spec/requirements.md) 与 [执行路线图](docs/spec/roadmap-and-acceptance.md)。
 
 ### ciallo 的八大核心被动（绝不画饼版）
@@ -194,18 +194,19 @@ let user = user_cache.get_or_load(redis, 42L, async fn() { users.find_user_by_id
 | | 4 | `unmbt/ciallo-native`（优雅停机 + 取消传播）与 `unmbt/ciallo-js` | 已完成 |
 | | 5 | `unmbt/ciallo-gen`（`#ciallo.schema` / `ciallo-eden` MoonBit+TS SDK）、`ciallo-testing`、`examples/` 与包级 `SKILL.md` | 已完成 |
 | | 6 | 全目标 `--deny-warn`、`moonset` 拓扑发版演练与 `v0.1.0` 正式收口 | 已完成 |
-| **`v0.2`<br/>数据闭环** | 7 | `unmbt/ciallo-data`（SQLCommenter / 取消传播）+ `unmbt/ciallo-orm` MVP（PG + SQLite/D1） | 数据闭环 |
-| | 8 | `unmbt/ciallo-gen` ORM 扩展（`#orm.*`/`#orm.sql`）+ **`unmbt/ciallo-migrate`**（Schema Diff / 防漂移 / Seed） | 数据闭环 |
-| | 9 | ORM 生产 Hook / Virtual Package 驱动 + **`unmbt/ciallo-redis`** + `ciallo-testing` 事务回滚测试 | 数据闭环 |
-| **`v0.3`<br/>企业 & AI** | 10 | **`ciallo-kit` 微包集群** + **`unmbt/ciallo-mcp`**（路由即 MCP Server）+ `ciallo-wasi` & WebSocket | 生态扩展 |
-| | 10.5 | **`unmbt/ciallo-mcp/stdio`** 生产级 Stdio Server（并发取消传播 + `StderrSink` `stdout` 零污染防线，ADR-014） | 契约冻结 |
+| **`v0.2`<br/>数据闭环** | 7 | `unmbt/ciallo-data`（SQLCommenter / 取消传播）+ `unmbt/ciallo-orm` + 官方 `driver-{pg,sqlite,d1}` 驱动包 | 已完成 |
+| | 8 | `unmbt/ciallo-gen` AST 重构（`#orm.*`/`#orm.sql`/`wire`/`eden`）+ **`unmbt/ciallo-migrate`**（Diff / 重建表 / 回滚 / CLI） | 已完成 |
+| | 9 | ORM 生产 Hook + **`unmbt/ciallo-redis`**（RESP3 / 独占 Pub/Sub / Node+Bun TCP / Upstash HTTP）+ `ciallo-testing` 事务回滚 | 已完成 |
+| **`v0.3`<br/>企业 & AI** | 10 | **`ciallo-kit` 微包集群** + **`unmbt/ciallo-mcp`** + **`unmbt/ciallo-wasi`**（`wasi:http@0.2.0`）+ `App::ws` & 跨端 `HttpClient` | 已完成 |
+| | 10.5 | **`unmbt/ciallo-mcp/stdio`** 生产级 Stdio Server（并发取消传播 + `StderrSink` `stdout` 零污染防线，ADR-014/015） | 已完成 |
+| | 10.6 | **ADR-016 MCP `2026-07-28` 双纪元四包分层（含 `wasm-gc` 纯核）** + 全链路热路径零分配优化 + Bun/Wasmtime/`moon bench` CI | 已完成 |
 | **独立孵化** | — | `unmbt/ciallo-mongo`（BSON 1.1 + `OP_MSG` + SDAM）与 MySQL 方言插件 | 独立孵化轨道 |
 
 每个阶段都写死了必测 TDD 用例和门禁退出条件，详见 [分阶段执行路线](docs/spec/roadmap-and-acceptance.md)。
 
 ### 文档传送门
 
-[工程总纲 AGENTS](AGENTS.md) · [文档总览](docs/README.md) · [SDD 规约](docs/sdd.md) · [需求规格矩阵](docs/spec/requirements.md) · [Web 架构与契约](docs/spec/architecture-and-contracts.md) · [数据套件契约](docs/spec/data-suite-contracts.md) · [核心算法与机制](docs/spec/algorithms-and-mechanisms.md) · [执行路线与门禁](docs/spec/roadmap-and-acceptance.md) · [调研剖析 References](docs/references.md) · [架构决策 ADR 001~014](docs/decisions/README.md)
+[工程总纲 AGENTS](AGENTS.md) · [文档总览](docs/README.md) · [SDD 规约](docs/sdd.md) · [需求规格矩阵](docs/spec/requirements.md) · [Web 架构与契约](docs/spec/architecture-and-contracts.md) · [数据套件契约](docs/spec/data-suite-contracts.md) · [核心算法与机制](docs/spec/algorithms-and-mechanisms.md) · [执行路线与门禁](docs/spec/roadmap-and-acceptance.md) · [调研剖析 References](docs/references.md) · [架构决策 ADR 001~016](docs/decisions/README.md)
 
 ### 一起来玩（开发与发版指令）
 
@@ -252,11 +253,11 @@ That's **ciallo** in a nutshell — cheerful and cheeky on the outside, obsessiv
 - **Deploy anywhere & tree-shake everything**: write your app logic once, deploy via **`unmbt/ciallo-native`** (`SIGTERM` reverse-topological graceful shutdown + per-request `TaskGroup` cancellation propagation) or **`unmbt/ciallo-js`** (`--target js` ESM for Cloudflare Workers / Vercel Edge / Deno / Bun / Node.js). Every public package ships a `SKILL.md` for AI agents on `mooncakes.io`, and releases are orchestrated via [`unmbt/moonset`](https://github.com/unmbt/moonset).
 
 > [!NOTE]
-> **Current status: `v0.1` (Phases 0–6) fully implemented and verified on `moonc v1.0.0-rc1 --deny-warn`, `moon fmt --check`, `tsc --noEmit --strict`, and `moonset` release gates.**
-> [AGENTS.md](AGENTS.md), [ADR-001 through ADR-014](docs/decisions/README.md), and full AI-native `declare` contracts are frozen across three sharp release waves:
-> - **`v0.1` (Web Launch · Phases 0–6)**: `webstd` (structured `Cookie`, `status_reason`, `StreamError`, 4-target sync `SseDecoder`/`NdjsonDecoder`) + `ciallo` (`Int32`/`UInt32` canonical types, `ContextKey[T]`, `EnvBuilder`/read-only `Env`, `AppBuildError`, `*_typed` & `*_sse_typed` routes + `with_query`, `NoContent` `204`, `Nullable[T]` PATCH tri-state & `Base64Bytes`, cycle-safe `SchemaRef`, `Int64String`, dual-track sanitization, hand-written RFC 9457 `ProblemDetails`, queue-isolated SSE heartbeats, unified `Page[T]`/`CursorPage[T]`) + `ciallo-native` (pure `native` + `idle_conns` + child-coroutine bounded drain + early-abort close + UTF-8 `Content-Length` + 1:1 `Cookie` bridge) + `ciallo-js` (`FixedArray` FFI + `#export_name("fetch")` + `worker.mjs` glue) + `ciallo-gen` (dual-mode `rule`/`dev_build` + `moonx`: `#ciallo.schema` canonical-spelling AST + OpenAPI-driven `ciallo-eden` MoonBit/TS SDK) + `ciallo-testing` (`sync_openapi`) + offline-capable Scalar UI + package `SKILL.md`;
-> - **`v0.2` (Full-Stack Data Loop · Phases 7–9)**: `ciallo-data` (`Lease::mark_tainted`) + `ciallo-orm` (pure core + standalone PG/SQLite/D1 driver bridges + `UserQueries[E]`) + **`ciallo-migrate`** + standalone `ciallo-redis` (stateless `RedisKey` + client-hosted `SingleFlight`, plus `ciallo-redis-plugin`) + ORM auto-rollback test helpers + `ciallo-gen wire` DI & `FieldMask`;
-> - **`v0.3` (Enterprise Kit & AI-Native · Phases 10 / 10.5)**: tree-shakable **`ciallo-kit`** micro-packages (`config`/`Secret[T]`, `problem`, `log` with `StderrSink`, `id` UUIDv7, `security`, `resilience`, `actuator`, `otel`, `queue`), **`ciallo-mcp` (routes as MCP Server: Streamable HTTP + `unmbt/ciallo-mcp/stdio` production Stdio subpackage)**, `ciallo-wasi` & WebSockets; `ciallo-mongo` and MySQL dialect live on an independent incubation track.
+> **Current status: `v0.1`–`v0.3` (25 public modules + 3 private examples) and full-stack security hardening + hot-path optimizations are implemented and verified across all 4 targets (`--deny-warn`), `moon fmt --check`, full `ciallo-gen --check`, Node.js & Bun runtimes, Wasmtime smoke, `moon bench`, and `moonset` release gates.**
+> [AGENTS.md](AGENTS.md), [ADR-001 through ADR-016](docs/decisions/README.md), and full AI-native contracts are locked and delivered across three release waves:
+> - **`v0.1` (Web Launch · Phases 0–6)**: `webstd` (`url` IPv6/port, `http` structured `Cookie`/CRLF guard/`FormData`/bounded `SseDecoder`/`NdjsonDecoder`, `crypto` zero-alloc SHA-256/PBKDF2 midstate/BLAKE2b) + `ciallo` (`CompiledRoutePlan`, zero-copy Radix router, `CompiledSchema`, `Nullable[T]`/`Base64Bytes`/`SchemaRef`/`Int64String`/`Page[T]`/`CursorPage[T]`/`FieldMask`, Track 2 AST passthrough, RFC 9457, `*_typed`/`*_sse_typed`/`*_ndjson_typed`, `App::ws`, 3-target `SystemClock`) + `ciallo-native` (1-coroutine request model + `native_http_client` + `App::ws` + graceful drain) + `ciallo-js` (CF Workers `fetch`/Queue/Cron + Node.js/Bun `serve()` + `fetch_http_client` + `App::ws`) + `ciallo-gen` (`moonbitlang/parser` AST codegen + `ciallo-eden` TS/MoonBit SDKs + `migrate` CLI) + `ciallo-testing` (`sync_openapi` + `with_rollback_tx`);
+> - **`v0.2` (Full-Stack Data Loop · Phases 7–9)**: `ciallo-data` (unified-budget `Pool` + `Lease::mark_tainted` + `min_idle` + `SingleFlight`) + `ciallo-orm` ($O(1)$ shared column index `SqlRow` + unified AST `QueryHook` + full `DbTx`) + official drivers **`ciallo-driver-pg`** (pure MoonBit PG Wire v3 + SCRAM-SHA-256 + cancel propagation + JS bridge) / **`ciallo-driver-sqlite`** (Native `sqlite3.c` WAL C FFI + `node:sqlite`/`bun:sqlite`) / **`ciallo-driver-d1`** (64-bit safe binding + Buffered Batch) + **`ciallo-migrate`** (indexes/FKs + SQLite 12-step rebuild + `rollback_migrations`) + standalone `ciallo-redis` (RESP3 + cursor `RespDecoder` + dedicated `RedisPubSub` + Node/Bun TCP + Edge `UpstashHttpTransport`) + `ciallo-redis-plugin`;
+> - **`v0.3` (Enterprise Kit & AI-Native · Phases 10 / 10.5 / 10.6)**: tree-shakable **`ciallo-kit`** micro-packages (`config`/`Secret[T]`, `problem`, `log` with `StderrSink`, `id` with CSPRNG & full-stack traits, `security`, `resilience`, `actuator`, `otel`, `queue`), **`ciallo-mcp` (ADR-016 4-package layering: 4-target `wasm-gc` `protocol` core + zero-async root engine + symmetric `http` & `stdio` subpackages supporting `2026-07-28` & `2025-11-25`)**, and **`ciallo-wasi` (`wasi:http@0.2.0` streaming bridge)**; `ciallo-mongo` and MySQL dialect live on an independent incubation track.
 
 ### Eight Non-Negotiable Passives
 
@@ -352,18 +353,19 @@ Built on standard-library `moonbitlang/core/async*` (**Tier 0/1 zero third-party
 | | 4 | `unmbt/ciallo-native` (graceful shutdown + cancellation) & `unmbt/ciallo-js` | Done |
 | | 5 | `unmbt/ciallo-gen` (`#ciallo.schema` / `ciallo-eden` MoonBit+TS SDK), `ciallo-testing`, `examples/` & package `SKILL.md` | Done |
 | | 6 | Multi-target `--deny-warn`, `moonset` topological dry-run & `v0.1.0` launch | Done |
-| **`v0.2`<br/>Data Loop** | 7 | `unmbt/ciallo-data` (SQLCommenter / cancel) + `unmbt/ciallo-orm` MVP (PG + SQLite/D1) | Data Loop |
-| | 8 | `unmbt/ciallo-gen` ORM (`#orm.*`/`#orm.sql`) + **`unmbt/ciallo-migrate`** (Diff / Drift / Seed) | Data Loop |
-| | 9 | Production ORM hooks & Virtual Package drivers + **`unmbt/ciallo-redis`** + `ciallo-testing` rollback tx | Data Loop |
-| **`v0.3`<br/>Enterprise & AI** | 10 | **`ciallo-kit`** micro-packages + **`unmbt/ciallo-mcp`** (MCP Server) + `ciallo-wasi` & WebSockets | Ecosystem |
-| | 10.5 | **`unmbt/ciallo-mcp/stdio`** production Stdio Server (cancellation propagation + `StderrSink` zero-stdout-pollution, ADR-014) | Spec Frozen |
+| **`v0.2`<br/>Data Loop** | 7 | `unmbt/ciallo-data` (SQLCommenter / cancel) + `unmbt/ciallo-orm` + official `driver-{pg,sqlite,d1}` drivers | Done |
+| | 8 | `unmbt/ciallo-gen` AST rewrite (`#orm.*`/`#orm.sql`/`wire`/`eden`) + **`unmbt/ciallo-migrate`** (Diff / Rebuild / Rollback / CLI) | Done |
+| | 9 | Production ORM hooks + **`unmbt/ciallo-redis`** (RESP3 / dedicated Pub/Sub / Node+Bun TCP / Upstash HTTP) + `ciallo-testing` rollback tx | Done |
+| **`v0.3`<br/>Enterprise & AI** | 10 | **`ciallo-kit`** micro-packages + **`unmbt/ciallo-mcp`** + **`unmbt/ciallo-wasi`** (`wasi:http@0.2.0`) + `App::ws` & `HttpClient` | Done |
+| | 10.5 | **`unmbt/ciallo-mcp/stdio`** production Stdio Server (cancellation propagation + `StderrSink` zero-stdout-pollution, ADR-014/015) | Done |
+| | 10.6 | **ADR-016 MCP `2026-07-28` 4-package layering (incl. `wasm-gc` core)** + hot-path zero-alloc perf + Bun/Wasmtime/`moon bench` CI | Done |
 | **Incubation** | — | `unmbt/ciallo-mongo` (BSON 1.1 + `OP_MSG` + SDAM) & MySQL dialect plugin | Independent Track |
 
 Every phase carries explicit TDD cases and exit gates — see the [Roadmap](docs/spec/roadmap-and-acceptance.md).
 
 ### Docs Portal
 
-[AGENTS.md](AGENTS.md) · [Docs Home](docs/README.md) · [SDD Charter](docs/sdd.md) · [Requirements](docs/spec/requirements.md) · [Web Architecture & Contracts](docs/spec/architecture-and-contracts.md) · [Data Suite Contracts](docs/spec/data-suite-contracts.md) · [Algorithms & Mechanisms](docs/spec/algorithms-and-mechanisms.md) · [Roadmap & Gates](docs/spec/roadmap-and-acceptance.md) · [References & Research](docs/references.md) · [ADRs 001–014](docs/decisions/README.md)
+[AGENTS.md](AGENTS.md) · [Docs Home](docs/README.md) · [SDD Charter](docs/sdd.md) · [Requirements](docs/spec/requirements.md) · [Web Architecture & Contracts](docs/spec/architecture-and-contracts.md) · [Data Suite Contracts](docs/spec/data-suite-contracts.md) · [Algorithms & Mechanisms](docs/spec/algorithms-and-mechanisms.md) · [Roadmap & Gates](docs/spec/roadmap-and-acceptance.md) · [References & Research](docs/references.md) · [ADRs 001–016](docs/decisions/README.md)
 
 ### Join the Party
 

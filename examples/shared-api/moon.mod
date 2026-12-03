@@ -5,9 +5,11 @@ version = "0.1.0"
 private = true
 
 import {
-  "unmbt/webstd@0.1.0",
-  "unmbt/ciallo@0.1.0",
-  "unmbt/ciallo-testing@0.1.0",
+  "unmbt/webstd@0.1.1",
+  "unmbt/ciallo@0.1.1",
+  "unmbt/ciallo-data@0.1.1",
+  "unmbt/ciallo-orm@0.1.1",
+  "unmbt/ciallo-testing@0.1.1",
 }
 
 // 仓库内部自举（dogfooding）：使用 moonrun 直接执行工作区已编译的 ciallo-gen.wasm，避免嵌套调用 `moon run` 与父进程争抢根 _build/.moon-lock；

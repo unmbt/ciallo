@@ -985,15 +985,15 @@ pub fn generate_orm_source(
       Some(c) => ref_args.push("version_col=\"\{c}\"")
       None => ()
     }
-    let joined_ref = ref_args.join(", ")
+    let joined_ref = ref_args.join(",\n  ")
     sb.write_string(
-      "///|\npub let \{snake}_table : @ast.TableRef[\{sname}] = @ast.TableRef::TableRef(\{joined_ref})\n\n",
+      "///|\npub let \{snake}_table : @ast.TableRef[\{sname}] = @ast.TableRef::TableRef(\n  \{joined_ref},\n)\n\n",
     )
 
     for f in t.fields {
       let nullable = if f.ty.has_suffix("?") { "true" } else { "false" }
       sb.write_string(
-        "///|\npub let \{snake}_col_\{f.field_name} : @ast.Col[\{sname}, \{f.ty}] = @ast.Col::Col(table=\"\{t.table_name}\", name=\"\{f.col_name}\", nullable=\{nullable})\n\n",
+        "///|\npub let \{snake}_col_\{f.field_name} : @ast.Col[\{sname}, \{f.ty}] = @ast.Col::Col(\n  table=\"\{t.table_name}\",\n  name=\"\{f.col_name}\",\n  nullable=\{nullable},\n)\n\n",
       )
     }
 
@@ -1018,17 +1018,8 @@ pub fn generate_orm_source(
 
     sb.write_string("///|\npub struct \{sname}Queries[E] {\n  exec : E\n}\n\n")
     sb.write_string(
-      "///|\npub fn[E : @driver.SqlExecutor] \{sname}Queries::of(exec : E) -> \{sname}Queries[E] {\n  { exec, }\n}\n\n",
+      "///|\npub fn[E] \{sname}Queries::of(exec : E) -> \{sname}Queries[E] {\n  { exec, }\n}\n\n",
     )
-
-    let tenant_arg = match t.tenant_col {
-      Some(tc) => ", tenant_col=\"\{tc}\""
-      None => ""
-    }
-    let sd_arg = match t.soft_delete_col {
-      Some(sd) => ", soft_delete_col=\"\{sd}\""
-      None => ""
-    }
 
     // 1. insert_*
     let ins_params : Array[String] = []
@@ -1049,19 +1040,26 @@ pub fn generate_orm_source(
         ins_vals.push("@orm_schema.ToSqlValue::to_sql_value(\{f.field_name})")
       }
     }
-    let ins_sig = ins_params.join(", ")
-    let cols_lit = ins_cols.join(", ")
-    let vals_lit = ins_vals.join(", ")
-    let ins_param_block = if ins_sig.is_empty() {
+    let ins_param_block = if ins_params.is_empty() {
       ""
     } else {
-      "  \{ins_sig},\n"
+      "  " + ins_params.join(",\n  ") + ",\n"
+    }
+    let cols_lit = ins_cols.join(", ")
+    let vals_block = if ins_vals.is_empty() {
+      ""
+    } else {
+      "\n        " + ins_vals.join(",\n        ") + ",\n      "
     }
     sb.write_string(
       "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::insert_\{snake}(\n  self : \{sname}Queries[E],\n\{ins_param_block}  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
     )
+    let tenant_line = match t.tenant_col {
+      Some(tc) => "\n    tenant_col=\"\{tc}\","
+      None => ""
+    }
     sb.write_string(
-      "  let ast = @ast.InsertAst::InsertAst(table=\"\{t.table_name}\"\{tenant_arg}, columns=[\{cols_lit}], values=[[\{vals_lit}]])\n",
+      "  let ast = @ast.InsertAst::InsertAst(\n    table=\"\{t.table_name}\",\{tenant_line}\n    columns=[\{cols_lit}],\n    values=[\n      [\{vals_block}],\n    ],\n  )\n",
     )
     sb.write_string("  self.exec.exec_insert_ast(ast, loc)\n}\n\n")
 
@@ -1069,15 +1067,23 @@ pub fn generate_orm_source(
     let pk_field = find_pk_field(t)
     match pk_field {
       Some(pk) => {
+        let sel_tenant_line = match t.tenant_col {
+          Some(tc) => "\n    tenant_col=\"\{tc}\","
+          None => ""
+        }
+        let sel_sd_line = match t.soft_delete_col {
+          Some(sd) => "\n    soft_delete_col=\"\{sd}\","
+          None => ""
+        }
         // find_*_by_id
         sb.write_string(
           "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::find_\{snake}_by_id(\n  self : \{sname}Queries[E],\n  id : \{pk.ty},\n  loc~ : SourceLoc,\n) -> \{sname}? raise @codec.DataError {\n",
         )
         sb.write_string(
-          "  let ast = @ast.SelectAst::SelectAst(from_table=\"\{t.table_name}\"\{tenant_arg}\{sd_arg}, where_clause=\{snake}_col_\{pk.field_name}.eq(id), limit=1)\n",
+          "  let ast = @ast.SelectAst::SelectAst(\n    from_table=\"\{t.table_name}\",\{sel_tenant_line}\{sel_sd_line}\n    where_clause=\{snake}_col_\{pk.field_name}.eq(id),\n    limit=1,\n  )\n",
         )
         sb.write_string(
-          "  let rows = self.exec.exec_select_ast(ast, loc)\n  if rows.is_empty() { None } else { Some(@orm_schema.FromRow::from_row(rows[0])) }\n}\n\n",
+          "  let rows = self.exec.exec_select_ast(ast, loc)\n  if rows.is_empty() {\n    None\n  } else {\n    Some(@orm_schema.FromRow::from_row(rows[0]))\n  }\n}\n\n",
         )
 
         // update_*_by_id
@@ -1095,11 +1101,10 @@ pub fn generate_orm_source(
             "\{f.field_name}~ : @ast.Patch[\{base_ty}] = @ast.Patch::Keep",
           )
         }
-        let patch_sig = patch_params.join(", ")
-        let patch_block = if patch_sig.is_empty() {
+        let patch_block = if patch_params.is_empty() {
           ""
         } else {
-          "  \{patch_sig},\n"
+          "  " + patch_params.join(",\n  ") + ",\n"
         }
         sb.write_string(
           "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::update_\{snake}_by_id(\n  self : \{sname}Queries[E],\n  id : \{pk.ty},\n\{patch_block}  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
@@ -1110,14 +1115,14 @@ pub fn generate_orm_source(
             continue
           }
           sb.write_string(
-            "  match \{f.field_name} {\n    @ast.Patch::Keep => ()\n    @ast.Patch::Set(v) => sets.push((\"\{f.col_name}\", @ast.Expr::Param(@orm_schema.ToSqlValue::to_sql_value(v))))\n    @ast.Patch::Clear => sets.push((\"\{f.col_name}\", @ast.Expr::Param(@orm_schema.SqlValue::Null)))\n  }\n",
+            "  match \{f.field_name} {\n    @ast.Patch::Keep => ()\n    @ast.Patch::Set(v) =>\n      sets.push(\n        (\"\{f.col_name}\", @ast.Expr::Param(@orm_schema.ToSqlValue::to_sql_value(v))),\n      )\n    @ast.Patch::Clear =>\n      sets.push((\"\{f.col_name}\", @ast.Expr::Param(@orm_schema.SqlValue::Null)))\n  }\n",
           )
         }
         sb.write_string(
-          "  if sets.is_empty() { return @driver.ExecResult::ExecResult(rows_affected=0L) }\n",
+          "  if sets.is_empty() {\n    return @driver.ExecResult::ExecResult(rows_affected=0L)\n  }\n",
         )
         sb.write_string(
-          "  let ast = @ast.UpdateAst::UpdateAst(table=\"\{t.table_name}\"\{tenant_arg}, assignments=sets, where_clause=\{snake}_col_\{pk.field_name}.eq(id))\n",
+          "  let ast = @ast.UpdateAst::UpdateAst(\n    table=\"\{t.table_name}\",\{sel_tenant_line}\n    assignments=sets,\n    where_clause=\{snake}_col_\{pk.field_name}.eq(id),\n  )\n",
         )
         sb.write_string("  self.exec.exec_update_ast(ast, loc)\n}\n\n")
 
@@ -1128,14 +1133,14 @@ pub fn generate_orm_source(
               "///|\n/// Soft-deletes \{sname} by setting `\{sd_col}` (hook-safe; use `hard_delete_\{snake}_by_id` to physically remove).\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::delete_\{snake}_by_id(\n  self : \{sname}Queries[E],\n  id : \{pk.ty},\n  deleted_at~ : @orm_schema.SqlValue = @orm_schema.SqlValue::Int64(1L),\n  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
             )
             sb.write_string(
-              "  let ast = @ast.UpdateAst::UpdateAst(table=\"\{t.table_name}\"\{tenant_arg}, assignments=[(\"\{sd_col}\", @ast.Expr::Param(deleted_at))], where_clause=\{snake}_col_\{pk.field_name}.eq(id))\n",
+              "  let ast = @ast.UpdateAst::UpdateAst(\n    table=\"\{t.table_name}\",\{sel_tenant_line}\n    assignments=[(\"\{sd_col}\", @ast.Expr::Param(deleted_at))],\n    where_clause=\{snake}_col_\{pk.field_name}.eq(id),\n  )\n",
             )
             sb.write_string("  self.exec.exec_update_ast(ast, loc)\n}\n\n")
             sb.write_string(
               "///|\n/// Physically deletes \{sname} by primary key (still respects tenant isolation hooks).\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::hard_delete_\{snake}_by_id(\n  self : \{sname}Queries[E],\n  id : \{pk.ty},\n  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
             )
             sb.write_string(
-              "  let ast = @ast.DeleteAst::DeleteAst(table=\"\{t.table_name}\"\{tenant_arg}, where_clause=\{snake}_col_\{pk.field_name}.eq(id))\n",
+              "  let ast = @ast.DeleteAst::DeleteAst(\n    table=\"\{t.table_name}\",\{sel_tenant_line}\n    where_clause=\{snake}_col_\{pk.field_name}.eq(id),\n  )\n",
             )
             sb.write_string("  self.exec.exec_delete_ast(ast, loc)\n}\n\n")
           }
@@ -1144,7 +1149,7 @@ pub fn generate_orm_source(
               "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::delete_\{snake}_by_id(\n  self : \{sname}Queries[E],\n  id : \{pk.ty},\n  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
             )
             sb.write_string(
-              "  let ast = @ast.DeleteAst::DeleteAst(table=\"\{t.table_name}\"\{tenant_arg}, where_clause=\{snake}_col_\{pk.field_name}.eq(id))\n",
+              "  let ast = @ast.DeleteAst::DeleteAst(\n    table=\"\{t.table_name}\",\{sel_tenant_line}\n    where_clause=\{snake}_col_\{pk.field_name}.eq(id),\n  )\n",
             )
             sb.write_string("  self.exec.exec_delete_ast(ast, loc)\n}\n\n")
           }
@@ -1153,34 +1158,42 @@ pub fn generate_orm_source(
       None => ()
     }
 
+    let page_tenant_line = match t.tenant_col {
+      Some(tc) => "\n    tenant_col=\"\{tc}\","
+      None => ""
+    }
+    let page_sd_line = match t.soft_delete_col {
+      Some(sd) => "\n    soft_delete_col=\"\{sd}\","
+      None => ""
+    }
     // 3. list_*_page (offset pagination) & list_*_cursor (keyset pagination)
     sb.write_string(
       "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::list_\{snake}_page(\n  self : \{sname}Queries[E],\n  where_? : @ast.Expr,\n  order_by~ : Array[@ast.OrderBy] = [],\n  page~ : Int32 = 1,\n  page_size~ : Int32 = 20,\n  loc~ : SourceLoc,\n) -> @ciallo_schema.Page[\{sname}] raise @codec.DataError {\n",
     )
     sb.write_string(
-      "  let eff_page = if page < 1 { 1 } else { page }\n  let eff_size = if page_size < 1 { 20 } else { page_size }\n  let offset_i64 = (eff_page.to_int64() - 1L) * eff_size.to_int64()\n  let offset = if offset_i64 > 2147483647L { 2147483647 } else { offset_i64.to_int() }\n",
+      "  let eff_page = if page < 1 { 1 } else { page }\n  let eff_size = if page_size < 1 { 20 } else { page_size }\n  let offset_i64 = (eff_page.to_int64() - 1L) * eff_size.to_int64()\n  let offset = if offset_i64 > 2147483647L {\n    2147483647\n  } else {\n    offset_i64.to_int()\n  }\n",
     )
     sb.write_string(
-      "  let count_ast = @ast.SelectAst::SelectAst(columns=[@ast.Expr::Agg(func=@ast.AggFunc::Count, expr=None)], from_table=\"\{t.table_name}\"\{tenant_arg}\{sd_arg}, where_clause?=where_)\n",
+      "  let count_ast = @ast.SelectAst::SelectAst(\n    columns=[\n      @ast.SelectColumn::{\n        expr: @ast.Expr::Agg(func=@ast.AggFunc::Count, expr=None),\n        alias_: None,\n      },\n    ],\n    from_table=\"\{t.table_name}\",\{page_tenant_line}\{page_sd_line}\n    where_clause?=where_,\n  )\n",
     )
     sb.write_string(
-      "  let count_rows = self.exec.exec_select_ast(count_ast, loc)\n  let total : Int64 = if count_rows.is_empty() { 0L } else { count_rows[0].decode_at(0) }\n",
+      "  let count_rows = self.exec.exec_select_ast(count_ast, loc)\n  let total : Int64 = if count_rows.is_empty() {\n    0L\n  } else {\n    count_rows[0].decode_at(0)\n  }\n",
     )
     sb.write_string(
-      "  let list_ast = @ast.SelectAst::SelectAst(from_table=\"\{t.table_name}\"\{tenant_arg}\{sd_arg}, where_clause?=where_, order_by~, limit=eff_size, offset~)\n",
+      "  let list_ast = @ast.SelectAst::SelectAst(\n    from_table=\"\{t.table_name}\",\{page_tenant_line}\{page_sd_line}\n    where_clause?=where_,\n    order_by~,\n    limit=eff_size,\n    offset~,\n  )\n",
     )
     sb.write_string(
-      "  let rows = self.exec.exec_select_ast(list_ast, loc)\n  let items : Array[\{sname}] = []\n  for r in rows { items.push(@orm_schema.FromRow::from_row(r)) }\n  { items, total, page: eff_page, page_size: eff_size, }\n}\n\n",
+      "  let rows = self.exec.exec_select_ast(list_ast, loc)\n  let items : Array[\{sname}] = []\n  for r in rows {\n    items.push(@orm_schema.FromRow::from_row(r))\n  }\n  { items, total, page: eff_page, page_size: eff_size, }\n}\n\n",
     )
 
     sb.write_string(
       "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::list_\{snake}_cursor(\n  self : \{sname}Queries[E],\n  where_? : @ast.Expr,\n  order_by~ : Array[@ast.OrderBy] = [],\n  limit~ : Int32 = 20,\n  extract_cursor~ : (\{sname}) -> String,\n  loc~ : SourceLoc,\n) -> @ciallo_schema.CursorPage[\{sname}] raise @codec.DataError {\n",
     )
     sb.write_string(
-      "  let eff_limit = if limit < 1 { 20 } else { limit }\n  let list_ast = @ast.SelectAst::SelectAst(from_table=\"\{t.table_name}\"\{tenant_arg}\{sd_arg}, where_clause?=where_, order_by~, limit=eff_limit + 1)\n",
+      "  let eff_limit = if limit < 1 { 20 } else { limit }\n  let list_ast = @ast.SelectAst::SelectAst(\n    from_table=\"\{t.table_name}\",\{page_tenant_line}\{page_sd_line}\n    where_clause?=where_,\n    order_by~,\n    limit=eff_limit + 1,\n  )\n",
     )
     sb.write_string(
-      "  let rows = self.exec.exec_select_ast(list_ast, loc)\n  let has_more = rows.length() > eff_limit\n  let take = if has_more { eff_limit } else { rows.length() }\n  let items : Array[\{sname}] = []\n  for i in 0..<take { items.push(@orm_schema.FromRow::from_row(rows[i])) }\n  let next_cursor : String? = if has_more && !items.is_empty() { Some(extract_cursor(items[items.length() - 1])) } else { None }\n  { items, next_cursor, has_more, }\n}\n\n",
+      "  let rows = self.exec.exec_select_ast(list_ast, loc)\n  let has_more = rows.length() > eff_limit\n  let take = if has_more { eff_limit } else { rows.length() }\n  let items : Array[\{sname}] = []\n  for i in 0..<take {\n    items.push(@orm_schema.FromRow::from_row(rows[i]))\n  }\n  let next_cursor : String? = if has_more && !items.is_empty() {\n    Some(extract_cursor(items[items.length() - 1]))\n  } else {\n    None\n  }\n  { items, next_cursor, has_more, }\n}\n\n",
     )
 
     // 4. Anti-N+1 batch IN preloaders for both has_many and belongs_to (respecting custom table & arbitrary PK/FK types!)
@@ -1214,12 +1227,12 @@ pub fn generate_orm_source(
           break
         }
       }
-      let target_tenant_arg = match target_tenant_col {
-        Some(tc) => ", tenant_col=\"\{tc}\""
+      let target_tenant_line = match target_tenant_col {
+        Some(tc) => "\n    tenant_col=\"\{tc}\","
         None => ""
       }
-      let target_sd_arg = match target_soft_delete_col {
-        Some(sd) => ", soft_delete_col=\"\{sd}\""
+      let target_sd_line = match target_soft_delete_col {
+        Some(sd) => "\n    soft_delete_col=\"\{sd}\","
         None => ""
       }
       if rel.kind == "has_many" {
@@ -1227,16 +1240,16 @@ pub fn generate_orm_source(
         sb.write_string(
           "///|\n/// Anti-N+1 batch IN preloader for \{sname}.\{rel.field_name} -> \{rel.target}\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::preload_\{rel.field_name}(\n  self : \{sname}Queries[E],\n  parent_ids : Array[\{key_ty}],\n  loc~ : SourceLoc,\n) -> Array[\{rel.target}] raise @codec.DataError {\n",
         )
-        sb.write_string("  if parent_ids.is_empty() { return [] }\n")
+        sb.write_string("  if parent_ids.is_empty() {\n    return []\n  }\n")
         sb.write_string(
-          "  let fk_col : @ast.Col[\{rel.target}, \{key_ty}] = @ast.Col::Col(table=\"\{target_table_name}\", name=\"\{rel.fk}\")\n",
+          "  let fk_col : @ast.Col[\{rel.target}, \{key_ty}] = @ast.Col::Col(\n    table=\"\{target_table_name}\",\n    name=\"\{rel.fk}\",\n  )\n",
         )
         sb.write_string(
-          "  let ast = @ast.SelectAst::SelectAst(from_table=\"\{target_table_name}\"\{target_tenant_arg}\{target_sd_arg}, where_clause=fk_col.in_list(parent_ids))\n",
+          "  let ast = @ast.SelectAst::SelectAst(\n    from_table=\"\{target_table_name}\",\{target_tenant_line}\{target_sd_line}\n    where_clause=fk_col.in_list(parent_ids),\n  )\n",
         )
         sb.write_string("  let rows = self.exec.exec_select_ast(ast, loc)\n")
         sb.write_string(
-          "  let out : Array[\{rel.target}] = []\n  for r in rows { out.push(@orm_schema.FromRow::from_row(r)) }\n  out\n}\n\n",
+          "  let out : Array[\{rel.target}] = []\n  for r in rows {\n    out.push(@orm_schema.FromRow::from_row(r))\n  }\n  out\n}\n\n",
         )
       } else if rel.kind == "belongs_to" {
         // Infer FK type from local field if present, else target PK type
@@ -1256,16 +1269,16 @@ pub fn generate_orm_source(
         sb.write_string(
           "///|\n/// Anti-N+1 batch IN preloader for belongs_to \{sname}.\{rel.field_name} -> \{rel.target}\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::preload_\{rel.field_name}(\n  self : \{sname}Queries[E],\n  fk_ids : Array[\{fk_ty}],\n  loc~ : SourceLoc,\n) -> Array[\{rel.target}] raise @codec.DataError {\n",
         )
-        sb.write_string("  if fk_ids.is_empty() { return [] }\n")
+        sb.write_string("  if fk_ids.is_empty() {\n    return []\n  }\n")
         sb.write_string(
-          "  let pk_col : @ast.Col[\{rel.target}, \{fk_ty}] = @ast.Col::Col(table=\"\{target_table_name}\", name=\"\{target_pk_col}\")\n",
+          "  let pk_col : @ast.Col[\{rel.target}, \{fk_ty}] = @ast.Col::Col(\n    table=\"\{target_table_name}\",\n    name=\"\{target_pk_col}\",\n  )\n",
         )
         sb.write_string(
-          "  let ast = @ast.SelectAst::SelectAst(from_table=\"\{target_table_name}\"\{target_tenant_arg}\{target_sd_arg}, where_clause=pk_col.in_list(fk_ids))\n",
+          "  let ast = @ast.SelectAst::SelectAst(\n    from_table=\"\{target_table_name}\",\{target_tenant_line}\{target_sd_line}\n    where_clause=pk_col.in_list(fk_ids),\n  )\n",
         )
         sb.write_string("  let rows = self.exec.exec_select_ast(ast, loc)\n")
         sb.write_string(
-          "  let out : Array[\{rel.target}] = []\n  for r in rows { out.push(@orm_schema.FromRow::from_row(r)) }\n  out\n}\n\n",
+          "  let out : Array[\{rel.target}] = []\n  for r in rows {\n    out.push(@orm_schema.FromRow::from_row(r))\n  }\n  out\n}\n\n",
         )
       }
     }
@@ -1282,9 +1295,14 @@ pub fn generate_orm_source(
       "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{qfn.fn_name}(\n  exec : E,\n\{p_block}  loc~ : SourceLoc,\n) -> Array[\{qfn.returns}] raise @codec.DataError {\n",
     )
     sb.write_string(
-      "  @query.raw_query(exec, \"\{escape_mbt_string(qfn.sql)}\", params=[\{param_pairs}], loc~)\n}\n\n",
+      "  @query.raw_query(\n    exec,\n    \"\{escape_mbt_string(qfn.sql)}\",\n    params=[\{param_pairs}],\n    loc~,\n  )\n}\n\n",
     )
   }
 
-  sb.to_string()
+  let out = sb.to_string()
+  if out.has_suffix("\n\n") {
+    out[:out.length() - 1].to_owned()
+  } else {
+    out
+  }
 }

@@ -262,9 +262,16 @@ pub fn generate_wire_source(
       }
     }
     let joined_args = call_args.join(", ")
-    sb.write_string(
-      "  let \{vname} : \{p.return_type} = \{p.fn_name}(\{joined_args})\n",
-    )
+    let call_line = "  let \{vname} : \{p.return_type} = \{p.fn_name}(\{joined_args})"
+    if call_line.length() <= 80 || call_args.is_empty() {
+      sb.write_string("\{call_line}\n")
+    } else {
+      sb.write_string("  let \{vname} : \{p.return_type} = \{p.fn_name}(\n")
+      for arg in call_args {
+        sb.write_string("    \{arg},\n")
+      }
+      sb.write_string("  )\n")
+    }
   }
   sb.write_string("  {\n")
   for p in providers {

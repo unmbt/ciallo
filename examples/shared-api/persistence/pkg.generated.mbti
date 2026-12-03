@@ -1,0 +1,84 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-example-shared/persistence"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-orm/ast",
+  "unmbt/ciallo-orm/driver",
+}
+
+// Values
+#callsite(autofill(loc))
+pub async fn[E : @driver.SqlExecutor] list_todos_by_done(E, done~ : Bool, loc~ : SourceLoc) -> Array[TodoRow] raise @codec.DataError
+
+pub fn provide_todo_config() -> TodoConfig
+
+pub fn provide_todo_repository(TodoConfig) -> TodoRepository
+
+pub fn provide_todo_service(TodoRepository) -> TodoService
+
+pub let todo_row_col_done : @ast.Col[TodoRow, Bool]
+
+pub let todo_row_col_id : @ast.Col[TodoRow, Int64]
+
+pub let todo_row_col_slug : @ast.Col[TodoRow, String]
+
+pub let todo_row_col_title : @ast.Col[TodoRow, String]
+
+pub fn todo_row_schema_marker() -> Unit
+
+pub let todo_row_table : @ast.TableRef[TodoRow]
+
+pub fn wire_container() -> WiredContainer
+
+// Errors
+
+// Types and methods
+pub struct TodoConfig {
+  table_prefix : String
+}
+
+pub struct TodoRepository {
+  config : TodoConfig
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TodoRow {
+  id : Int64
+  slug : String
+  title : String
+  done : Bool
+}
+pub impl @unmbt/ciallo-orm/schema.FromRow for TodoRow
+
+pub struct TodoRowQueries[E] {
+  exec : E
+}
+#callsite(autofill(loc))
+pub async fn[E : @driver.SqlExecutor] TodoRowQueries::delete_todo_row_by_id(Self[E], Int64, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
+#callsite(autofill(loc))
+pub async fn[E : @driver.SqlExecutor] TodoRowQueries::find_todo_row_by_id(Self[E], Int64, loc~ : SourceLoc) -> TodoRow? raise @codec.DataError
+#callsite(autofill(loc))
+pub async fn[E : @driver.SqlExecutor] TodoRowQueries::insert_todo_row(Self[E], slug~ : String, title~ : String, done~ : Bool, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
+#callsite(autofill(loc))
+pub async fn[E : @driver.SqlExecutor] TodoRowQueries::list_todo_row_cursor(Self[E], where_? : @ast.Expr, order_by? : Array[@ast.OrderBy], limit? : Int32, extract_cursor~ : (TodoRow) -> String, loc~ : SourceLoc) -> @unmbt/ciallo/schema.CursorPage[TodoRow] raise @codec.DataError
+#callsite(autofill(loc))
+pub async fn[E : @driver.SqlExecutor] TodoRowQueries::list_todo_row_page(Self[E], where_? : @ast.Expr, order_by? : Array[@ast.OrderBy], page? : Int32, page_size? : Int32, loc~ : SourceLoc) -> @unmbt/ciallo/schema.Page[TodoRow] raise @codec.DataError
+pub fn[E] TodoRowQueries::of(E) -> Self[E]
+#callsite(autofill(loc))
+pub async fn[E : @driver.SqlExecutor] TodoRowQueries::update_todo_row_by_id(Self[E], Int64, slug? : @ast.Patch[String], title? : @ast.Patch[String], done? : @ast.Patch[Bool], loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
+
+pub struct TodoService {
+  repo : TodoRepository
+}
+
+pub(all) struct WiredContainer {
+  todo_config : TodoConfig
+  todo_repository : TodoRepository
+  todo_service : TodoService
+}
+
+// Type aliases
+
+// Traits

@@ -54,9 +54,9 @@
 - [x] P2-7 MCP Server Schema/Header 预扫描缓存、工具列表预序列化缓存与 Legacy Batch 并发执行
 
 ### P3 SDD 工程治理、文档同步与 CI 门禁（贯穿全周期）
-- [ ] P3-1 对齐 `.moonset/release-state.json` 与联动组版本号基线
-- [ ] P3-2 同步全仓文档至 ADR-016 真实状态
-- [ ] P3-3 扩容 CI 矩阵（`eden-mbt`/`orm`/`wire`/`migrate` 检查、Bun 运行时、`wasmtime`、`moon bench`）
+- [x] P3-1 对齐 `.moonset/release-state.json` 与联动组版本号基线
+- [x] P3-2 同步全仓文档至 ADR-016 真实状态
+- [x] P3-3 扩容 CI 矩阵（`eden-mbt`/`orm`/`wire`/`migrate` 检查、Bun 运行时、`wasmtime`、`moon bench`）
 
 ---
 
@@ -416,11 +416,11 @@
 
 ### 5.1 工程治理与 CI 门禁升级清单（P3）
 
-1. [ ] **P3-1 发版状态与联动组对齐（`.moonset` & `.changeset`）**：
+1. [x] **P3-1 发版状态与联动组对齐（`.moonset` & `.changeset`）**：
    - 检查根目录下已提交的 `.moonset/release-state.json` 与各包 `moon.mod` 当前版本号（目前 `ciallo-js`/`ciallo-native`/`ciallo-log`/`ciallo-mcp` 为 `0.2.0`，同联动组的 `ciallo`/`ciallo-gen`/`ciallo-testing` 仍为 `0.1.1`），通过一次规范的 `moonset` changeset 收口使联动组版本基线重新拉齐，并在文档中明确 `release-state.json` 的生命周期约定。
-2. [ ] **P3-2 全仓文档同步至 ADR-016 真实状态**：
+2. [x] **P3-2 全仓文档同步至 ADR-016 真实状态**：
    - 更新 `README.md`、`docs/README.md`、`AGENTS.md`、`docs/sdd.md`、`docs/spec/requirements.md` 与 `docs/decisions/README.md`：将 ADR 索引补齐至 ADR-016（MCP 2026-07-28 四包分层与双纪元协议栈），将 `v0.2` / `v0.3` 各模块状态更新为真实已落盘基线并登记上述 P1 驱动项。
-3. [ ] **P3-3 CI 矩阵全面扩容（`.github/workflows/ci.yml`）**：
+3. [x] **P3-3 CI 矩阵全面扩容（`.github/workflows/ci.yml`）**：
    - **Codegen 全子命令防漂移**：除现有的 `schema --check` 和 `eden --target ts --check` 外，新增对示例工程运行 `eden --target mbt --check`、`orm --check`、`wire --check` 与 `migrate verify` 的自动校验；
    - **多 JS 运行时矩阵**：在 Node.js 之外新增 **Bun** 运行时测试步骤（验证 `adapter-js`、`driver-sqlite`、`mcp/stdio` 在 Bun 下的兼容性）及 `wasmtime` WASI HTTP 冒烟测试；
    - **性能基准防退化**：为核心热路径（`router`、`schema/validate`、`pipeline`、`webstd/crypto`、`redis/resp`）补充 `*_wbtest.mbt` / `moon bench` 基准套件，在 CI 中编译校验基准代码零腐烂并定期产出延迟/吞吐基线报告。
@@ -457,9 +457,15 @@ moon test --target js
 moon test --target wasm
 
 # 4. 代码生成幂等性与前端 TypeScript 严格模式门禁
-moon run --manifest-path packages/gen/moon.mod packages/gen/cmd/ciallo-gen -- schema --dir examples/shared-api --check
-moon run --manifest-path packages/gen/moon.mod packages/gen/cmd/ciallo-gen -- eden --from examples/shared-api/openapi.json --target ts --out examples/cf-worker/client.ts --check
-moon run --manifest-path packages/gen/moon.mod packages/gen/cmd/ciallo-gen -- eden --from examples/shared-api/openapi.json --target mbt --out examples/shared-api/eden_client_gen.mbt --check
+moon build packages/gen/cmd/ciallo-gen --target wasm
+GEN_WASM="_build/wasm/debug/build/unmbt/ciallo-gen/cmd/ciallo-gen/ciallo-gen.wasm"
+moonrun "$GEN_WASM" schema examples/shared-api/dto.mbt -o examples/shared-api/dto.schema.gen.mbt --check
+moonrun "$GEN_WASM" eden --from examples/shared-api/openapi.json --target ts -o examples/shared-api/api.client.ts --check
+moonrun "$GEN_WASM" eden --from examples/shared-api/openapi.json --target mbt -o examples/shared-api/eden_client/client.gen.mbt --check
+moonrun "$GEN_WASM" orm examples/shared-api/persistence/models.mbt -o examples/shared-api/persistence/models.orm_gen.mbt --check
+moonrun "$GEN_WASM" wire examples/shared-api/persistence -o examples/shared-api/persistence/providers.wire_gen.mbt --check
+moonrun "$GEN_WASM" migrate diff --schema examples/shared-api/persistence/models.mbt --dialect pg -o examples/shared-api/persistence/migrations/0001_init.up.sql --down examples/shared-api/persistence/migrations/0001_init.down.sql --snapshot-out examples/shared-api/persistence/migrations/schema.snapshot.json --check
+moonrun "$GEN_WASM" migrate verify --dir examples/shared-api/persistence/migrations --state examples/shared-api/persistence/migrations/ledger.json --dialect pg
 
 # 5. 工作流安全检查与 moonset 发版拓扑预演
 moon run scripts/lint-workflows.mbtx

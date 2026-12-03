@@ -1,0 +1,41 @@
+{
+  "tables": [
+    {
+      "name": "todos",
+      "columns": [
+        {
+          "name": "id",
+          "sql_type": "BIGINT",
+          "nullable": false,
+          "primary_key": true,
+          "auto_increment": true,
+          "unique": false
+        },
+        {
+          "name": "slug",
+          "sql_type": "TEXT",
+          "nullable": false,
+          "primary_key": false,
+          "auto_increment": false,
+          "unique": true
+        },
+        {
+          "name": "title",
+          "sql_type": "TEXT",
+          "nullable": false,
+          "primary_key": false,
+          "auto_increment": false,
+          "unique": false
+        },
+        {
+          "name": "done",
+          "sql_type": "BOOLEAN",
+          "nullable": false,
+          "primary_key": false,
+          "auto_increment": false,
+          "unique": false
+        }
+      ]
+    }
+  ]
+}
