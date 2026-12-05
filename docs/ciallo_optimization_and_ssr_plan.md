@@ -30,9 +30,10 @@
 - [ ] **P3-1** 新建 `docs/decisions/017-dual-track-ssr-rabbita-and-quickjs.md`，确立「跨端统一编排核 `unmbt/ciallo-ssr`（Tier 1）+ 轨道 A 纯 MoonBit 零 JS 引擎 `unmbt/ciallo-ssr-rabbita`（Tier 2）+ 轨道 B WinterCG QuickJS 引擎 `unmbt/ciallo-ssr-qjs`（Tier 2）」架构
 - [ ] **P3-2** 实现三目标同构 `packages/ssr`（`SsrEngine` Trait、`AssetManifest` 内存资产映射、`SsrRouteRules` `Prerender`/`SWR` + `SingleFlight` 缓存、进程内零拷贝 `App::fetch` Loopback 桥接、开发态热更新代理）
 - [ ] **P3-3** 实现零 QuickJS 纯 MoonBit 引擎包 `packages/ssr-rabbita`（对接 [`moonbit-community/rabbita`](https://github.com/moonbit-community/rabbita)，提供三目标通用的 `Ciallo Loader + @html.Html::render_to_string + 防 XSS 初始状态注入` 极速同步模式与 Native/Wasm `App::render` 异步 Transcript 水合模式，在 Tier 2 彻底隔离 `moonbitlang/async` 与实验性标记）
-- [ ] **P3-4** 直接基于 [`unmbt/quickjs`](https://mooncakes.io/docs/unmbt/quickjs) 实现 `packages/ssr-qjs`（复用其 `Runtime`/`Context`/`Value` 与内存/栈限额、Promise Job 调度，并在上游 `unmbt/quickjs` 补齐字节码序列化、模块加载器、中断器与宿主回调原语，封装 `Pool[QjsWorker]` 运行时池与最小 WinterCG 宿主桥接）
+- [ ] **P3-4** 直接基于 [`unmbt/quickjs`](https://mooncakes.io/docs/unmbt/quickjs)（`v0.4.0+`）实现 `packages/ssr-qjs`（`unmbt/quickjs@0.4.0` 前置原语已合入 `Wyatex/moonbit-quickjs` 的 `unmbt/release` 并发布；本项聚焦封装 `Pool[QjsWorker]` 运行时池与最小 WinterCG 宿主桥接）
 - [ ] **P3-5** 实现单二进制前端资产与字节码打包工具链 `cmd/ciallo-qjs-pack`（与 `packages/ssr-qjs` 锁定同一 `unmbt/quickjs` 版本，将 Nuxt [Nitro](https://nitro.build/docs/configuration) / [Cloudflare Vinext](https://github.com/cloudflare/vinext) / Vite SSR 产物编译为 QuickJS 模块字节码表 + 预压缩静态资产数组；同时支持将 Rabbita `--target js` 客户端产物一键生成 `MemoryAssetSource` 内嵌代码）
 - [ ] **P3-6** 提供双轨全栈同源示例：`examples/fullstack-rabbita`（100% 纯 MoonBit 零 JS 引擎单二进制 + CF Workers 同构水合）与 `examples/fullstack-ssr`（Nuxt 4 / Vinext + `unmbt/quickjs`），接入 CI 端到端渲染、流式 Suspense 与脱敏测试
+- [ ] **P3-7（Sprint 4 验收通过后回馈上游）** 待 Sprint 4 全部 SSR 功能（含 `packages/ssr-qjs`、`cmd/ciallo-qjs-pack` 与端到端测试）验证稳定后，再从个人 fork [`Wyatex/moonbit-quickjs`](https://github.com/Wyatex/moonbit-quickjs) 的纯上游兼容分支 `feat/ssr-runtime-primitives`（保留 `justjavac/quickjs` 包名，支持维护者直接编辑 PR）按需拆分为小粒度 PR 回馈至上游 [`justjavac/moonbit-quickjs`](https://github.com/justjavac/moonbit-quickjs)（① 单调时钟超时中断；② 字节码编解码 + 模块命名空间 + 字节码 ESM 加载器；③ 二进制缓冲 + `Value::call` + `PromiseCapability` + `Value` 级宿主回调）
 
 ## 一、全景审计摘要：一期收口后的深水区问题矩阵
 
@@ -236,11 +237,12 @@
    - **定位**：基于 [`unmbt/quickjs`](https://mooncakes.io/docs/unmbt/quickjs)（`+native`）封装的 SSR 运行时池、WinterCG 宿主适配层与单文件原生打包工具链，**不在 `ciallo` 仓内重复 vendor QuickJS C 源码**。
    - **`unmbt/quickjs` 复用与上游协同扩展清单**：
      - **直接复用的现有能力**（`unmbt/quickjs` 当前公开 API）：`Runtime`（`new`、`destroy`、`new_context`、`set_memory_limit`、`set_max_stack_size`、`set_gc_threshold`、`run_gc`、`is_job_pending`、`execute_pending_job`）、`Context`（`eval` 含 `eval_type_module`/`eval_flag_compile_only`、`parse_json`、`json_stringify`、`global_object`、`exception_message`）与 `Value`（属性/数组索引读写与类型转换）；且该包仅编译精简 QuickJS 核心源码（不引入 `quickjs-libc.c` 的 `os`/`std` 文件与进程权限），天然具备强沙箱安全性。
-     - **需向 `unmbt/quickjs` 上游补齐的 4 组最小扩展原语**（作为 P3-4 前置项提交至 [`unmbt/moonbit-quickjs`](https://github.com/unmbt/moonbit-quickjs)）：
-       1. **字节码编解码**：`write_object_bytecode`（`JS_WriteObject` + `JS_WRITE_OBJ_BYTECODE`）、`read_object_bytecode`（`JS_ReadObject` + `JS_READ_OBJ_BYTECODE` / `JS_READ_OBJ_ROM_DATA`）与 `eval_function`（`JS_EvalFunction`）；
-       2. **模块加载器钩子**：`Runtime::set_module_loader`（映射 `JS_SetModuleLoaderFunc`，支持按规范化路径查表加载预编译模块字节码）；
-       3. **执行超时中断器**：`Runtime::set_interrupt_handler`（映射 `JS_SetInterruptHandler`，用于死循环强行中断）；
-       4. **宿主桥接与二进制缓冲**：函数调用（`Value::call`）、宿主回调注册与 `Promise` 能力（`new_host_function` / `new_promise_capability`），以及 `Bytes` ↔ `ArrayBuffer`/`Uint8Array` 零拷贝传输。
+     - **`unmbt/quickjs@0.4.0` 已补齐的 5 组 SSR 扩展原语**（已落地于个人 fork [`Wyatex/moonbit-quickjs`](https://github.com/Wyatex/moonbit-quickjs) 的 `feat/ssr-runtime-primitives` 与 `unmbt/release`，并已发布 `unmbt/quickjs@0.4.0`；**待 Sprint 4 端到端 SSR 验证通过后再向上游 `justjavac/moonbit-quickjs` 提交 PR**）：
+       1. **字节码编解码与模块命名空间**：`Context::compile`（隔离 stub 模块加载器，支持任意顺序/虚拟/循环 import 独立编译 `.mjs`）、`write_object_bytecode`、`read_object_bytecode(rom_data?)`（在 `Runtime` 生命周期内安全固定 ROM 缓冲区，直至 `JS_FreeRuntime` 后释放）、`eval_function`、`eval_bytecode` 与 `module_namespace`（`JS_GetModuleNamespace`）；
+       2. **字节码 ESM 模块加载器**：`Runtime::set_bytecode_module_loader(loader, rom_data?)`（内置 POSIX `./`/`../` 相对路径规范化、保留裸模块名并自动注入 `import.meta.url`）；
+       3. **单线程可用墙钟超时中断器**：`InterruptFlag::set_timeout_ms` / `clear_timeout` / `is_timed_out` / `reset`（在 C 中断回调内检查单调时钟 `GetTickCount64` / `CLOCK_MONOTONIC`，单线程事件循环下也可强行打断 `while(true){}`）；
+       4. **二进制缓冲、函数调用与 Promise 能力**：`new_array_buffer`、`new_uint8_array`、`Value::to_bytes`（兼容 `ArrayBuffer` / `TypedArray` 子视图 / 0 字节缓冲）、`Value::call` / `try_call`、`new_promise_capability`、`new_error` / `throw_error` 及 `is_function`/`is_array`/`is_error`/`is_array_buffer`/`is_typed_array`；
+       5. **零 JSON 序列化的 `Value` 级宿主回调**：`Context::new_function` 与 `Context::define_function`（直接收发 `Uint8Array`、`Promise` 等原生 `Value` 并支持 `Err(msg)` 抛真实 JS `Error`）。
    - **包内目录结构**：
      - `qjs_worker.mbt` / `qjs_pool.mbt`：基于 `@quickjs.Runtime` / `@quickjs.Context` 封装 `QjsWorker`、`Pool[QjsWorker]` 与 `QjsSsrEngine`，严格遵守 `unmbt/quickjs` 的显式生命周期约束（先 `Value::destroy()` -> 再 `Context::destroy()` -> 最后 `Runtime::destroy()`）。
      - `wintercg_bootstrap.js`（预编译为内置字节码）：超轻量纯 JS WinterCG 标准层（`Headers`、`Request`、`Response`、`URL`、`URLSearchParams`、`TextEncoder`/`TextDecoder`、`ReadableStream`/`TransformStream`、`AbortController`、`console`、`crypto.getRandomValues`），底层重活（UTF-8、SHA-256/HMAC、随机熵、URL 解析、内部 `fetch`）通过 `unmbt/quickjs` 宿主回调桥接回 MoonBit 原生实现，避免在解释器里跑慢速纯 JS 编码逻辑！
@@ -410,7 +412,7 @@ pub(all) struct QjsPoolOptions {
 4. [MDN Web Docs — Fetch Metadata Request Headers (`Sec-Fetch-Site`)](https://developer.mozilla.org/ja/docs/Glossary/Fetch_metadata_request_header)
 5. [`moonbit-community/rabbita` — Functional Web UI Framework for MoonBit (TEA, `Html::render_to_string`, `App::render` & `App::hydrate`)](https://github.com/moonbit-community/rabbita)
 6. [`unmbt/quickjs` — MoonBit QuickJS Native Bindings Documentation (`mooncakes.io`)](https://mooncakes.io/docs/unmbt/quickjs)
-7. [`unmbt/moonbit-quickjs` — Upstream Source Repository](https://github.com/unmbt/moonbit-quickjs)
+7. [`Wyatex/moonbit-quickjs` — Personal Fork & `unmbt/quickjs` Release Repository](https://github.com/Wyatex/moonbit-quickjs)
 8. [QuickJS Bytecode Trust Boundary & Security Policy](https://github.com/wasmerio/quickjs/security)
 9. [QuickJS-NG Issue #977 — Bytecode Serialization Boundaries in `JS_WriteObject`](https://github.com/quickjs-ng/quickjs/issues/977)
 10. [rquickjs & AWS LLRT WinterCG Modules Ecosystem](https://docs.rs/crate/rquickjs/latest/source/README.md)
