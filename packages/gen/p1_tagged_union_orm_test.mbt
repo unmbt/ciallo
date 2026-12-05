@@ -235,7 +235,7 @@ test "review regressions: schema_gen tag collision, eden_mbt keyword/digit/shado
   assert_true(ts.contains("export type T404Error = "))
   assert_true(ts.contains("export type EmptyUnion = never;"))
 
-  // 4. orm_gen handles auto-increment-only entity without emitting unused `item` warnings
+  // 4. orm_gen handles auto-increment-only entity without emitting unused `NewSeq` or `item` warnings
   let auto_only_src =
     #|#orm.table(name="seq")
     #|pub(all) struct Seq {
@@ -246,6 +246,50 @@ test "review regressions: schema_gen tag collision, eden_mbt keyword/digit/shado
     auto_only_src,
     file_name="seq.mbt",
   )
+  assert_false(seq_gen.contains("struct NewSeq"))
   assert_false(seq_gen.contains("insert_many_seq"))
   assert_false(seq_gen.contains("upsert_seq"))
+
+  // 5. eden_mbt handles chained $ref, non-colliding ctor dedup (foo, foo2, foo_), noraise keyword, and optional null
+  let oa_chain_str =
+    #|{
+    #|  "openapi": "3.1.0",
+    #|  "info": { "title": "Chain API", "version": "1.0.0" },
+    #|  "components": {
+    #|    "schemas": {
+    #|      "LeafVariant": {
+    #|        "type": "object",
+    #|        "properties": {
+    #|          "type": { "type": "string", "const": "foo" },
+    #|          "noraise": { "type": "string" }
+    #|        },
+    #|        "required": ["type"]
+    #|      },
+    #|      "AliasVariant": { "$ref": "#/components/schemas/LeafVariant" },
+    #|      "ChainUnion": {
+    #|        "oneOf": [
+    #|          { "$ref": "#/components/schemas/AliasVariant" },
+    #|          {
+    #|            "type": "object",
+    #|            "properties": { "type": { "type": "string", "const": "foo2" } },
+    #|            "required": ["type"]
+    #|          },
+    #|          {
+    #|            "type": "object",
+    #|            "properties": { "type": { "type": "string", "const": "foo_" } },
+    #|            "required": ["type"]
+    #|          }
+    #|        ],
+    #|        "discriminator": { "propertyName": "type" }
+    #|      }
+    #|    }
+    #|  },
+    #|  "paths": {}
+    #|}
+  let chain_mbt = @ciallo_gen.generate_eden_mbt(@json.parse(oa_chain_str))
+  assert_true(chain_mbt.contains("pub(all) enum ChainUnion {"))
+  assert_true(chain_mbt.contains("Foo(noraise_~ : String?)"))
+  assert_true(chain_mbt.contains("  Foo2\n"))
+  assert_true(chain_mbt.contains("  Foo3\n"))
+  assert_true(chain_mbt.contains("Some(Null) | None => None"))
 }

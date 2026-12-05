@@ -1053,11 +1053,15 @@ pub fn generate_orm_source(
     } else {
       "\n        " + ins_vals.join(",\n        ") + ",\n      "
     }
-    sb.write_string("///|\n#derive(Debug, Eq)\npub(all) struct New\{sname} {\n")
-    for f in ins_fields {
-      sb.write_string("  \{f.field_name} : \{f.ty}\n")
+    if !ins_fields.is_empty() {
+      sb.write_string(
+        "///|\n#derive(Debug, Eq)\npub(all) struct New\{sname} {\n",
+      )
+      for f in ins_fields {
+        sb.write_string("  \{f.field_name} : \{f.ty}\n")
+      }
+      sb.write_string("}\n\n")
     }
-    sb.write_string("}\n\n")
     sb.write_string(
       "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::insert_\{snake}(\n  self : \{sname}Queries[E],\n\{ins_param_block}  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
     )

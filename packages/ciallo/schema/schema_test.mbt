@@ -441,4 +441,24 @@ test "Discriminated Union reports exact variant field errors in both validate_js
   let norm_cmp = compiled.normalize(extra)
   assert_eq(norm_raw, @json.parse("{\"type\":\"created\",\"amount\":5}"))
   assert_eq(norm_cmp, @json.parse("{\"type\":\"created\",\"amount\":5}"))
+
+  // Partially-tagged union (with an untagged catch-all variant) still validates untagged inputs
+  let partial_union = @schema.SchemaNode::union(
+    [
+      @schema.SchemaNode::object([
+        @schema.ObjectField::ObjectField(
+          "type",
+          @schema.SchemaNode::str_enum(["known"]),
+        ),
+      ]),
+      @schema.SchemaNode::object([
+        @schema.ObjectField::ObjectField("raw", @schema.SchemaNode::string()),
+      ]),
+    ],
+    discriminator="type",
+  )
+  let partial_compiled = @schema.CompiledSchema::compile(partial_union)
+  let untagged_val = @json.parse("{\"raw\":\"fallback\"}")
+  assert_eq(@schema.validate_json(untagged_val, partial_union), [])
+  assert_eq(partial_compiled.validate(untagged_val), [])
 }

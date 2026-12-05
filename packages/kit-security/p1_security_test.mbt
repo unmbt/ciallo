@@ -520,3 +520,39 @@ async test "SessionBundle encrypts __Host-session with ChaCha20-Poly1305 and rot
   )
   assert_eq(tampered.body.read_all_text(), "anon")
 }
+
+///|
+test "JWT exp/nbf leeway checks resist Int64 signed subtraction wraparound" {
+  let secret = b"overflow-test-secret-key-0123456789"
+  let expired_tok = @ciallo_security.sign_jwt_hs256(
+    @ciallo_security.JwtClaims::JwtClaims(sub="u1", exp=-1L),
+    secret=secret[:],
+  )
+  let res_exp = Some(
+    @ciallo_security.verify_jwt_hs256(
+      expired_tok,
+      secret=secret[:],
+      now_secs=9223372036854775807L,
+      leeway_secs=0L,
+    ),
+  ) catch {
+    _ => None
+  }
+  assert_true(res_exp is None)
+
+  let future_tok = @ciallo_security.sign_jwt_hs256(
+    @ciallo_security.JwtClaims::JwtClaims(sub="u1", nbf=1L),
+    secret=secret[:],
+  )
+  let res_nbf = Some(
+    @ciallo_security.verify_jwt_hs256(
+      future_tok,
+      secret=secret[:],
+      now_secs=-9223372036854775808L,
+      leeway_secs=0L,
+    ),
+  ) catch {
+    _ => None
+  }
+  assert_true(res_nbf is None)
+}

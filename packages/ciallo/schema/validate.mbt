@@ -461,16 +461,20 @@ fn validate_rec(
         Some(tag_prop) => {
           let tag_map : Map[String, SchemaNode] = Map([])
           let known_tags : Array[String] = []
+          let mut all_tagged = !variants.is_empty()
           for variant in variants {
             match extract_variant_discriminator_value(variant, tag_prop) {
-              Some(tag_val) => {
-                tag_map[tag_val] = variant
-                known_tags.push(tag_val)
-              }
-              None => ()
+              Some(tag_val) =>
+                if tag_map.contains(tag_val) {
+                  all_tagged = false
+                } else {
+                  tag_map[tag_val] = variant
+                  known_tags.push(tag_val)
+                }
+              None => all_tagged = false
             }
           }
-          if !tag_map.is_empty() {
+          if all_tagged {
             match value {
               Object(map) =>
                 match map.get(tag_prop) {
@@ -800,17 +804,31 @@ pub fn normalize_json(value : Json, schema : SchemaNode) -> Json {
       }
     Union(variants~, discriminator~, ..) => {
       match (discriminator, value) {
-        (Some(tag_prop), Object(map)) =>
-          match map.get(tag_prop) {
-            Some(String(tag_val)) =>
-              for variant in variants {
-                if extract_variant_discriminator_value(variant, tag_prop) ==
-                  Some(tag_val) {
-                  return normalize_json(value, variant)
+        (Some(tag_prop), Object(map)) => {
+          let tag_map : Map[String, SchemaNode] = Map([])
+          let mut all_tagged = !variants.is_empty()
+          for variant in variants {
+            match extract_variant_discriminator_value(variant, tag_prop) {
+              Some(tag_val) =>
+                if tag_map.contains(tag_val) {
+                  all_tagged = false
+                } else {
+                  tag_map[tag_val] = variant
                 }
-              }
-            _ => ()
+              None => all_tagged = false
+            }
           }
+          if all_tagged {
+            match map.get(tag_prop) {
+              Some(String(tag_val)) =>
+                match tag_map.get(tag_val) {
+                  Some(selected) => return normalize_json(value, selected)
+                  None => ()
+                }
+              _ => ()
+            }
+          }
+        }
         _ => ()
       }
       for variant in variants {

@@ -28,7 +28,11 @@ int32_t ciallo_sec_random_fill(uint8_t *buf, int32_t len) {
   if (!buf || len < 0) {
     return 0;
   }
-  int fd = open("/dev/urandom", O_RDONLY);
+  int flags = O_RDONLY;
+#ifdef O_CLOEXEC
+  flags |= O_CLOEXEC;
+#endif
+  int fd = open("/dev/urandom", flags);
   if (fd < 0) {
     return 0;
   }

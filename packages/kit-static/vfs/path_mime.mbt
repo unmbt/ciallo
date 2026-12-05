@@ -17,15 +17,19 @@ fn is_windows_reserved_segment(seg : String) -> Bool {
   if seg.contains(":") || seg.has_suffix(".") || seg.has_suffix(" ") {
     return true
   }
-  let stem = match seg.find(".") {
+  let raw_stem = match seg.find(".") {
     Some(dot) => seg[:dot].to_upper().to_owned()
     None => seg.to_upper()
   }
+  let stem = raw_stem.trim_end(chars=" ").to_owned()
   match stem {
     "CON"
+    | "CONIN$"
+    | "CONOUT$"
     | "PRN"
     | "AUX"
     | "NUL"
+    | "COM0"
     | "COM1"
     | "COM2"
     | "COM3"
@@ -35,6 +39,7 @@ fn is_windows_reserved_segment(seg : String) -> Bool {
     | "COM7"
     | "COM8"
     | "COM9"
+    | "LPT0"
     | "LPT1"
     | "LPT2"
     | "LPT3"

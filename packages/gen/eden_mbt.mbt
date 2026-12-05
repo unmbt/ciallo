@@ -25,6 +25,7 @@ fn is_mbt_keyword(s : String) -> Bool {
     | "break"
     | "continue"
     | "raise"
+    | "noraise"
     | "try"
     | "catch"
     | "guard"
@@ -217,19 +218,49 @@ fn resolve_component_ref(
   schema : Json,
   schemas_map : Map[String, Json],
 ) -> Json {
-  match schema {
-    Object(m) =>
-      match m.get("$ref") {
-        Some(String(r)) if r.has_prefix("#/components/schemas/") => {
-          let name = r[21:].to_owned()
-          match schemas_map.get(name) {
-            Some(target) => target
-            None => schema
+  let visited : Map[String, Bool] = Map([])
+  let mut cur = schema
+  for _hop in 0..<16 {
+    match cur {
+      Object(m) =>
+        match m.get("$ref") {
+          Some(String(r)) if r.has_prefix("#/components/schemas/") => {
+            let name = r[21:].to_owned()
+            if visited.contains(name) {
+              return cur
+            }
+            visited[name] = true
+            match schemas_map.get(name) {
+              Some(target) => cur = target
+              None => return cur
+            }
           }
+          _ => return cur
         }
-        _ => schema
-      }
-    _ => schema
+      _ => return cur
+    }
+  }
+  cur
+}
+
+///|
+fn alloc_unique_ident(
+  base : String,
+  used : Map[String, Bool],
+  sep : String,
+) -> String {
+  if !used.contains(base) {
+    used[base] = true
+    return base
+  }
+  let mut n = 2
+  for ;; {
+    let cand = "\{base}\{sep}\{n}"
+    if !used.contains(cand) {
+      used[cand] = true
+      return cand
+    }
+    n = n + 1
   }
 }
 
@@ -243,7 +274,7 @@ fn emit_mbt_tagged_union(
 ) -> Bool {
   // Parse each variant object: (ctor_name, tag_literal, fields[(wire_key, mbt_ident, base_ty, is_req)])
   let parsed : Array[(String, String, Array[(String, String, String, Bool)])] = []
-  let used_ctors : Map[String, Int32] = Map([])
+  let used_ctors : Map[String, Bool] = Map([])
   for raw_v in variants {
     let v = resolve_component_ref(raw_v, schemas_map)
     match v {
@@ -258,18 +289,11 @@ fn emit_mbt_tagged_union(
                 }
               None => return false
             }
-            let base_ctor = mbt_type_ident(tag_lit)
-            let ctor_name = match used_ctors.get(base_ctor) {
-              None => {
-                used_ctors[base_ctor] = 1
-                base_ctor
-              }
-              Some(cnt) => {
-                let next_cnt = cnt + 1
-                used_ctors[base_ctor] = next_cnt
-                "\{base_ctor}\{next_cnt}"
-              }
-            }
+            let ctor_name = alloc_unique_ident(
+              mbt_type_ident(tag_lit),
+              used_ctors,
+              "",
+            )
             let req_set : Map[String, Bool] = Map([])
             match vm.get("required") {
               Some(Array(reqs)) =>
@@ -282,23 +306,16 @@ fn emit_mbt_tagged_union(
               _ => ()
             }
             let fields : Array[(String, String, String, Bool)] = []
-            let used_fields : Map[String, Int32] = Map([])
+            let used_fields : Map[String, Bool] = Map([])
             props.each((k, pv) => {
               if k != tag_prop {
                 let is_req = req_set.contains(k)
                 let base_ty = oa_schema_to_mbt_type(pv)
-                let base_ident = mbt_fn_ident(k)
-                let f_ident = match used_fields.get(base_ident) {
-                  None => {
-                    used_fields[base_ident] = 1
-                    base_ident
-                  }
-                  Some(cnt) => {
-                    let next_cnt = cnt + 1
-                    used_fields[base_ident] = next_cnt
-                    "\{base_ident}_\{next_cnt}"
-                  }
-                }
+                let f_ident = alloc_unique_ident(
+                  mbt_fn_ident(k),
+                  used_fields,
+                  "_",
+                )
                 fields.push((k, f_ident, base_ty, is_req))
               }
             })
@@ -384,9 +401,13 @@ fn emit_mbt_tagged_union(
           sb.write_string(
             "      let \{f.1} : \{f.2} = match __map.get(\"\{wk}\") {\n        Some(__v) => @json.FromJson::from_json(__v, __path.add_key(\"\{wk}\"))\n        None => raise __path.error(\"missing required field '\{wk}'\")\n      }\n",
           )
-        } else {
+        } else if f.2.has_prefix("@schema.Nullable[") {
           sb.write_string(
             "      let \{f.1} : \{f.2}? = match __map.get(\"\{wk}\") {\n        Some(__v) => Some(@json.FromJson::from_json(__v, __path.add_key(\"\{wk}\")))\n        None => None\n      }\n",
+          )
+        } else {
+          sb.write_string(
+            "      let \{f.1} : \{f.2}? = match __map.get(\"\{wk}\") {\n        Some(Null) | None => None\n        Some(__v) => Some(@json.FromJson::from_json(__v, __path.add_key(\"\{wk}\")))\n      }\n",
           )
         }
       }

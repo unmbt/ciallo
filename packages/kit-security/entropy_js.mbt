@@ -5,7 +5,10 @@ extern "js" fn js_sec_fill_random(buf : FixedArray[Byte], len : Int32) -> Bool =
   #|     return false;
   #|   }
   #|   const tmp = new Uint8Array(len);
-  #|   globalThis.crypto.getRandomValues(tmp);
+  #|   for (let off = 0; off < len; off += 65536) {
+  #|     const end = Math.min(off + 65536, len);
+  #|     globalThis.crypto.getRandomValues(tmp.subarray(off, end));
+  #|   }
   #|   for (let i = 0; i < len; i++) {
   #|     buf[i] = tmp[i];
   #|   }

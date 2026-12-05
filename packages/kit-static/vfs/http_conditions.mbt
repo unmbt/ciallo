@@ -440,7 +440,7 @@ pub fn parse_single_byte_range(
 fn parse_q_value(raw : StringView) -> Double {
   let s = raw.trim().to_owned()
   if s.is_empty() {
-    return 1.0
+    return -1.0
   }
   let q = @string.parse_double(s) catch { _ => return -1.0 }
   if q.is_nan() || q < 0.0 || q > 1.0 {
@@ -514,7 +514,7 @@ pub fn choose_precompressed_encoding(
   }
   let eff_id = match id_q {
     Some(q) => q
-    None => 0.0
+    None => star_q.unwrap_or(0.0)
   }
   let best_compressed = if eff_br >= eff_gz { eff_br } else { eff_gz }
   if best_compressed <= 0.0 || eff_id > best_compressed {

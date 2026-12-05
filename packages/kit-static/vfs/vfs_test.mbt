@@ -204,6 +204,11 @@ test "review regressions: strict_fs path guards, no double decode, identity q-we
     None,
   )
   assert_eq(@vfs.validate_normalized_path("/CON.txt", strict_fs=true), None)
+  assert_eq(@vfs.validate_normalized_path("/CONIN$", strict_fs=true), None)
+  assert_eq(@vfs.validate_normalized_path("/CONOUT$.txt", strict_fs=true), None)
+  assert_eq(@vfs.validate_normalized_path("/COM0", strict_fs=true), None)
+  assert_eq(@vfs.validate_normalized_path("/LPT0.js", strict_fs=true), None)
+  assert_eq(@vfs.validate_normalized_path("/NUL .txt", strict_fs=true), None)
   assert_eq(@vfs.validate_normalized_path("/nul", strict_fs=true), None)
   assert_eq(@vfs.validate_normalized_path("/lpt1.js", strict_fs=true), None)
   assert_eq(@vfs.validate_normalized_path("/app.js.", strict_fs=true), None)
@@ -282,4 +287,18 @@ test "review regressions: strict_fs path guards, no double decode, identity q-we
   assert_eq(@vfs.parse_http_date("Tue, 31 Feb 2024 00:00:00 GMT"), None)
   assert_eq(@vfs.parse_http_date("Thu, 29 Feb 2023 00:00:00 GMT"), None)
   assert_true(@vfs.parse_http_date("Thu, 29 Feb 2024 00:00:00 GMT") is Some(_))
+
+  // 7. Empty q= is rejected as invalid, and wildcard *;q=0.8 gives identity q=0.8 > gzip q=0.5
+  assert_eq(
+    @vfs.choose_precompressed_encoding("gzip;q=", has_br=false, has_gzip=true),
+    None,
+  )
+  assert_eq(
+    @vfs.choose_precompressed_encoding(
+      "gzip;q=0.5, *;q=0.8",
+      has_br=false,
+      has_gzip=true,
+    ),
+    None,
+  )
 }

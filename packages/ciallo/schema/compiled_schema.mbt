@@ -37,6 +37,7 @@ priv enum CompiledNode {
     variants~ : Array[CompiledNode],
     discriminator~ : String?,
     tag_index~ : Map[String, CompiledNode],
+    all_tagged~ : Bool,
     expected_tags~ : String,
   )
   Nullable(CompiledNode)
@@ -117,17 +118,21 @@ fn compile_node(
       )
       let tag_index : Map[String, CompiledNode] = Map([])
       let known_tags : Array[String] = []
+      let mut all_tagged = discriminator is Some(_) && !variants.is_empty()
       for v in variants {
         let cv = compile_node(v, refs)
         compiled_variants.push(cv)
         match discriminator {
           Some(tag_prop) =>
             match extract_variant_discriminator_value(v, tag_prop) {
-              Some(tag_val) => {
-                tag_index[tag_val] = cv
-                known_tags.push(tag_val)
-              }
-              None => ()
+              Some(tag_val) =>
+                if tag_index.contains(tag_val) {
+                  all_tagged = false
+                } else {
+                  tag_index[tag_val] = cv
+                  known_tags.push(tag_val)
+                }
+              None => all_tagged = false
             }
           None => ()
         }
@@ -136,6 +141,7 @@ fn compile_node(
         variants=compiled_variants,
         discriminator~,
         tag_index~,
+        all_tagged~,
         expected_tags=known_tags.join(" | "),
       )
     }
@@ -531,9 +537,9 @@ fn validate_compiled_rec(
             expected: expected_desc,
           })
       }
-    Union(variants~, discriminator~, tag_index~, expected_tags~) => {
+    Union(variants~, discriminator~, tag_index~, all_tagged~, expected_tags~) => {
       match discriminator {
-        Some(tag_prop) if !tag_index.is_empty() =>
+        Some(tag_prop) if all_tagged =>
           match value {
             Object(map) =>
               match map.get(tag_prop) {
@@ -658,9 +664,9 @@ fn normalize_compiled_rec(value : Json, node : CompiledNode) -> Json {
         }
         other => other
       }
-    Union(variants~, discriminator~, tag_index~, ..) => {
+    Union(variants~, discriminator~, tag_index~, all_tagged~, ..) => {
       match (discriminator, value) {
-        (Some(tag_prop), Object(map)) if !tag_index.is_empty() =>
+        (Some(tag_prop), Object(map)) if all_tagged =>
           match map.get(tag_prop) {
             Some(String(tag_val)) =>
               match tag_index.get(tag_val) {

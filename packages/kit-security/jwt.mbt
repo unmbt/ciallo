@@ -253,15 +253,19 @@ fn validate_jwt_claims(
     Some(now) => {
       match claims.exp {
         Some(exp) =>
-          // RFC 7519 §4.1.4: current time MUST be strictly before exp (overflow-safe)
-          if now >= exp && now - exp >= eff_leeway {
+          // RFC 7519 §4.1.4: current time MUST be strictly before exp (unsigned diff avoids Int64 wraparound)
+          if now >= exp &&
+            now.reinterpret_as_uint64() - exp.reinterpret_as_uint64() >=
+            eff_leeway.reinterpret_as_uint64() {
             raise SecurityError::TokenExpired(exp~, now~)
           }
         None => ()
       }
       match claims.nbf {
         Some(nbf) =>
-          if now < nbf && nbf - now > eff_leeway {
+          if now < nbf &&
+            nbf.reinterpret_as_uint64() - now.reinterpret_as_uint64() >
+            eff_leeway.reinterpret_as_uint64() {
             raise SecurityError::TokenNotYetValid(nbf~, now~)
           }
         None => ()

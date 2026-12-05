@@ -49,7 +49,7 @@ fn encoding_priority(enc : ContentEncoding) -> Int32 {
 fn parse_q(raw : StringView) -> Double {
   let s = raw.trim().to_owned()
   if s.is_empty() {
-    return 1.0
+    return -1.0
   }
   let q = @string.parse_double(s) catch { _ => return -1.0 }
   if q.is_nan() || q < 0.0 || q > 1.0 {
