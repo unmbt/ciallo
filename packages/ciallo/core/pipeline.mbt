@@ -233,11 +233,18 @@ pub async fn App::fetch(
     self.options.default_sse_heartbeat_ms,
   )
   defer ctx.run_cleanups()
-  match env.get_binding(remote_addr_key) {
-    Some(addr) => ctx.set(remote_addr_key, addr)
-    None => ()
+  let mut events : Array[TraceEvent]? = None
+  let push_phase = (phase : LifecyclePhase, start : Int64, end_ : Int64) => {
+    let evs = match events {
+      Some(arr) => arr
+      None => {
+        let arr : Array[TraceEvent] = []
+        events = Some(arr)
+        arr
+      }
+    }
+    record_phase(evs, phase, start, end_)
   }
-  let events : Array[TraceEvent] = []
 
   let mut matched_plan : CompiledRoutePlan? = None
   let mut matched_pattern : String? = None
@@ -250,7 +257,7 @@ pub async fn App::fetch(
   let mut route_resp_compiled : @schema.CompiledSchema? = None
   let mut route_stage_mask : UInt32 = 0U
 
-  let mut response : @http.Response = @http.Response::empty(status=500)
+  let mut response_opt : @http.Response? = None
   let mut failed_err : Error? = None
   let mut early_returned = false
 
@@ -262,7 +269,7 @@ pub async fn App::fetch(
         for hook in self.request_hooks {
           match hook(ctx) {
             Some(early_resp) => {
-              response = early_resp
+              response_opt = Some(early_resp)
               early_returned = true
               break
             }
@@ -274,7 +281,7 @@ pub async fn App::fetch(
       }
     }
     if trace_active {
-      record_phase(events, Request, s1, clock.now_micros())
+      push_phase(Request, s1, clock.now_micros())
     }
   }
 
@@ -289,7 +296,7 @@ pub async fn App::fetch(
       } else {
         "\{clean_path}?\{req.url.raw_query}"
       }
-      response = @http.Response::redirect(target, status=308)
+      response_opt = Some(@http.Response::redirect(target, status=308))
       early_returned = true
       trace_active = !trace_listeners.is_empty()
     } else {
@@ -311,7 +318,7 @@ pub async fn App::fetch(
             matched_pattern = Some(rm.pattern)
             route_stage_mask = plan.stage_mask
             ctx.matched_route_pattern = Some(rm.pattern)
-            ctx.params = rm.params
+            ctx.params = Some(rm.params)
             ctx.route_max_body_bytes = entry.options.max_body_bytes
             ctx.route_response_schema = entry.options.response_schema
             ctx.route_compiled_response_schema = plan.response_compiled
@@ -338,7 +345,7 @@ pub async fn App::fetch(
             } else if req.meth == @http.Method::Options {
               let h = @http.Headers::Headers()
               h.set("allow", allowed.map(m => m.as_str()).join(", "))
-              response = @http.Response::empty(status=204, headers=h)
+              response_opt = Some(@http.Response::empty(status=204, headers=h))
               early_returned = true
             } else {
               failed_err = Some(HttpError::MethodNotAllowed(allowed, loc=None))
@@ -372,7 +379,7 @@ pub async fn App::fetch(
         }
       }
       if trace_active {
-        record_phase(events, Parse, s2, clock.now_micros())
+        push_phase(Parse, s2, clock.now_micros())
       }
     }
 
@@ -391,7 +398,7 @@ pub async fn App::fetch(
             match entry.options.params_schema {
               Some(ps) => {
                 let raw_params : Map[String, String] = Map([])
-                for pair in ctx.params.entries() {
+                for pair in ctx.params().entries() {
                   raw_params[pair.0] = pair.1
                 }
                 ignore(@schema.coerce_string_map(raw_params, ps))
@@ -438,7 +445,7 @@ pub async fn App::fetch(
         }
       }
       if trace_active {
-        record_phase(events, Transform, s3, clock.now_micros())
+        push_phase(Transform, s3, clock.now_micros())
       }
     }
 
@@ -451,7 +458,7 @@ pub async fn App::fetch(
           for hook in entry.before_handle_hooks {
             match hook(ctx) {
               Some(early_resp) => {
-                response = early_resp
+                response_opt = Some(early_resp)
                 early_returned = true
                 break
               }
@@ -463,7 +470,7 @@ pub async fn App::fetch(
         }
       }
       if trace_active {
-        record_phase(events, BeforeHandle, s4, clock.now_micros())
+        push_phase(BeforeHandle, s4, clock.now_micros())
       }
     }
 
@@ -472,13 +479,13 @@ pub async fn App::fetch(
       let s5 = if trace_active { clock.now_micros() } else { 0L }
       ctx.ast_passthrough_active = true
       try {
-        response = (entry.handler)(ctx)
+        response_opt = Some((entry.handler)(ctx))
       } catch {
         err => failed_err = Some(err)
       }
       ctx.ast_passthrough_active = false
       if trace_active {
-        record_phase(events, Handle, s5, clock.now_micros())
+        push_phase(Handle, s5, clock.now_micros())
       }
     }
 
@@ -489,29 +496,39 @@ pub async fn App::fetch(
       let s6 = if trace_active { clock.now_micros() } else { 0L }
       if (mask & STAGE_AFTER_HANDLE) != 0U {
         try {
-          for hook in entry.after_handle_hooks {
-            response = hook(ctx, response)
+          let mut cur = match response_opt {
+            Some(r) => r
+            None => @http.Response::empty(status=500)
           }
+          for hook in entry.after_handle_hooks {
+            cur = hook(ctx, cur)
+          }
+          response_opt = Some(cur)
         } catch {
           err => failed_err = Some(err)
         }
       }
       if trace_active {
-        record_phase(events, AfterHandle, s6, clock.now_micros())
+        push_phase(AfterHandle, s6, clock.now_micros())
       }
     }
   }
 
   // --- Stage 9: OnError (if any error raised in Stages 1..6) ---
-  match failed_err {
+  let mut response = match failed_err {
     Some(err) => {
       let s9 = if trace_active { clock.now_micros() } else { 0L }
-      response = run_on_error(ctx, err, error_mappers, self.options.debug)
+      let err_resp = run_on_error(ctx, err, error_mappers, self.options.debug)
       if trace_active {
-        record_phase(events, OnError, s9, clock.now_micros())
+        push_phase(OnError, s9, clock.now_micros())
       }
+      err_resp
     }
-    None => ()
+    None =>
+      match response_opt {
+        Some(r) => r
+        None => @http.Response::empty(status=500)
+      }
   }
 
   // --- Stage 7: MapResponse (metadata merge + Track 2 normalization + optional FieldMask + HEAD empty body + hooks) ---
@@ -562,7 +579,7 @@ pub async fn App::fetch(
         let s9 = if trace_active { clock.now_micros() } else { 0L }
         response = run_on_error(ctx, err, error_mappers, self.options.debug)
         if trace_active {
-          record_phase(events, OnError, s9, clock.now_micros())
+          push_phase(OnError, s9, clock.now_micros())
         }
       }
     }
@@ -600,7 +617,7 @@ pub async fn App::fetch(
     response = { ..response, headers: h, body: @http.Body::Empty, }
   }
   if trace_active {
-    record_phase(events, MapResponse, s7, clock.now_micros())
+    push_phase(MapResponse, s7, clock.now_micros())
   }
 
   // --- Stage 8: AfterResponse (scheduled via ExecutionContext::wait_until) ---
@@ -616,7 +633,7 @@ pub async fn App::fetch(
       })
     }
     if trace_active {
-      record_phase(events, AfterResponse, s8, clock.now_micros())
+      push_phase(AfterResponse, s8, clock.now_micros())
     }
   }
 
@@ -630,7 +647,10 @@ pub async fn App::fetch(
       pattern: matched_pattern,
       status: response.status,
       total_micros: total,
-      events,
+      events: match events {
+        Some(arr) => arr
+        None => []
+      },
     }
     for listener in trace_listeners {
       listener(summary)

@@ -633,3 +633,68 @@ async test "Native server: sem.acquire before accept, header_timeout_ms / keep_a
     }
   })
 }
+
+///|
+async test "Native server: Keep-Alive hot path serves 50 sequential requests on 1 connection and completes wait_until tasks" {
+  let bg_hits : Ref[Int32] = { val: 0, }
+  let app = @core.App::App()
+    .get("/fast/:n", ctx => {
+      let n = ctx.param("n").unwrap_or("0")
+      @http.Response::text("ok-\{n}")
+    })
+    .get("/with-bg", ctx => {
+      ctx
+      .exec_ctx()
+      .wait_until(() => {
+        @async.sleep(10)
+        bg_hits.val = bg_hits.val + 1
+      })
+      @http.Response::text("bg-scheduled")
+    })
+
+  @async.with_task_group(group => {
+    let port_ref : Ref[Int32] = { val: 0, }
+    let ready = @async.Cond::Cond()
+    let server_task = group.spawn(allow_failure=true, () => {
+      @ciallo_native.serve(
+        app,
+        options=@ciallo_native.NativeServerOptions::NativeServerOptions(
+          host="127.0.0.1",
+          port=0,
+          install_signal_handlers=false,
+          shutdown_timeout_ms=500,
+        ),
+        on_listen=p => {
+          port_ref.val = p
+          ready.broadcast()
+        },
+      )
+    })
+    while port_ref.val == 0 {
+      ready.wait()
+    }
+    let conn = @std_http.ClientConnection::ClientConnection(
+      "http://127.0.0.1:\{port_ref.val}",
+    )
+    defer conn.close()
+    for i in 0..<50 {
+      conn.request(@std_http.RequestMethod::Get, "/fast/\{i}")
+      let hdr = conn.end_request()
+      assert_eq(hdr.code, 200)
+      assert_eq(conn.read_all(), @utf8.encode("ok-\{i}"))
+    }
+    // Also verify wait_until on the same reused Keep-Alive connection
+    conn.request(@std_http.RequestMethod::Get, "/with-bg")
+    let hdr_bg = conn.end_request()
+    assert_eq(hdr_bg.code, 200)
+    assert_eq(conn.read_all(), b"bg-scheduled")
+    // Allow wait_until task to finish within request scope
+    @async.sleep(30)
+    assert_eq(bg_hits.val, 1)
+
+    server_task.cancel()
+    ignore(server_task.wait()) catch {
+      _ => ()
+    }
+  })
+}

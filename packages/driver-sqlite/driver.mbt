@@ -2,7 +2,6 @@
 /// Production SQLite `SqlDriver` implementing `1 Writer + N Readers` WAL read/write split
 /// (and unified single connection for `:memory:` databases).
 pub struct SqliteDriver {
-  priv config : SqliteConfig
   priv writer_pool : @pool.Pool[SqliteConn]
   priv reader_pool : @pool.Pool[SqliteConn]?
   priv mut tx_lock_held : Bool
@@ -58,7 +57,6 @@ pub async fn SqliteDriver::open(
     )
   }
   {
-    config,
     writer_pool,
     reader_pool,
     tx_lock_held: false,
@@ -140,7 +138,7 @@ fn coerce_data_error(err : Error) -> @codec.DataError {
 priv struct SqliteTx {
   driver : SqliteDriver
   conn : SqliteConn
-  owns_conn : Bool
+  lease : @pool.Lease[SqliteConn]?
   mut closed : Bool
 }
 
@@ -202,12 +200,28 @@ impl @driver.SqlTx for SqliteTx with fn commit(self) -> Unit raise @codec.DataEr
   self.closed = true
   let committed = Ref(false)
   defer {
-    if self.owns_conn {
-      self.conn.close()
-    } else if !committed.val {
+    if !committed.val {
       @async.protect_from_cancel(() => ignore(self.conn.execute("ROLLBACK", []))) catch {
-        _ => ()
+        _ =>
+          match self.lease {
+            Some(lease) => lease.mark_tainted()
+            None => ()
+          }
       }
+    }
+    match self.lease {
+      Some(lease) => {
+        let was_cancelled = @async.is_being_cancelled()
+        if was_cancelled {
+          lease.mark_tainted()
+        }
+        @async.protect_from_cancel(() => {
+          self.driver.writer_pool.release(lease, skip_replenish=was_cancelled)
+        }) catch {
+          _ => ()
+        }
+      }
+      None => ()
     }
     self.driver.release_tx_lock()
   }
@@ -221,13 +235,32 @@ impl @driver.SqlTx for SqliteTx with fn rollback(self) -> Unit raise @codec.Data
     return
   }
   self.closed = true
+  let rolled_back = Ref(false)
   defer {
-    if self.owns_conn {
-      self.conn.close()
+    if !rolled_back.val {
+      match self.lease {
+        Some(lease) => lease.mark_tainted()
+        None => ()
+      }
+    }
+    match self.lease {
+      Some(lease) => {
+        let was_cancelled = @async.is_being_cancelled()
+        if was_cancelled {
+          lease.mark_tainted()
+        }
+        @async.protect_from_cancel(() => {
+          self.driver.writer_pool.release(lease, skip_replenish=was_cancelled)
+        }) catch {
+          _ => ()
+        }
+      }
+      None => ()
     }
     self.driver.release_tx_lock()
   }
   ignore(self.conn.execute("ROLLBACK", []))
+  rolled_back.val = true
 }
 
 ///|
@@ -294,22 +327,32 @@ pub impl @driver.SqlDriver for SqliteDriver with fn begin_tx(self) -> &@driver.S
   match self.shared_mem_conn {
     Some(conn) => {
       ignore(conn.execute("BEGIN IMMEDIATE", []))
-      let tx : SqliteTx = {
-        driver: self,
-        conn,
-        owns_conn: false,
-        closed: false,
-      }
+      let tx : SqliteTx = { driver: self, conn, lease: None, closed: false, }
       tx as &@driver.SqlTx
     }
     None => {
-      let conn = open_sqlite_conn(self.config, false)
-      errdefer conn.close()
+      let lease = self.writer_pool.acquire() catch {
+        err => raise coerce_data_error(err)
+      }
+      let mut handed_off = false
+      defer (if !handed_off {
+        let was_cancelled = @async.is_being_cancelled()
+        if was_cancelled {
+          lease.mark_tainted()
+        }
+        @async.protect_from_cancel(() => {
+          self.writer_pool.release(lease, skip_replenish=was_cancelled)
+        }) catch {
+          _ => ()
+        }
+      })
+      let conn = lease.conn()
       ignore(conn.execute("BEGIN IMMEDIATE", []))
+      handed_off = true
       let tx : SqliteTx = {
         driver: self,
         conn,
-        owns_conn: true,
+        lease: Some(lease),
         closed: false,
       }
       tx as &@driver.SqlTx

@@ -62,7 +62,8 @@ pub fn map_sqlite_error(ext_code : Int32, message : String) -> @codec.DataError 
       detail=message,
     )
   }
-  if ext_code == 5 || ext_code == 6 {
+  let primary = ext_code & 0xFF
+  if primary == 5 || primary == 6 {
     return @codec.DataError::Timeout(op="sqlite_busy", elapsed_ms=0L)
   }
   if message.contains("UNIQUE constraint failed") ||

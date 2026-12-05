@@ -132,3 +132,57 @@ test "CompiledSchema normalize respects additional_properties and enum lookup" {
   assert_eq(issues.length(), 1)
   assert_eq(issues[0].path, "/role")
 }
+
+///|
+test "CompiledSchema precompiles Thompson NFA patterns and matches consistently across repeated calls" {
+  let schema = @schema.SchemaNode::object([
+    @schema.ObjectField::ObjectField(
+      "slug",
+      @schema.SchemaNode::String(
+        min_len=None,
+        max_len=None,
+        meta=@schema.SchemaMeta::SchemaMeta(
+          pattern="^[a-z0-9]+(?:-[a-z0-9]+)*$",
+        ),
+      ),
+    ),
+    @schema.ObjectField::ObjectField(
+      "code",
+      @schema.SchemaNode::String(
+        min_len=None,
+        max_len=None,
+        meta=@schema.SchemaMeta::SchemaMeta(pattern="^[A-Z]{2,4}-[0-9]{3}$"),
+      ),
+    ),
+    @schema.ObjectField::ObjectField(
+      "fallback",
+      @schema.SchemaNode::String(
+        min_len=None,
+        max_len=None,
+        meta=@schema.SchemaMeta::SchemaMeta(pattern="\\bword\\b"),
+      ),
+      required=false,
+    ),
+  ])
+  let compiled = @schema.CompiledSchema::compile(schema)
+  for i in 0..<20 {
+    let ok_payload = Json::object(
+      Map([
+        ("slug", Json::string("ciallo-v\{i}")),
+        ("code", Json::string("AB-123")),
+        ("fallback", Json::string("anything")),
+      ]),
+    )
+    assert_eq(compiled.validate(ok_payload), [])
+    assert_eq(@schema.validate_json(ok_payload, schema), [])
+  }
+  let bad_payload = Json::object(
+    Map([("slug", Json::string("Bad_Slug!")), ("code", Json::string("A-12"))]),
+  )
+  let c_issues = compiled.validate(bad_payload)
+  let d_issues = @schema.validate_json(bad_payload, schema)
+  assert_eq(c_issues, d_issues)
+  assert_eq(c_issues.length(), 2)
+  assert_eq(c_issues[0].path, "/slug")
+  assert_eq(c_issues[1].path, "/code")
+}

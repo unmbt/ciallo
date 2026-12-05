@@ -30,6 +30,7 @@ pub fn[T] ContextKey::missing_detail(Self[T]) -> String?
 pub fn[T] ContextKey::missing_status(Self[T]) -> Int32
 pub fn[T] ContextKey::name(Self[T]) -> String
 pub fn[T] ContextKey::new(String, missing_status? : Int32, missing_detail? : String) -> Self[T]
+pub fn[T, U] ContextKey::same_key(Self[T], Self[U]) -> Bool
 
 pub struct ContextStore {
   // private fields

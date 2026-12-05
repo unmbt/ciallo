@@ -21,10 +21,10 @@
 - [x] **P1-4** 扩展 `ciallo-gen` 支持带载荷代数数据类型（Tagged Union `enum` 导出 OpenAPI 3.1 `oneOf` + `discriminator`），并在 `ciallo-orm` 补齐批量 `insert_many` / `upsert`（`ON CONFLICT`）执行器与复合键游标分页
 
 ### Sprint 3：P2 全链路高并发性能跃升（I/O 复用与热路径减负）
-- [ ] **P2-1** 根治 `driver-sqlite` 写事务性能瓶颈：复用 `writer_pool` 消除每事务 `open_sqlite_conn` 重开文件与重跑 PRAGMA、在 C Stub 增加 `sqlite3_reset` LRU 预编译缓存、将阻塞式 `busy_timeout` 改造为非阻塞步进 + `@async.sleep` 退避
-- [ ] **P2-2** 重构 `adapter-native` `NativeHttpClient`：引入按 Origin 隔离的 Keep-Alive 连接池复用，消除每次出站请求重建 TCP + TLS 握手的延迟与端口耗尽风险，并修复同名请求头覆盖与响应 Cookie 扩展属性丢失
-- [ ] **P2-3** `adapter-native` 入站 Keep-Alive 零子协程热路径优化：将取消注册上提至连接级，消除每个 HTTP 请求创建 `TaskGroup` + `spawn` 子协程 + `active_request_cancels` 哈希表读写的固定开销
-- [ ] **P2-4** 在 `ciallo/schema` `CompiledSchema` 编译期预构建正则表达式 Thompson NFA 自动机缓存，并对 `Context` 冷门容器字段做惰性初始化瘦身
+- [x] **P2-1** 根治 `driver-sqlite` 写事务性能瓶颈：复用 `writer_pool` 消除每事务 `open_sqlite_conn` 重开文件与重跑 PRAGMA、在 C Stub 增加 `sqlite3_reset` LRU 预编译缓存、将阻塞式 `busy_timeout` 改造为非阻塞步进 + `@async.sleep` 退避
+- [x] **P2-2** 重构 `adapter-native` `NativeHttpClient`：引入按 Origin 隔离的 Keep-Alive 连接池复用，消除每次出站请求重建 TCP + TLS 握手的延迟与端口耗尽风险，并修复同名请求头覆盖与响应 Cookie 扩展属性丢失
+- [x] **P2-3** `adapter-native` 入站 Keep-Alive 零子协程热路径优化：将取消注册上提至连接级，消除每个 HTTP 请求创建 `TaskGroup` + `spawn` 子协程 + `active_request_cancels` 哈希表读写的固定开销
+- [x] **P2-4** 在 `ciallo/schema` `CompiledSchema` 编译期预构建正则表达式 Thompson NFA 自动机缓存，并对 `Context` 冷门容器字段做惰性初始化瘦身
 
 ### Sprint 4：P3 现代化双轨 SSR 架构（`ciallo-ssr` + 零 QuickJS `ciallo-ssr-rabbita` + `ciallo-ssr-qjs`）
 - [ ] **P3-1** 新建 `docs/decisions/017-dual-track-ssr-rabbita-and-quickjs.md`，确立「跨端统一编排核 `unmbt/ciallo-ssr`（Tier 1）+ 轨道 A 纯 MoonBit 零 JS 引擎 `unmbt/ciallo-ssr-rabbita`（Tier 2）+ 轨道 B WinterCG QuickJS 引擎 `unmbt/ciallo-ssr-qjs`（Tier 2）」架构

@@ -61,6 +61,14 @@ extern "c" fn c_sqlite_finalize(stmt : RawSqliteStmt) -> Unit = "ciallo_sqlite_f
 
 ///|
 #borrow(stmt)
+extern "c" fn c_sqlite_reset(stmt : RawSqliteStmt) -> Int32 = "ciallo_sqlite_reset"
+
+///|
+#borrow(stmt)
+extern "c" fn c_sqlite_reset_and_clear(stmt : RawSqliteStmt) -> Int32 = "ciallo_sqlite_reset_and_clear"
+
+///|
+#borrow(stmt)
 extern "c" fn c_sqlite_bind_null(stmt : RawSqliteStmt, idx : Int32) -> Int32 = "ciallo_sqlite_bind_null"
 
 ///|
@@ -130,10 +138,19 @@ extern "c" fn c_sqlite_column_bytes(stmt : RawSqliteStmt, col : Int32) -> Bytes 
 const SQLITE_OK : Int32 = 0
 
 ///|
+const SQLITE_BUSY : Int32 = 5
+
+///|
+const SQLITE_LOCKED : Int32 = 6
+
+///|
 const SQLITE_ROW : Int32 = 100
 
 ///|
 const SQLITE_DONE : Int32 = 101
+
+///|
+const STMT_CACHE_CAPACITY : Int32 = 64
 
 ///|
 const SQLITE_OPEN_READONLY : Int32 = 0x00000001
@@ -163,8 +180,153 @@ const SQLITE_TEXT : Int32 = 3
 const SQLITE_BLOB : Int32 = 4
 
 ///|
+priv struct CachedStmt {
+  stmt : RawSqliteStmt
+  last_used : Int64
+}
+
+///|
+priv struct SqliteStmtCache {
+  capacity : Int32
+  entries : Map[String, CachedStmt]
+  mut tick : Int64
+}
+
+///|
+fn SqliteStmtCache::new(
+  capacity~ : Int32 = STMT_CACHE_CAPACITY,
+) -> SqliteStmtCache {
+  { capacity, entries: Map([]), tick: 0L, }
+}
+
+///|
+fn SqliteStmtCache::take(
+  self : SqliteStmtCache,
+  sql : String,
+) -> RawSqliteStmt? {
+  match self.entries.get(sql) {
+    Some(entry) => {
+      self.entries.remove(sql)
+      Some(entry.stmt)
+    }
+    None => None
+  }
+}
+
+///|
+fn SqliteStmtCache::put(
+  self : SqliteStmtCache,
+  sql : String,
+  stmt : RawSqliteStmt,
+) -> Unit {
+  if self.capacity <= 0 {
+    c_sqlite_finalize(stmt)
+    return
+  }
+  ignore(c_sqlite_reset_and_clear(stmt))
+  match self.entries.get(sql) {
+    Some(old) => {
+      c_sqlite_finalize(old.stmt)
+      self.entries.remove(sql)
+    }
+    None =>
+      if self.entries.length() >= self.capacity {
+        let mut victim_key : String? = None
+        let mut victim_tick = 9223372036854775807L
+        self.entries.each((k, v) => {
+          if v.last_used < victim_tick {
+            victim_tick = v.last_used
+            victim_key = Some(k)
+          }
+        })
+        match victim_key {
+          Some(k) => {
+            match self.entries.get(k) {
+              Some(v) => c_sqlite_finalize(v.stmt)
+              None => ()
+            }
+            self.entries.remove(k)
+          }
+          None => ()
+        }
+      }
+  }
+  self.tick += 1L
+  self.entries[sql] = { stmt, last_used: self.tick, }
+}
+
+///|
+fn SqliteStmtCache::clear_and_finalize(self : SqliteStmtCache) -> Unit {
+  self.entries.each((_k, v) => c_sqlite_finalize(v.stmt))
+  self.entries.clear()
+}
+
+///|
+fn is_sqlite_busy(rc : Int32) -> Bool {
+  let primary = rc & 0xFF
+  primary == SQLITE_BUSY || primary == SQLITE_LOCKED
+}
+
+///|
+fn next_busy_backoff_ms(attempt : Int32) -> Int32 {
+  match attempt {
+    0 => 1
+    1 => 2
+    2 => 5
+    _ => 10
+  }
+}
+
+///|
+fn leading_sql_keyword_upper(sql : String) -> String {
+  let trimmed = strip_leading_sql_comments(sql[:])
+  let len = trimmed.length()
+  let mut end = 0
+  while end < len {
+    let c = trimmed.code_unit_at(end).to_int()
+    if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) {
+      end += 1
+    } else {
+      break
+    }
+  }
+  if end == 0 {
+    ""
+  } else {
+    trimmed[:end].to_owned().to_upper()
+  }
+}
+
+///|
+fn should_cache_stmt(sql : String) -> Bool {
+  let kw = leading_sql_keyword_upper(sql)
+  if kw.is_empty() {
+    return false
+  }
+  !(kw == "CREATE" ||
+  kw == "DROP" ||
+  kw == "ALTER" ||
+  kw == "PRAGMA" ||
+  kw == "VACUUM" ||
+  kw == "ATTACH" ||
+  kw == "DETACH")
+}
+
+///|
+fn is_schema_mutating_ddl(sql : String) -> Bool {
+  let kw = leading_sql_keyword_upper(sql)
+  kw == "CREATE" ||
+  kw == "DROP" ||
+  kw == "ALTER" ||
+  kw == "ATTACH" ||
+  kw == "DETACH"
+}
+
+///|
 priv struct SqliteConn {
   raw : RawSqliteDb
+  busy_timeout_ms : Int32
+  stmt_cache : SqliteStmtCache
   mut closed : Bool
 }
 
@@ -180,9 +342,54 @@ fn last_error(raw : RawSqliteDb, fallback_code : Int32) -> @codec.DataError {
 }
 
 ///|
-fn exec_pragma(raw : RawSqliteDb, sql : String) -> Unit raise @codec.DataError {
-  let rc = c_sqlite_exec_simple(raw, @utf8.encode(sql))
-  if rc != SQLITE_OK {
+async fn busy_backoff_or_timeout(
+  start_ms : Int64,
+  deadline_ms : Int64,
+  attempt : Ref[Int32],
+) -> Unit raise @codec.DataError {
+  let now = @async.now()
+  if now >= deadline_ms {
+    raise @codec.DataError::Timeout(op="sqlite_busy", elapsed_ms=now - start_ms)
+  }
+  let step_ms = next_busy_backoff_ms(attempt.val)
+  let rem_ms = deadline_ms - now
+  let sleep_ms = if rem_ms < step_ms.to_int64() {
+    let r = rem_ms.to_int()
+    if r <= 0 {
+      1
+    } else {
+      r
+    }
+  } else {
+    step_ms
+  }
+  attempt.val = attempt.val + 1
+  @async.sleep(sleep_ms)
+}
+
+///|
+async fn exec_pragma(
+  raw : RawSqliteDb,
+  sql : String,
+  busy_timeout_ms : Int32,
+) -> Unit raise @codec.DataError {
+  let sql_utf8 = @utf8.encode(sql)
+  let start_ms = @async.now()
+  let deadline_ms = if busy_timeout_ms > 0 {
+    start_ms + busy_timeout_ms.to_int64()
+  } else {
+    start_ms
+  }
+  let attempt : Ref[Int32] = { val: 0, }
+  for ;; {
+    let rc = c_sqlite_exec_simple(raw, sql_utf8)
+    if rc == SQLITE_OK {
+      return
+    }
+    if is_sqlite_busy(rc) {
+      busy_backoff_or_timeout(start_ms, deadline_ms, attempt)
+      continue
+    }
     raise last_error(raw, rc)
   }
 }
@@ -210,21 +417,61 @@ async fn open_sqlite_conn(
     )
   }
   errdefer c_sqlite_close(raw)
-  if config.busy_timeout_ms > 0 {
-    exec_pragma(raw, "PRAGMA busy_timeout = \{config.busy_timeout_ms};")
-  }
+  // Disable C-level blocking usleep busy handler; busy waits are driven cooperatively
+  // in MoonBit via `@async.sleep` so the Native async event loop never stalls.
+  exec_pragma(raw, "PRAGMA busy_timeout = 0;", config.busy_timeout_ms)
   if config.foreign_keys {
-    exec_pragma(raw, "PRAGMA foreign_keys = ON;")
+    exec_pragma(raw, "PRAGMA foreign_keys = ON;", config.busy_timeout_ms)
   }
   if !read_only && !config.is_memory() {
     if config.wal_mode {
-      exec_pragma(raw, "PRAGMA journal_mode = WAL;")
+      exec_pragma(raw, "PRAGMA journal_mode = WAL;", config.busy_timeout_ms)
     }
     if !config.synchronous.is_empty() {
-      exec_pragma(raw, "PRAGMA synchronous = \{config.synchronous};")
+      exec_pragma(
+        raw,
+        "PRAGMA synchronous = \{config.synchronous};",
+        config.busy_timeout_ms,
+      )
     }
   }
-  { raw, closed: false, }
+  {
+    raw,
+    busy_timeout_ms: config.busy_timeout_ms,
+    stmt_cache: SqliteStmtCache::new(),
+    closed: false,
+  }
+}
+
+///|
+async fn SqliteConn::prepare_stmt(
+  self : SqliteConn,
+  sql : String,
+  start_ms : Int64,
+  deadline_ms : Int64,
+  attempt : Ref[Int32],
+) -> (RawSqliteStmt, Bool) raise @codec.DataError {
+  match self.stmt_cache.take(sql) {
+    Some(cached) => return (cached, true)
+    None => ()
+  }
+  let sql_utf8 = @utf8.encode(sql)
+  for ;; {
+    let rc_ref = Ref(0)
+    let stmt = c_sqlite_prepare(self.raw, sql_utf8, rc_ref)
+    if rc_ref.val == SQLITE_OK {
+      let cacheable = c_sqlite_stmt_is_null(stmt) == 0 && should_cache_stmt(sql)
+      return (stmt, cacheable)
+    }
+    if is_sqlite_busy(rc_ref.val) {
+      busy_backoff_or_timeout(start_ms, deadline_ms, attempt)
+      if self.closed {
+        raise @codec.DataError::ConnectionFailed("sqlite connection is closed")
+      }
+      continue
+    }
+    raise last_error(self.raw, rc_ref.val)
+  }
 }
 
 ///|
@@ -265,29 +512,47 @@ async fn SqliteConn::query_rows(
   if self.closed {
     raise @codec.DataError::ConnectionFailed("sqlite connection is closed")
   }
-  let rc_ref = Ref(0)
-  let stmt = c_sqlite_prepare(self.raw, @utf8.encode(sql), rc_ref)
-  if rc_ref.val != SQLITE_OK {
-    raise last_error(self.raw, rc_ref.val)
+  let start_ms = @async.now()
+  let deadline_ms = if self.busy_timeout_ms > 0 {
+    start_ms + self.busy_timeout_ms.to_int64()
+  } else {
+    start_ms
   }
-  defer c_sqlite_finalize(stmt)
+  let attempt : Ref[Int32] = { val: 0, }
+  let (stmt, cacheable) = self.prepare_stmt(sql, start_ms, deadline_ms, attempt)
+  defer (if cacheable && !self.closed && !@async.is_being_cancelled() {
+    self.stmt_cache.put(sql, stmt)
+  } else {
+    c_sqlite_finalize(stmt)
+  })
   if c_sqlite_stmt_is_null(stmt) != 0 {
     return []
   }
   bind_sqlite_params(self.raw, stmt, params)
-  let col_count = c_sqlite_column_count(stmt)
-  let col_names : Array[String] = []
-  for c in 0..<col_count {
-    let name = @utf8.decode(c_sqlite_column_name(stmt, c)[:]) catch {
-      _ => "col_\{c}"
-    }
-    col_names.push(name)
-  }
-  let col_index = @orm_schema.ColumnIndex::ColumnIndex(col_names)
+  // Lazily inspect column metadata on the first SQLITE_ROW so any automatic
+  // SQLITE_SCHEMA reprepare (e.g. SELECT * after ALTER TABLE) completes first.
+  let mut col_count = 0
+  let mut col_index_opt : @orm_schema.ColumnIndex? = None
   let rows : Array[@orm_schema.SqlRow] = []
   for ;; {
     let step_rc = c_sqlite_step(stmt)
     if step_rc == SQLITE_ROW {
+      let col_index = match col_index_opt {
+        Some(ci) => ci
+        None => {
+          col_count = c_sqlite_column_count(stmt)
+          let col_names : Array[String] = Array(capacity=col_count)
+          for c in 0..<col_count {
+            let name = @utf8.decode(c_sqlite_column_name(stmt, c)[:]) catch {
+              _ => "col_\{c}"
+            }
+            col_names.push(name)
+          }
+          let ci = @orm_schema.ColumnIndex::ColumnIndex(col_names)
+          col_index_opt = Some(ci)
+          ci
+        }
+      }
       let vals : Array[@orm_schema.SqlValue] = Array(capacity=col_count)
       for c in 0..<col_count {
         let col_type = c_sqlite_column_type(stmt, c)
@@ -310,6 +575,12 @@ async fn SqliteConn::query_rows(
       rows.push(@orm_schema.SqlRow::with_index(col_index, vals))
     } else if step_rc == SQLITE_DONE {
       break
+    } else if is_sqlite_busy(step_rc) && rows.is_empty() {
+      ignore(c_sqlite_reset(stmt))
+      busy_backoff_or_timeout(start_ms, deadline_ms, attempt)
+      if self.closed {
+        raise @codec.DataError::ConnectionFailed("sqlite connection is closed")
+      }
     } else {
       raise last_error(self.raw, c_sqlite_extended_errcode(self.raw))
     }
@@ -327,25 +598,43 @@ async fn SqliteConn::execute(
   if self.closed {
     raise @codec.DataError::ConnectionFailed("sqlite connection is closed")
   }
-  let rc_ref = Ref(0)
-  let stmt = c_sqlite_prepare(self.raw, @utf8.encode(sql), rc_ref)
-  if rc_ref.val != SQLITE_OK {
-    raise last_error(self.raw, rc_ref.val)
+  let start_ms = @async.now()
+  let deadline_ms = if self.busy_timeout_ms > 0 {
+    start_ms + self.busy_timeout_ms.to_int64()
+  } else {
+    start_ms
   }
-  defer c_sqlite_finalize(stmt)
+  let attempt : Ref[Int32] = { val: 0, }
+  let (stmt, cacheable) = self.prepare_stmt(sql, start_ms, deadline_ms, attempt)
+  defer (if cacheable && !self.closed && !@async.is_being_cancelled() {
+    self.stmt_cache.put(sql, stmt)
+  } else {
+    c_sqlite_finalize(stmt)
+  })
   if c_sqlite_stmt_is_null(stmt) != 0 {
     return @driver.ExecResult::ExecResult(rows_affected=0L)
   }
   bind_sqlite_params(self.raw, stmt, params)
+  let mut saw_row = false
   for ;; {
     let step_rc = c_sqlite_step(stmt)
     if step_rc == SQLITE_ROW {
+      saw_row = true
       continue
     } else if step_rc == SQLITE_DONE {
       break
+    } else if is_sqlite_busy(step_rc) && !saw_row {
+      ignore(c_sqlite_reset(stmt))
+      busy_backoff_or_timeout(start_ms, deadline_ms, attempt)
+      if self.closed {
+        raise @codec.DataError::ConnectionFailed("sqlite connection is closed")
+      }
     } else {
       raise last_error(self.raw, c_sqlite_extended_errcode(self.raw))
     }
+  }
+  if !cacheable && is_schema_mutating_ddl(sql) {
+    self.stmt_cache.clear_and_finalize()
   }
   let changes = c_sqlite_changes(self.raw)
   let last_id = c_sqlite_last_insert_rowid(self.raw)
@@ -364,6 +653,7 @@ fn SqliteConn::is_healthy(self : SqliteConn) -> Bool {
 fn SqliteConn::close(self : SqliteConn) -> Unit {
   if !self.closed {
     self.closed = true
+    self.stmt_cache.clear_and_finalize()
     c_sqlite_close(self.raw)
   }
 }

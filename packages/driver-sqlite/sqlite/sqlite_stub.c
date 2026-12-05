@@ -160,6 +160,20 @@ void ciallo_sqlite_finalize(CialloSqliteStmt *sh) {
 }
 
 MOONBIT_FFI_EXPORT
+int32_t ciallo_sqlite_reset(CialloSqliteStmt *sh) {
+  if (!sh || !sh->stmt) return SQLITE_MISUSE;
+  return sqlite3_reset(sh->stmt);
+}
+
+MOONBIT_FFI_EXPORT
+int32_t ciallo_sqlite_reset_and_clear(CialloSqliteStmt *sh) {
+  if (!sh || !sh->stmt) return SQLITE_MISUSE;
+  int rc1 = sqlite3_reset(sh->stmt);
+  int rc2 = sqlite3_clear_bindings(sh->stmt);
+  return rc1 != SQLITE_OK ? rc1 : rc2;
+}
+
+MOONBIT_FFI_EXPORT
 int32_t ciallo_sqlite_bind_null(CialloSqliteStmt *sh, int32_t idx) {
   if (!sh || !sh->stmt) return SQLITE_MISUSE;
   return sqlite3_bind_null(sh->stmt, idx);

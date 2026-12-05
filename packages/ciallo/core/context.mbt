@@ -20,15 +20,15 @@ priv enum SseQueueItem {
 }
 
 ///|
-/// 请求级上下文（内部采用 Unread | Buffered(Bytes, Json?) | StreamConsumed 三态缓存与头/Cookie 操作队列）
+/// 请求级上下文（内部采用 Unread | Buffered(Bytes, Json?) | StreamConsumed 三态缓存与惰性冷门容器分配）
 pub struct Context {
   priv req : @http.Request
-  priv mut params : @router.RouteParams
+  priv mut params : @router.RouteParams?
   priv mut cached_trace_ctx : @runtime.TraceContext?
   priv trace_clock : &@runtime.Clock
   priv env : @runtime.Env
   priv exec_ctx : @runtime.ExecutionContext
-  priv locals : @runtime.ContextStore
+  priv mut locals : @runtime.ContextStore?
   priv providers : @runtime.ContextStore
   priv mut body_state : BodyState
   priv mut cached_queries : Map[String, Array[String]]?
@@ -36,8 +36,8 @@ pub struct Context {
   priv mut cached_coerced_query : Json?
   priv mut cached_coerced_body : Json?
   priv mut status_override : Int32?
-  priv header_ops : Array[HeaderOp]
-  priv pending_cookies : Array[@http.Cookie]
+  priv mut header_ops : Array[HeaderOp]?
+  priv mut pending_cookies : Array[@http.Cookie]?
   priv mut default_max_body_bytes : Int64
   priv mut route_max_body_bytes : Int64?
   priv mut route_response_schema : @schema.SchemaNode?
@@ -49,7 +49,7 @@ pub struct Context {
   priv mut route_status_default : Int32?
   priv mut effective_sse_heartbeat_ms : Int32?
   priv mut matched_route_pattern : String?
-  priv cleanup_hooks : Array[() -> Unit]
+  priv mut cleanup_hooks : Array[() -> Unit]?
 }
 
 ///|
@@ -64,12 +64,12 @@ fn Context::new(
 ) -> Context {
   {
     req,
-    params: @router.RouteParams::RouteParams(),
+    params: None,
     cached_trace_ctx: None,
     trace_clock,
     env,
     exec_ctx,
-    locals: @runtime.ContextStore::ContextStore(),
+    locals: None,
     providers,
     body_state: Unread(req.body),
     cached_queries: None,
@@ -77,8 +77,8 @@ fn Context::new(
     cached_coerced_query: None,
     cached_coerced_body: None,
     status_override: None,
-    header_ops: [],
-    pending_cookies: [],
+    header_ops: None,
+    pending_cookies: None,
     default_max_body_bytes,
     route_max_body_bytes: None,
     route_response_schema: None,
@@ -90,7 +90,7 @@ fn Context::new(
     route_status_default: None,
     effective_sse_heartbeat_ms: default_sse_heartbeat_ms,
     matched_route_pattern: None,
-    cleanup_hooks: [],
+    cleanup_hooks: None,
   }
 }
 
@@ -98,17 +98,25 @@ fn Context::new(
 /// Registers a synchronous request-end cleanup callback guaranteed to run via `defer`
 /// even when the request coroutine is cancelled mid-flight (prevents lock/resource deadlocks).
 pub fn Context::on_cleanup(self : Context, cleanup : () -> Unit) -> Unit {
-  self.cleanup_hooks.push(cleanup)
+  match self.cleanup_hooks {
+    Some(hooks) => hooks.push(cleanup)
+    None => self.cleanup_hooks = Some([cleanup])
+  }
 }
 
 ///|
 fn Context::run_cleanups(self : Context) -> Unit {
-  let mut i = self.cleanup_hooks.length() - 1
-  while i >= 0 {
-    self.cleanup_hooks[i]()
-    i -= 1
+  match self.cleanup_hooks {
+    None => ()
+    Some(hooks) => {
+      let mut i = hooks.length() - 1
+      while i >= 0 {
+        hooks[i]()
+        i -= 1
+      }
+      hooks.clear()
+    }
   }
-  self.cleanup_hooks.clear()
 }
 
 ///|
@@ -124,7 +132,10 @@ pub fn Context::request(self : Context) -> @http.Request {
 
 ///|
 pub fn Context::params(self : Context) -> @router.RouteParams {
-  self.params
+  match self.params {
+    Some(p) => p
+    None => @router.RouteParams::RouteParams()
+  }
 }
 
 ///|
@@ -141,7 +152,10 @@ pub fn Context::trace_ctx(self : Context) -> @runtime.TraceContext {
 
 ///|
 pub fn Context::param(self : Context, name : StringView) -> String? {
-  self.params.get(name)
+  match self.params {
+    Some(p) => p.get(name)
+    None => None
+  }
 }
 
 ///|
@@ -333,7 +347,7 @@ pub fn[T : FromParam] Context::param_as(
   name : StringView,
 ) -> T raise @schema.ValidationError {
   let key = name.to_owned()
-  match self.params.get(name) {
+  match self.param(name) {
     Some(raw) => FromParam::from_param(key, raw)
     None =>
       raise @schema.ValidationError::InvalidInput(issues=[
@@ -390,12 +404,37 @@ pub fn[T] Context::set(
   key : @runtime.ContextKey[T],
   value : T,
 ) -> Unit {
-  self.locals.set(key, value)
+  let store = match self.locals {
+    Some(s) => s
+    None => {
+      let s = @runtime.ContextStore::ContextStore()
+      self.locals = Some(s)
+      s
+    }
+  }
+  store.set(key, value)
 }
 
 ///|
 pub fn[T] Context::get(self : Context, key : @runtime.ContextKey[T]) -> T? {
-  self.locals.get(key)
+  match self.locals {
+    Some(store) =>
+      match store.get(key) {
+        Some(v) => Some(v)
+        None =>
+          if key.same_key(remote_addr_key) {
+            self.env.get_binding(key)
+          } else {
+            None
+          }
+      }
+    None =>
+      if key.same_key(remote_addr_key) {
+        self.env.get_binding(key)
+      } else {
+        None
+      }
+  }
 }
 
 ///|
@@ -403,7 +442,7 @@ pub fn[T] Context::require(
   self : Context,
   key : @runtime.ContextKey[T],
 ) -> T raise HttpError {
-  match self.locals.get(key) {
+  match self.get(key) {
     Some(v) => v
     None => {
       let detail = match key.missing_detail() {
@@ -434,7 +473,7 @@ pub fn[T] Context::get_state(
   self : Context,
   key : @runtime.ContextKey[T],
 ) -> T? {
-  match self.locals.get(key) {
+  match self.get(key) {
     Some(v) => Some(v)
     None => self.providers.get(key)
   }
@@ -461,12 +500,20 @@ pub fn Context::status(self : Context, code : Int32) -> Unit {
 }
 
 ///|
+fn Context::push_header_op(self : Context, op : HeaderOp) -> Unit {
+  match self.header_ops {
+    Some(ops) => ops.push(op)
+    None => self.header_ops = Some([op])
+  }
+}
+
+///|
 pub fn Context::set_header(
   self : Context,
   name : StringView,
   value : StringView,
 ) -> Unit {
-  self.header_ops.push(Set(name.to_owned(), value.to_owned()))
+  self.push_header_op(Set(name.to_owned(), value.to_owned()))
 }
 
 ///|
@@ -475,17 +522,20 @@ pub fn Context::append_header(
   name : StringView,
   value : StringView,
 ) -> Unit {
-  self.header_ops.push(Append(name.to_owned(), value.to_owned()))
+  self.push_header_op(Append(name.to_owned(), value.to_owned()))
 }
 
 ///|
 pub fn Context::remove_header(self : Context, name : StringView) -> Unit {
-  self.header_ops.push(Remove(name.to_owned()))
+  self.push_header_op(Remove(name.to_owned()))
 }
 
 ///|
 pub fn Context::set_cookie(self : Context, cookie : @http.Cookie) -> Unit {
-  self.pending_cookies.push(cookie)
+  match self.pending_cookies {
+    Some(cookies) => cookies.push(cookie)
+    None => self.pending_cookies = Some([cookie])
+  }
 }
 
 ///|
@@ -501,9 +551,7 @@ pub fn Context::delete_cookie(
     max_age=0L,
     expires="Thu, 01 Jan 1970 00:00:00 GMT",
   )
-  self.pending_cookies.push(
-    @http.Cookie::Cookie(name.to_owned(), "", options=opts),
-  )
+  self.set_cookie(@http.Cookie::Cookie(name.to_owned(), "", options=opts))
 }
 
 ///|
@@ -798,31 +846,33 @@ fn Context::apply_response_metadata(
   resp : @http.Response,
 ) -> @http.Response {
   if self.status_override is None &&
-    self.header_ops.is_empty() &&
-    self.pending_cookies.is_empty() {
+    self.header_ops is None &&
+    self.pending_cookies is None {
     return resp
   }
   let status = match self.status_override {
     Some(code) => code
     None => resp.status
   }
-  let headers = if self.header_ops.is_empty() {
-    resp.headers
-  } else {
-    let cloned = resp.headers.clone()
-    for op in self.header_ops {
-      match op {
-        Set(k, v) => cloned.set(k, v)
-        Append(k, v) => cloned.append(k, v)
-        Remove(k) => cloned.remove(k)
+  let headers = match self.header_ops {
+    None => resp.headers
+    Some(ops) if ops.is_empty() => resp.headers
+    Some(ops) => {
+      let cloned = resp.headers.clone()
+      for op in ops {
+        match op {
+          Set(k, v) => cloned.set(k, v)
+          Append(k, v) => cloned.append(k, v)
+          Remove(k) => cloned.remove(k)
+        }
       }
+      cloned
     }
-    cloned
   }
-  let cookies = if self.pending_cookies.is_empty() {
-    resp.cookies
-  } else {
-    merge_cookies(resp.cookies, self.pending_cookies)
+  let cookies = match self.pending_cookies {
+    None => resp.cookies
+    Some(pending) if pending.is_empty() => resp.cookies
+    Some(pending) => merge_cookies(resp.cookies, pending)
   }
   { ..resp, status, headers, cookies, }
 }

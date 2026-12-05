@@ -1135,65 +1135,86 @@ fn char_matches_class(
 }
 
 ///|
-fn add_nfa_state(
+fn add_nfa_state_gen(
   insts : Array[NfaInst],
   states : Array[Int32],
-  visited : Array[Bool],
+  visited : Array[Int32],
+  gen : Int32,
   pc : Int32,
   pos : Int32,
   len : Int32,
 ) -> Unit {
-  if pc < 0 || pc >= insts.length() || visited[pc] {
+  if pc < 0 || pc >= insts.length() || visited[pc] == gen {
     return
   }
-  visited[pc] = true
+  visited[pc] = gen
   match insts[pc] {
-    Jump(next) => add_nfa_state(insts, states, visited, next, pos, len)
+    Jump(next) => add_nfa_state_gen(insts, states, visited, gen, next, pos, len)
     Split(a, b) => {
-      add_nfa_state(insts, states, visited, a, pos, len)
-      add_nfa_state(insts, states, visited, b, pos, len)
+      add_nfa_state_gen(insts, states, visited, gen, a, pos, len)
+      add_nfa_state_gen(insts, states, visited, gen, b, pos, len)
     }
     StartAnchor(next) =>
       if pos == 0 {
-        add_nfa_state(insts, states, visited, next, pos, len)
+        add_nfa_state_gen(insts, states, visited, gen, next, pos, len)
       }
     EndAnchor(next) =>
       if pos == len {
-        add_nfa_state(insts, states, visited, next, pos, len)
+        add_nfa_state_gen(insts, states, visited, gen, next, pos, len)
       }
     _ => states.push(pc)
   }
 }
 
 ///|
-/// Linear-time Thompson NFA regex matcher for JSON Schema `pattern` validation.
-/// Returns `true` if `pattern` matches anywhere in `input` (respecting `^`/`$` anchors).
-/// If `pattern` uses unsupported syntax, gracefully returns `true` to avoid false positives.
-fn matches_pattern(input : String, pattern : String) -> Bool {
+/// Precompiled linear-time Thompson NFA automaton for JSON Schema `pattern` validation.
+/// Built once during `CompiledSchema::compile` (`App::freeze`) so request-time matching
+/// never re-parses the regex string.
+priv struct CompiledPattern {
+  raw : String
+  insts : Array[NfaInst]
+  start : Int32
+  supported : Bool
+}
+
+///|
+fn compile_pattern(pattern : String) -> CompiledPattern {
   let pat_chars : Array[Char] = []
   for ch in pattern {
     pat_chars.push(ch)
   }
   let parser : RegexParser = { chars: pat_chars, pos: 0, insts: [], }
-  guard parser.parse_alt() is Some(frag) else { return true }
+  guard parser.parse_alt() is Some(frag) else {
+    return { raw: pattern, insts: [], start: 0, supported: false, }
+  }
   if parser.pos != pat_chars.length() {
-    return true
+    return { raw: pattern, insts: [], start: 0, supported: false, }
   }
   let match_pc = parser.emit(Match)
   patch_all(parser.insts, frag.outs, match_pc)
-  let insts = parser.insts
-  let num_insts = insts.length()
+  { raw: pattern, insts: parser.insts, start: frag.start, supported: true, }
+}
 
+///|
+fn CompiledPattern::matches(self : CompiledPattern, input : String) -> Bool {
+  if !self.supported {
+    return true
+  }
+  let insts = self.insts
+  let num_insts = insts.length()
   let input_chars : Array[Char] = []
   for ch in input {
     input_chars.push(ch)
   }
   let n = input_chars.length()
 
-  // Simulate NFA allowing match starting at any position 0..=n
+  // Simulate NFA allowing match starting at any position 0..=n with generation-stamped
+  // visited array and swapped state buffers (zero per-character array allocations).
+  let visited = Array::make(num_insts, 0)
+  let mut gen = 1
   let mut cur : Array[Int32] = []
-  let mut cur_vis = Array::make(num_insts, false)
-  add_nfa_state(insts, cur, cur_vis, frag.start, 0, n)
+  let mut next_states : Array[Int32] = []
+  add_nfa_state_gen(insts, cur, visited, gen, self.start, 0, n)
   for pc in cur {
     if insts[pc] is Match {
       return true
@@ -1201,34 +1222,67 @@ fn matches_pattern(input : String, pattern : String) -> Bool {
   }
   for i in 0..<n {
     let ch = input_chars[i]
-    let next_states : Array[Int32] = []
-    let next_vis = Array::make(num_insts, false)
+    gen += 1
+    next_states.clear()
     for pc in cur {
       match insts[pc] {
         Char(expected, target) =>
           if ch == expected {
-            add_nfa_state(insts, next_states, next_vis, target, i + 1, n)
+            add_nfa_state_gen(
+              insts,
+              next_states,
+              visited,
+              gen,
+              target,
+              i + 1,
+              n,
+            )
           }
         Any(target) =>
           if ch != '\n' && ch != '\r' {
-            add_nfa_state(insts, next_states, next_vis, target, i + 1, n)
+            add_nfa_state_gen(
+              insts,
+              next_states,
+              visited,
+              gen,
+              target,
+              i + 1,
+              n,
+            )
           }
         Class(items, neg, target) =>
           if char_matches_class(ch, items, neg) {
-            add_nfa_state(insts, next_states, next_vis, target, i + 1, n)
+            add_nfa_state_gen(
+              insts,
+              next_states,
+              visited,
+              gen,
+              target,
+              i + 1,
+              n,
+            )
           }
         _ => ()
       }
     }
     // Also allow starting a new unanchored match at i + 1
-    add_nfa_state(insts, next_states, next_vis, frag.start, i + 1, n)
+    add_nfa_state_gen(insts, next_states, visited, gen, self.start, i + 1, n)
     for pc in next_states {
       if insts[pc] is Match {
         return true
       }
     }
+    let tmp = cur
     cur = next_states
-    cur_vis = next_vis
+    next_states = tmp
   }
   false
+}
+
+///|
+/// Linear-time Thompson NFA regex matcher for JSON Schema `pattern` validation.
+/// Returns `true` if `pattern` matches anywhere in `input` (respecting `^`/`$` anchors).
+/// If `pattern` uses unsupported syntax, gracefully returns `true` to avoid false positives.
+fn matches_pattern(input : String, pattern : String) -> Bool {
+  compile_pattern(pattern).matches(input)
 }

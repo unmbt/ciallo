@@ -521,3 +521,65 @@ async test "use_plugin deep-copy 6-item merge, require vs state, dedup, Capabili
   assert_eq(r2.status, 200)
   assert_eq(r2.body.read_all_text(), "alice")
 }
+
+///|
+async test "Context lazy containers preserve remote_addr fallback, overrides, headers, cookies, and LIFO cleanups" {
+  let cleanup_order : Array[String] = []
+  let custom_key : @runtime.ContextKey[String] = @runtime.ContextKey::new(
+    "ciallo.remote_addr",
+  )
+  let app = @core.App::App()
+    .get("/fast-remote", ctx => {
+      // Reads remote_addr_key directly from env without allocating locals, while distinct key with same name stays None
+      let ip = ctx.get(@core.remote_addr_key).unwrap_or("missing")
+      let fake = ctx.get(custom_key).unwrap_or("none")
+      @http.Response::text("\{ip}|\{fake}")
+    })
+    .get("/override-remote", ctx => {
+      ctx.set(@core.remote_addr_key, "10.9.8.7")
+      ctx.set_header("x-one", "a")
+      ctx.append_header("x-one", "b")
+      ctx.set_cookie(@http.Cookie::Cookie("c1", "v1"))
+      ctx.on_cleanup(() => cleanup_order.push("first"))
+      ctx.on_cleanup(() => cleanup_order.push("second"))
+      let ip = ctx.require(@core.remote_addr_key)
+      @http.Response::text(ip)
+    })
+
+  let env = @runtime.Env::Env().with_binding(
+    @core.remote_addr_key, "203.0.113.5",
+  )
+  let r1 = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/fast-remote"),
+    env~,
+  )
+  assert_eq(r1.status, 200)
+  assert_eq(r1.body.read_all_text(), "203.0.113.5|none")
+
+  let r2 = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/override-remote"),
+    env~,
+  )
+  assert_eq(r2.status, 200)
+  assert_eq(r2.body.read_all_text(), "10.9.8.7")
+  assert_eq(r2.headers.get_all("x-one"), ["a", "b"])
+  assert_eq(r2.cookies.length(), 1)
+  assert_eq(r2.cookies[0].name, "c1")
+  assert_eq(cleanup_order, ["second", "first"])
+
+  // Mutating ctx.params().values on an unmatched request MUST NOT leak across requests
+  let seen_before : Array[Int32] = []
+  let app_iso = @core.App::App().on_request(ctx => {
+    let p = ctx.params()
+    seen_before.push(p.values.length())
+    p.values.push(("poison", "leaked"))
+    None
+  })
+  let _ = app_iso.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/missing-1"),
+  )
+  let _ = app_iso.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/missing-2"),
+  )
+  assert_eq(seen_before, [0, 0])
+}

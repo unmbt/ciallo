@@ -56,26 +56,40 @@ pub fn NativeServerOptions::NativeServerOptions(
 }
 
 ///|
+priv enum ConnPhase {
+  Idle
+  InFlight
+}
+
+///|
+priv struct ConnSlot {
+  mut phase : ConnPhase
+  cancel_conn : () -> Unit
+  force_close : () -> Unit
+}
+
+///|
 priv struct ServerState {
   mut shutting_down : Bool
   mut force_cancelled : Bool
   mut in_flight : Int32
   drain_cond : @async.Cond
   shutdown_cond : @async.Cond
-  idle_cancels : Map[Int32, () -> Unit]
+  connections : Map[Int32, ConnSlot]
   mut next_conn_id : Int32
-  active_request_cancels : Map[Int64, () -> Unit]
-  mut next_req_id : Int64
 }
 
 ///|
 fn cancel_all_idle_conns(state : ServerState) -> Unit {
-  if state.idle_cancels.is_empty() {
+  if state.connections.is_empty() {
     return
   }
   let cancels : Array[() -> Unit] = []
-  state.idle_cancels.each((_id, cancel_fn) => cancels.push(cancel_fn))
-  state.idle_cancels.clear()
+  state.connections.each((_id, slot) => {
+    if slot.phase is Idle {
+      cancels.push(slot.cancel_conn)
+    }
+  })
   for cancel_fn in cancels {
     cancel_fn()
   }
@@ -84,12 +98,12 @@ fn cancel_all_idle_conns(state : ServerState) -> Unit {
 ///|
 fn cancel_all_active_requests(state : ServerState) -> Unit {
   state.force_cancelled = true
-  if state.active_request_cancels.is_empty() {
+  if state.connections.is_empty() {
     return
   }
   let cancels : Array[() -> Unit] = []
-  state.active_request_cancels.each((_id, cancel_fn) => cancels.push(cancel_fn))
-  state.active_request_cancels.clear()
+  state.connections.each((_id, slot) => cancels.push(slot.force_close))
+  state.connections.clear()
   for cancel_fn in cancels {
     cancel_fn()
   }
@@ -524,7 +538,7 @@ async fn handle_single_request(
   options : NativeServerOptions,
   listen_addr : String,
   state : ServerState,
-  req_group : @async.TaskGroup,
+  conn_exec_group : @async.TaskGroup,
 ) -> Bool {
   let req_headers = @http.Headers::Headers()
   req_hdr.headers.each((k, v) => req_headers.append(k.0, v))
@@ -534,10 +548,19 @@ async fn handle_single_request(
     raw_socket_addr,
   )
   let remote_str = extract_client_ip(req_headers, socket_ip, options)
-  let ws_slot = @runtime.WsUpgradeSlot::WsUpgradeSlot()
-  let req_env = base_env
-    .with_binding(@core.remote_addr_key, remote_str)
-    .with_binding(@runtime.ws_upgrade_slot_key, ws_slot)
+  let ws_upgrade = is_ws_upgrade_request(req_hdr)
+  let ws_slot : @runtime.WsUpgradeSlot? = if ws_upgrade {
+    Some(@runtime.WsUpgradeSlot::WsUpgradeSlot())
+  } else {
+    None
+  }
+  let req_env = match ws_slot {
+    Some(slot) =>
+      base_env
+      .with_binding(@core.remote_addr_key, remote_str)
+      .with_binding(@runtime.ws_upgrade_slot_key, slot)
+    None => base_env.with_binding(@core.remote_addr_key, remote_str)
+  }
   let has_body = request_may_have_body(req_headers)
   let body_eof : Ref[Bool] = { val: !has_body, }
   let body_aborted : Ref[Bool] = { val: false, }
@@ -575,9 +598,28 @@ async fn handle_single_request(
   }
 
   let mut force_close = state.shutting_down
+  let mut bg_tasks : Array[@async.Task[Unit]]? = None
+  let mut req_completed = false
+  let mut timed_out = false
+  defer (match bg_tasks {
+    Some(tasks) =>
+      if !req_completed ||
+        timed_out ||
+        state.force_cancelled ||
+        @async.is_being_cancelled() {
+        for t in tasks {
+          t.cancel()
+        }
+      }
+    None => ()
+  })
   try {
     let exec_ctx = @runtime.ExecutionContext::ExecutionContext(schedule_fn=task => {
-      req_group.spawn_bg(no_wait=true, allow_failure=true, task)
+      let t = conn_exec_group.spawn(allow_failure=true, task)
+      match bg_tasks {
+        Some(arr) => arr.push(t)
+        None => bg_tasks = Some([t])
+      }
     })
     let resp = match web_req_opt {
       None =>
@@ -588,7 +630,8 @@ async fn handle_single_request(
             @async.with_timeout(ms, () => {
               app.fetch(web_req, env=req_env, exec_ctx~)
             }) catch {
-              @async.TimeoutError =>
+              @async.TimeoutError => {
+                timed_out = true
                 @core.HttpError::Custom(
                   status=408,
                   code="REQUEST_TIMEOUT",
@@ -596,22 +639,47 @@ async fn handle_single_request(
                   extensions=None,
                   loc=None,
                 ).to_response()
+              }
               err => raise err
             }
           None => app.fetch(web_req, env=req_env, exec_ctx~)
         }
     }
 
+    let drain_bg_tasks = async fn() -> Unit {
+      exec_ctx.drain_background()
+      if !timed_out && !state.force_cancelled {
+        match bg_tasks {
+          Some(tasks) => {
+            let mut i = 0
+            while i < tasks.length() {
+              ignore(tasks[i].wait()) catch {
+                _ => ()
+              }
+              i += 1
+            }
+          }
+          None => ()
+        }
+      }
+    }
+
     // First-class App::ws upgrade path: route passed all pipeline guards and returned 101
     if resp.status == 101 {
-      match ws_slot.take() {
-        Some(ws_cb) => {
-          let ws = @std_ws.Conn::from_http_server(req_hdr, conn)
-          let wrapped : NativeWsConn = { conn: ws, }
-          defer wrapped.close()
-          ws_cb(wrapped as &@runtime.WsPeer)
-          return true
-        }
+      match ws_slot {
+        Some(slot) =>
+          match slot.take() {
+            Some(ws_cb) => {
+              let ws = @std_ws.Conn::from_http_server(req_hdr, conn)
+              let wrapped : NativeWsConn = { conn: ws, }
+              defer wrapped.close()
+              ws_cb(wrapped as &@runtime.WsPeer)
+              drain_bg_tasks()
+              req_completed = true
+              return true
+            }
+            None => ()
+          }
         None => ()
       }
     }
@@ -756,8 +824,9 @@ async fn handle_single_request(
       }
     }
     conn.end_response()
-    // Drain any pending wait_until tasks within this request scope
-    exec_ctx.drain_background()
+    // Drain any pending wait_until tasks within this request scope (zero overhead when unused)
+    drain_bg_tasks()
+    req_completed = true
   } catch {
     _ => force_close = true
   }
@@ -773,56 +842,40 @@ async fn handle_connection(
   options : NativeServerOptions,
   listen_addr : String,
   state : ServerState,
+  conn_exec_group : @async.TaskGroup,
+  slot : ConnSlot,
 ) -> Unit {
-  let conn_id = state.next_conn_id
-  state.next_conn_id = conn_id + 1
-  defer {
-    state.idle_cancels.remove(conn_id)
-    conn.close()
-  }
   let mut is_first_request = true
   for ;; {
     if state.shutting_down {
       break
     }
-    // Stage A: idle Keep-Alive / initial header wait (NEVER shielded by protect_from_cancel)
+    // Stage A: idle Keep-Alive / initial header wait directly in unshielded `conn_task`.
     // First request is bounded by `header_timeout_ms` (Slowloris defense);
     // subsequent Keep-Alive iterations are bounded by `keep_alive_timeout_ms`.
-    // Shutdown cancels `read_task` cleanly BEFORE `defer conn.close()` so IOCP/epoll
-    // never strands a pending socket read behind a detached IoHandle.
+    // Shutdown cancels `conn_task` via `slot.cancel_conn` while `slot.phase == Idle`,
+    // cancelling `conn.read_request()` cleanly BEFORE `defer conn.close()`.
+    slot.phase = Idle
     let read_timeout_ms = if is_first_request {
       options.header_timeout_ms
     } else {
       options.keep_alive_timeout_ms
     }
-    let req_hdr_opt : @std_http.RequestHeader? = {
-      let mut res : @std_http.RequestHeader? = None
-      @async.with_task_group(read_group => {
-        let read_task = read_group.spawn(allow_failure=true, () => {
-          conn.read_request()
-        })
-        state.idle_cancels[conn_id] = () => read_task.cancel()
-        defer state.idle_cancels.remove(conn_id)
-        if state.shutting_down {
-          read_task.cancel()
-        } else if read_timeout_ms > 0 {
-          read_group.spawn_bg(no_wait=true, allow_failure=true, () => {
-            @async.sleep(read_timeout_ms)
-            read_task.cancel()
-          })
-        }
-        res = Some(read_task.wait()) catch { _ => None }
-      }) catch {
-        _ => res = None
+    let req_hdr_opt : @std_http.RequestHeader? = if read_timeout_ms > 0 {
+      @async.with_timeout_opt(read_timeout_ms, () => conn.read_request()) catch {
+        _ => None
       }
-      res
+    } else {
+      Some(conn.read_request()) catch {
+        _ => None
+      }
     }
     let req_hdr = match req_hdr_opt {
       Some(h) => h
       None => break
     }
     is_first_request = false
-    if state.shutting_down {
+    if state.shutting_down || state.force_cancelled {
       break
     }
     // Check first-class WebSocket upgrade before HTTP dispatch
@@ -830,9 +883,11 @@ async fn handle_connection(
       let path_only = request_path_only(req_hdr.path)
       match ws_routes.get(path_only) {
         Some(ws_handler) => {
+          slot.phase = InFlight
           state.in_flight = state.in_flight + 1
           defer {
             state.in_flight = state.in_flight - 1
+            slot.phase = Idle
             if state.in_flight == 0 {
               state.drain_cond.broadcast()
             }
@@ -845,44 +900,92 @@ async fn handle_connection(
         None => ()
       }
     }
-    // Stage B: in-flight shielded execution (ADR-012 Iron Rule ③: single TaskGroup + single
-    // non-shielded child coroutine so `request_timeout_ms` and SSE `: ping` keepalive work,
-    // while server-level `active_request_cancels` drives shutdown deadline cancellation with
-    // zero per-request watcher coroutines).
+    // Stage B: in-flight HTTP dispatch directly in `conn_task` — zero per-request
+    // TaskGroup, zero per-request child coroutine spawn, and zero map insert/remove!
+    // Unshielded execution preserves `request_timeout_ms` and SSE `: ping` keepalive,
+    // while the outer connection-level `protect_from_cancel` + `slot.phase = InFlight`
+    // shields in-flight requests during graceful shutdown drain.
+    slot.phase = InFlight
     state.in_flight = state.in_flight + 1
-    let should_close = @async.protect_from_cancel(() => {
+    let should_close = {
       defer {
         state.in_flight = state.in_flight - 1
+        slot.phase = Idle
         if state.in_flight == 0 {
           state.drain_cond.broadcast()
         }
       }
-      if state.shutting_down || state.force_cancelled {
-        return true
-      }
-      let mut res = true
-      @async.with_task_group(req_group => {
-        let req_task = req_group.spawn(allow_failure=true, () => {
-          handle_single_request(
-            app, conn, req_hdr, base_env, options, listen_addr, state, req_group,
-          )
-        })
-        let req_id = state.next_req_id
-        state.next_req_id = req_id + 1L
-        state.active_request_cancels[req_id] = () => {
-          req_task.cancel()
-          conn.close()
-        }
-        defer state.active_request_cancels.remove(req_id)
-        res = req_task.wait() catch { _ => true }
-      }) catch {
-        _ => res = true
-      }
-      res
-    })
-    if should_close || state.shutting_down {
+      handle_single_request(
+        app, conn, req_hdr, base_env, options, listen_addr, state, conn_exec_group,
+      )
+    }
+    if should_close || state.shutting_down || state.force_cancelled {
       break
     }
+  }
+}
+
+///|
+/// Connection-level supervisor (spawned once per accepted TCP socket):
+/// wraps an unshielded `conn_task` inside a single shielded `TaskGroup` and registers
+/// `ConnSlot` once in `state.connections` for the entire Keep-Alive lifetime.
+async fn run_connection(
+  app : @core.App,
+  ws_routes : Map[String, NativeWsHandler],
+  conn : @std_http.ServerConnection,
+  base_env : @runtime.Env,
+  options : NativeServerOptions,
+  listen_addr : String,
+  state : ServerState,
+) -> Unit {
+  let conn_id = state.next_conn_id
+  state.next_conn_id = conn_id + 1
+  defer {
+    state.connections.remove(conn_id)
+    conn.close()
+  }
+  if state.shutting_down {
+    return
+  }
+  @async.protect_from_cancel(() => {
+    @async.with_task_group(conn_exec_group => {
+      let cancel_ref : Ref[(() -> Unit)?] = { val: None, }
+      let slot : ConnSlot = {
+        phase: Idle,
+        cancel_conn: () => {
+          match cancel_ref.val {
+            Some(f) => f()
+            None => ()
+          }
+        },
+        force_close: () => {
+          match cancel_ref.val {
+            Some(f) => f()
+            None => ()
+          }
+          conn.close()
+        },
+      }
+      state.connections[conn_id] = slot
+      defer state.connections.remove(conn_id)
+      let conn_task = conn_exec_group.spawn(allow_failure=true, () => {
+        handle_connection(
+          app, ws_routes, conn, base_env, options, listen_addr, state, conn_exec_group,
+          slot,
+        )
+      })
+      cancel_ref.val = Some(() => conn_task.cancel())
+      if state.shutting_down {
+        conn_task.cancel()
+      }
+      ignore(conn_task.wait()) catch {
+        _ => ()
+      }
+    }) catch {
+      _ => ()
+    }
+  }) catch {
+    _ => ()
   }
 }
 
@@ -931,10 +1034,8 @@ pub async fn serve_with_ws(
     in_flight: 0,
     drain_cond: @async.Cond::Cond(),
     shutdown_cond: @async.Cond::Cond(),
-    idle_cancels: Map([]),
+    connections: Map([]),
     next_conn_id: 1,
-    active_request_cancels: Map([]),
-    next_req_id: 1L,
   }
   let sem = @async.Semaphore::Semaphore(options.max_connections)
 
@@ -981,7 +1082,7 @@ pub async fn serve_with_ws(
     app.spawn_lifecycle_tasks(conn_group)
     // Single server-wide shutdown reaper (replaces per-request watcher coroutines):
     // waits for shutdown, grants `shutdown_timeout_ms` for graceful drain, then cancels
-    // any remaining in-flight requests via `state.active_request_cancels`.
+    // any remaining in-flight connections via `state.connections`.
     conn_group.spawn_bg(no_wait=true, allow_failure=true, () => {
       defer @async.protect_from_cancel(() => {
         state.shutting_down = true
@@ -1034,7 +1135,7 @@ pub async fn serve_with_ws(
       }
       conn_group.spawn_bg(no_wait=true, allow_failure=true, () => {
         defer sem.release()
-        handle_connection(
+        run_connection(
           app, ws_routes, conn, env, options, listen_addr_str, state,
         )
       })

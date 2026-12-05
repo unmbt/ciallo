@@ -10,7 +10,7 @@ import {
 }
 
 // Values
-pub fn native_http_client(timeout_ms? : Int32, max_response_bytes? : Int64, max_redirects? : Int32) -> NativeHttpClient
+pub fn native_http_client(timeout_ms? : Int32, max_response_bytes? : Int64, max_redirects? : Int32, max_idle_per_origin? : Int32, idle_timeout_ms? : Int64) -> NativeHttpClient
 
 pub async fn serve(@core.App, options? : NativeServerOptions, env? : @runtime.Env, on_listen? : (Int32) -> Unit) -> Unit
 
@@ -22,6 +22,7 @@ pub async fn serve_with_ws(@core.App, ws_routes~ : Map[String, async (NativeWsCo
 pub struct NativeHttpClient {
   // private fields
 }
+pub fn NativeHttpClient::close(Self) -> Unit
 pub impl @runtime.HttpClient for NativeHttpClient
 
 #derive(Eq, @debug.Debug)

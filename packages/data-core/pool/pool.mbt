@@ -60,6 +60,7 @@ pub struct Lease[Conn] {
   priv conn_val : Conn
   priv created_at_ms : Int64
   priv mut tainted : Bool
+  priv mut released : Bool
 }
 
 ///|
@@ -339,7 +340,8 @@ async fn[Conn] Pool::acquire_slot(
 }
 
 ///|
-async fn[Conn] Pool::acquire(
+/// 从连接池租借一条健康连接（调用方必须通过 `Pool::release` 归还，或在异常/取消路径经 `defer` 保底释放）
+pub async fn[Conn] Pool::acquire(
   self : Pool[Conn],
 ) -> Lease[Conn] raise @codec.DataError {
   let deadline_ms = @async.now() + self.config.acquire_timeout_ms.to_int64()
@@ -371,9 +373,14 @@ async fn[Conn] Pool::acquire(
           }
           None => true
         }
-        if !healthy {
+        if !healthy || self.closed {
           handed_out = true
           self.discard_conn(entry.conn)
+          if self.closed {
+            raise @codec.DataError::ConnectionFailed(
+              "connection pool is closed",
+            )
+          }
           continue
         }
         handed_out = true
@@ -381,6 +388,7 @@ async fn[Conn] Pool::acquire(
           conn_val: entry.conn,
           created_at_ms: entry.created_at_ms,
           tainted: false,
+          released: false,
         }
       }
       CreateNew => {
@@ -412,11 +420,19 @@ async fn[Conn] Pool::acquire(
         }
         match conn_res {
           Ok(Some(conn)) => {
+            if self.closed {
+              created = true
+              self.discard_conn(conn)
+              raise @codec.DataError::ConnectionFailed(
+                "connection pool is closed",
+              )
+            }
             created = true
             return {
               conn_val: conn,
               created_at_ms: @async.now(),
               tainted: false,
+              released: false,
             }
           }
           Ok(None) =>
@@ -432,25 +448,50 @@ async fn[Conn] Pool::acquire(
 }
 
 ///|
+/// 幂等归还 `Pool::acquire` 借出的租约；若已调用 `mark_tainted` 或协程处于取消态，经 `protect_from_cancel` 销毁脏连接
+pub async fn[Conn] Pool::release(
+  self : Pool[Conn],
+  lease : Lease[Conn],
+  skip_replenish~ : Bool = false,
+) -> Unit noraise {
+  if lease.released {
+    return
+  }
+  lease.released = true
+  let was_cancelled = @async.is_being_cancelled()
+  let should_taint = lease.tainted || was_cancelled
+  @async.protect_from_cancel(() => {
+    let now_ms = @async.now()
+    let expired = self.config.max_lifetime_ms > 0L &&
+      now_ms - lease.created_at_ms >= self.config.max_lifetime_ms
+    let evicted = should_taint || expired
+    self.release_lease(lease, tainted=should_taint)
+    if evicted &&
+      !was_cancelled &&
+      !skip_replenish &&
+      !self.closed &&
+      self.config.min_idle > 0 {
+      self.replenish_one()
+    }
+  }) catch {
+    _ => ()
+  }
+}
+
+///|
 /// 从池中获取租约执行任务；若主动 mark_tainted 或协程被取消，经 protect_from_cancel 销毁脏连接
 pub async fn[Conn, R] Pool::with_conn(
   self : Pool[Conn],
   task : async (Lease[Conn]) -> R,
 ) -> R {
   let lease = self.acquire()
-  let mut evicted = false
   defer {
     let was_cancelled = @async.is_being_cancelled()
-    let should_taint = lease.tainted || was_cancelled
+    if was_cancelled {
+      lease.mark_tainted()
+    }
     @async.protect_from_cancel(() => {
-      let now_ms = @async.now()
-      let expired = self.config.max_lifetime_ms > 0L &&
-        now_ms - lease.created_at_ms >= self.config.max_lifetime_ms
-      evicted = should_taint || expired
-      self.release_lease(lease, tainted=should_taint)
-      if evicted && !was_cancelled && !self.closed && self.config.min_idle > 0 {
-        self.replenish_one()
-      }
+      self.release(lease, skip_replenish=was_cancelled)
     })
   }
   task(lease)

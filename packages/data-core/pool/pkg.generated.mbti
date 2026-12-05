@@ -22,7 +22,9 @@ pub struct Pool[Conn] {
   // private fields
 }
 pub fn[Conn] Pool::Pool(config? : PoolConfig, connect~ : async () -> Conn raise @codec.DataError, health_check? : async (Conn) -> Bool, close~ : async (Conn) -> Unit) -> Self[Conn]
+pub async fn[Conn] Pool::acquire(Self[Conn]) -> Lease[Conn] raise @codec.DataError
 pub async fn[Conn] Pool::close(Self[Conn]) -> Unit
+pub async fn[Conn] Pool::release(Self[Conn], Lease[Conn], skip_replenish? : Bool) -> Unit noraise
 pub fn[Conn] Pool::stats(Self[Conn]) -> PoolStats
 pub async fn[Conn] Pool::warm_up(Self[Conn]) -> Unit
 pub async fn[Conn, R] Pool::with_conn(Self[Conn], async (Lease[Conn]) -> R) -> R

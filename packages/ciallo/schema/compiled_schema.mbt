@@ -23,7 +23,7 @@ priv enum CompiledNode {
     min_len~ : Int32?,
     max_len~ : Int32?,
     format~ : String?,
-    pattern~ : String?,
+    pattern~ : CompiledPattern?,
   )
   Array(items~ : CompiledNode, min_items~ : Int32?, max_items~ : Int32?)
   Record(value~ : CompiledNode)
@@ -76,7 +76,7 @@ fn compile_node(
         min_len~,
         max_len~,
         format=meta.format,
-        pattern=meta.pattern,
+        pattern=meta.pattern.map(compile_pattern),
       )
     Array(items~, min_items~, max_items~, ..) =>
       CompiledNode::Array(
@@ -419,11 +419,11 @@ fn validate_compiled_rec(
           }
           match pattern {
             Some(pat) =>
-              if !matches_pattern(s, pat) {
+              if !pat.matches(s) {
                 issues.push({
                   path,
-                  message: "string does not match pattern '\{pat}'",
-                  expected: "pattern(\{pat})",
+                  message: "string does not match pattern '\{pat.raw}'",
+                  expected: "pattern(\{pat.raw})",
                 })
               }
             None => ()

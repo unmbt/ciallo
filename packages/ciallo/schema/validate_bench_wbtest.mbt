@@ -135,4 +135,41 @@ test "bench CompiledSchema validate and normalize on batch array" (b : @bench.T)
   b.bench(name="schema::FieldMask::project_envelope_aware/page32", () => {
     b.keep(mask.project_envelope_aware(dirty_payload, page_schema))
   })
+
+  let pat_schema = SchemaNode::Object(
+    schema_id=None,
+    fields=[
+      ObjectField::ObjectField(
+        "slug",
+        SchemaNode::String(
+          min_len=None,
+          max_len=None,
+          meta=SchemaMeta::SchemaMeta(pattern="^[a-z0-9]+(?:-[a-z0-9]+)*$"),
+        ),
+      ),
+      ObjectField::ObjectField(
+        "code",
+        SchemaNode::String(
+          min_len=None,
+          max_len=None,
+          meta=SchemaMeta::SchemaMeta(pattern="^[A-Z]{2,4}-[0-9]{3,5}$"),
+        ),
+      ),
+    ],
+    additional_properties=false,
+    meta=SchemaMeta::SchemaMeta(),
+  )
+  let compiled_pat = CompiledSchema::compile(pat_schema)
+  let pat_payload = Json::object(
+    Map([
+      ("slug", Json::string("ciallo-edge-router-v3")),
+      ("code", Json::string("HTTP-2026")),
+    ]),
+  )
+  b.bench(name="schema::CompiledSchema::validate/precompiled_nfa", () => {
+    b.keep(compiled_pat.validate(pat_payload))
+  })
+  b.bench(name="schema::validate_json/reparse_nfa", () => {
+    b.keep(validate_json(pat_payload, pat_schema))
+  })
 }

@@ -56,6 +56,15 @@ pub fn[T] ContextKey::missing_detail(self : ContextKey[T]) -> String? {
 }
 
 ///|
+/// Returns true if two `ContextKey` values refer to the exact same key identity.
+pub fn[T, U] ContextKey::same_key(
+  self : ContextKey[T],
+  other : ContextKey[U],
+) -> Bool {
+  self.id == other.id
+}
+
+///|
 priv struct ErasedEntry {
   key_name : String
   project : () -> Unit
