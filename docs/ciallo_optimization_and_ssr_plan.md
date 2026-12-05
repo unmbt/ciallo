@@ -53,7 +53,7 @@ AI 智能体在推进本文档中的任一阶段（`PHASE-1` ~ `PHASE-6`）时�
 
 - [x] **`PHASE-1`**：前置底座收敛与 `ADR-017` 落盘（修复 `GAP-01` ~ `GAP-05` 全部 5 处深水区隐患）
 - [x] **`PHASE-2`**：跨三端 SSR 编排核 `packages/ssr`（`unmbt/ciallo-ssr`，Tier 1，`native+js+wasm`）
-- [ ] **`PHASE-3`**：纯 MoonBit 原生 SSR 引擎 `packages/ssr-rabbita`（`unmbt/ciallo-ssr-rabbita`，Tier 2，零 QuickJS 三端直出与水合）
+- [x] **`PHASE-3`**：纯 MoonBit 原生 SSR 引擎 `packages/ssr-rabbita`（`unmbt/ciallo-ssr-rabbita`，Tier 2，零 QuickJS 三端直出与水合）
 - [ ] **`PHASE-4`**：QuickJS 现代框架 SSR 引擎 `packages/ssr-qjs`（`unmbt/ciallo-ssr-qjs`，Tier 2，`native` 独占租约池与异步微任务泵）
 - [ ] **`PHASE-5`**：单二进制 `.rodata` 字节码与预压缩资产打包 CLI `packages/ssr-qjs/cmd/ciallo-qjs-pack`
 - [ ] **`PHASE-6`**：双轨全栈同源示例（`examples/fullstack-rabbita` + `examples/fullstack-ssr`）、三平台 CI 验收与 `moonset` 变更集登记
@@ -376,7 +376,7 @@ pub impl SsrEngine for DevProxyEngine
      * `<` → `\u003c`、`>` → `\u003e`、`&` → `\u0026`、`U+2028` → `\u2028`、`U+2029` → `\u2029`（彻底免疫 `</script>` 或 `<!--` 闭合逃逸）。
    * **`warren dev` 热重载无缝衔接**：读取 `ctx.env()` 中的 `WARREN_MODE`、`WARREN_DIST`、`WARREN_CLIENT`；当 `WARREN_MODE == Some("development")` 时自动在 `<head>` 末尾注入热更新客户端脚本标签。
 2. **增强模式 `RabbitaAppEngine`（`#cfg(not(target="js"))`，覆盖 `native` + `wasm`）**：
-   * 面向使用 Rabbita `create_resource` 组件内异步取数的现有 TEA 应用，在包内局部消化 `-alert_unstable` 封装 `@rabbita.App::render(url~, head~, timeout~)`，输出 `<script id="__rabbita_transcript__">` 供浏览器 `@rabbita.new(app).hydrate()` 原生水合，确保下游业务仓库 `moon check --deny-warn` 零警告。
+   * 面向使用 Rabbita `create_resource` 组件内异步取数的现有 TEA 应用，在包内局部消化 `-alert_experimental` 封装 `@rabbita.App::render(url~, head~, timeout~)`，输出 `<script id="__rabbita_transcript">` 供浏览器 `@rabbita.new(app).hydrate()` 原生水合，确保下游业务仓库 `moon check --deny-warn` 零警告。
 
 ---
 
@@ -634,9 +634,9 @@ pub fn worker_fetch(
   * `packages/ssr/pkg.generated.mbti`
   * 通过 `moon fetch` / `moon ide doc` 核查 `moonbit-community/rabbita` 与 `moonbit-community/rabbita/html` 最新签名（严禁引入 `rabbita/server`）
 * **原子任务清单**：
-  - [ ] `TASK-3.1`：**脚手架与依赖边界锁定** — 创建 `packages/ssr-rabbita`（`unmbt/ciallo-ssr-rabbita`，`supported_targets = "-all+native+js+wasm"`），登记 `moon.work` 与 `.changeset/config.json`，先落盘 `RabbitaPageEngine` 与 `#cfg(not(target="js"))` `RabbitaAppEngine` 的 `declare` 契约并通过三目标检查。
-  - [ ] `TASK-3.2`：**实现 HTML-Safe JSON 状态转义器与 `RabbitaPageEngine`** — 实现 `<`/`>`/`&`/`U+2028`/`U+2029` 单遍转义器（附 `"</script><script>alert(1)</script>"` 注入防御单测）、强类型异步 Loader + `@html.Html` 同步直出管线，以及 `WARREN_MODE`/`WARREN_CLIENT` 开发态脚本自动注入。
-  - [ ] `TASK-3.3`：**实现 `RabbitaAppEngine`（`native` + `wasm`）与 `SKILL.md`** — 在包内 `moon.pkg` 局部消化 `-alert_unstable` 封装 `@rabbita.App::render` Transcript 水合输出，确保外部调用方零编译警告；补齐三目标黑盒测试与 `packages/ssr-rabbita/SKILL.md`。
+  - [x] `TASK-3.1`：**脚手架与依赖边界锁定** — 创建 `packages/ssr-rabbita`（`unmbt/ciallo-ssr-rabbita`，`supported_targets = "-all+native+js+wasm"`），登记 `moon.work` 与 `.changeset/config.json`，先落盘 `RabbitaPageEngine` 与 `#cfg(not(target="js"))` `RabbitaAppEngine` 的 `declare` 契约并通过三目标检查。
+  - [x] `TASK-3.2`：**实现 HTML-Safe JSON 状态转义器与 `RabbitaPageEngine`** — 实现 `<`/`>`/`&`/`U+2028`/`U+2029` 单遍转义器（附 `"</script><script>alert(1)</script>"` 注入防御单测）、强类型异步 Loader + `@html.Html` 同步直出管线，以及 `WARREN_MODE`/`WARREN_CLIENT` 开发态脚本自动注入。
+  - [x] `TASK-3.3`：**实现 `RabbitaAppEngine`（`native` + `wasm`）与 `SKILL.md`** — 在包内局部消化 `-alert_experimental` 封装 `@rabbita.App::render` Transcript 水合输出，确保外部调用方零编译警告；补齐三目标黑盒测试与 `packages/ssr-rabbita/SKILL.md`。
 * **阶段验收门禁（Gate 3）**：
   * `moon -C packages/ssr-rabbita check --target native --deny-warn`、`--target js --deny-warn`、`--target wasm --deny-warn` 全绿；
   * `moon -C packages/ssr-rabbita test --target native`、`--target js`、`--target wasm` 全绿；`moon -C packages/ssr-rabbita bench --target native --build-only` 通过；

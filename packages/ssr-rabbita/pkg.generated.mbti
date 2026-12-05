@@ -1,0 +1,86 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-ssr-rabbita"
+
+import {
+  "moonbit-community/rabbita",
+  "moonbit-community/rabbita/html",
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "unmbt/ciallo-ssr",
+  "unmbt/ciallo/runtime",
+  "unmbt/webstd/http",
+}
+
+// Values
+pub let default_state_element_id : String
+
+pub fn escape_html_json(StringView) -> String
+
+pub fn hydration_state_script(String, element_id? : String) -> @html.Html
+
+pub fn[Props : @json.ToJson] render_page_html(Props, (Props) -> @html.Html, document? : RabbitaDocumentOptions, title? : String, extra_head? : Array[@html.Html], hydrate? : Bool, warren? : WarrenConfig) -> String
+
+pub fn[T : @json.ToJson] serialize_hydration_state(T) -> String
+
+// Errors
+
+// Types and methods
+#non_exhaustive
+pub(all) enum PageOutcome[Props] {
+  Render(props~ : Props, status~ : Int32, title~ : String?, head~ : Array[@html.Html], headers~ : @http.Headers?, cookies~ : Array[@http.Cookie], hydrate~ : Bool)
+  Redirect(location~ : String, status~ : Int32)
+  Raw(@http.Response)
+}
+pub fn[Props] PageOutcome::raw(@http.Response) -> Self[Props]
+pub fn[Props] PageOutcome::redirect(String, status? : Int32) -> Self[Props]
+pub fn[Props] PageOutcome::render(Props, status? : Int32, title? : String, head? : Array[@html.Html], headers? : @http.Headers, cookies? : Array[@http.Cookie], hydrate? : Bool) -> Self[Props]
+
+pub struct RabbitaAppEngine {
+  // private fields
+}
+pub fn RabbitaAppEngine::RabbitaAppEngine(factory~ : async (@http.Request, @ciallo-ssr.SsrRenderContext) -> @rabbita.App, head? : Array[@html.Html], timeout_ms? : Int32, default_origin? : String, trust_host? : Bool, allowed_hosts? : Array[String], trust_proxy? : Bool, inject_warren_client? : Bool) -> Self
+pub fn RabbitaAppEngine::engine_name(Self) -> String
+pub fn RabbitaAppEngine::from_app(() -> @rabbita.App, head? : Array[@html.Html], timeout_ms? : Int32, default_origin? : String, trust_host? : Bool, allowed_hosts? : Array[String], trust_proxy? : Bool, inject_warren_client? : Bool) -> Self
+pub async fn RabbitaAppEngine::render(Self, @http.Request, @ciallo-ssr.SsrRenderContext) -> @http.Response raise @ciallo-ssr.SsrError
+pub impl @ciallo-ssr.SsrEngine for RabbitaAppEngine
+
+pub(all) struct RabbitaDocumentOptions {
+  lang : String
+  title : String
+  charset : String
+  viewport : String
+  mount_id : String
+  state_element_id : String
+  head : Array[@html.Html]
+  scripts : Array[@html.Html]
+  stylesheets : Array[String]
+  include_doctype : Bool
+  inject_warren_client : Bool
+}
+pub fn RabbitaDocumentOptions::RabbitaDocumentOptions(lang? : String, title? : String, charset? : String, viewport? : String, mount_id? : String, state_element_id? : String, head? : Array[@html.Html], scripts? : Array[@html.Html], stylesheets? : Array[String], include_doctype? : Bool, inject_warren_client? : Bool) -> Self
+
+pub struct RabbitaPageEngine {
+  // private fields
+}
+pub fn RabbitaPageEngine::RabbitaPageEngine(document? : RabbitaDocumentOptions) -> Self
+pub fn RabbitaPageEngine::engine_name(Self) -> String
+pub fn RabbitaPageEngine::not_found(Self, async (@http.Request, @ciallo-ssr.SsrRenderContext) -> @http.Response) -> Self
+pub async fn RabbitaPageEngine::render(Self, @http.Request, @ciallo-ssr.SsrRenderContext) -> @http.Response raise @ciallo-ssr.SsrError
+pub fn[Props : @json.ToJson] RabbitaPageEngine::route(Self, pathname~ : String, loader~ : async (@http.Request, Map[String, String], @ciallo-ssr.SsrRenderContext) -> Props, view~ : (Props) -> @html.Html, title? : String, title_fn? : (Props) -> String, head? : Array[@html.Html], head_fn? : (Props) -> Array[@html.Html], status? : Int32, hydrate? : Bool) -> Self
+pub fn[Props : @json.ToJson] RabbitaPageEngine::route_outcome(Self, pathname~ : String, loader~ : async (@http.Request, Map[String, String], @ciallo-ssr.SsrRenderContext) -> PageOutcome[Props], view~ : (Props) -> @html.Html) -> Self
+pub impl @ciallo-ssr.SsrEngine for RabbitaPageEngine
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WarrenConfig {
+  mode : String?
+  dist : String?
+  client : String?
+  is_dev : Bool
+}
+pub fn WarrenConfig::client_script(Self) -> @html.Html?
+pub fn WarrenConfig::from_env(@runtime.Env) -> Self
+pub fn WarrenConfig::to_repr(Self) -> @debug.Repr
+
+// Type aliases
+
+// Traits

@@ -1,0 +1,34 @@
+import {
+  "unmbt/webstd/url",
+  "unmbt/webstd/http",
+  "unmbt/ciallo/runtime",
+  "unmbt/ciallo-ssr" @ssr,
+  "moonbit-community/rabbita/html",
+}
+
+#cfg(not(target = "js"))
+import {
+  "moonbit-community/rabbita",
+}
+
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/json",
+  "unmbt/ciallo/core",
+  "unmbt/ciallo-ssr-rabbita" @ssr_rabbita,
+} for "test"
+
+import {
+  "moonbitlang/core/bench",
+} for "wbtest"
+
+supported_targets = "-all+native+js+wasm"
+
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/async" ],
+  targets: {
+    "app_engine.mbt": [ "native", "wasm" ],
+    "app_engine_test.mbt": [ "native", "wasm" ],
+    "app_engine_wbtest.mbt": [ "native", "wasm" ],
+  },
+)
