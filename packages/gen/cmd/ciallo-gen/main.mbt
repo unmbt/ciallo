@@ -258,239 +258,575 @@ async fn save_state_driver(
 }
 
 ///|
-async fn main {
-  @async.pause()
-  let args = @env.args()
-  if args.length() < 2 {
-    println(
-      "Usage:\n  ciallo-gen schema <input.mbt> -o <output.gen.mbt> [--check]\n  ciallo-gen eden --from <openapi.json> --target <ts|mbt> -o <output> [--check]\n  ciallo-gen orm <input.mbt> -o <output.orm_gen.mbt> [--check]\n  ciallo-gen orm introspect --from <snapshot.json> -o <models.mbt> [--check]\n  ciallo-gen wire <pkg-dir> -o <output.wire_gen.mbt> [--check]\n  ciallo-gen migrate diff --prev <prev.json> --schema <models.mbt> --dialect <pg|sqlite> -o <up.sql> [--down <down.sql>] [--snapshot-out <next.json>] [--check]\n  ciallo-gen migrate status --dir <migrations-dir> --state <state.json> [--dialect <pg|sqlite>]\n  ciallo-gen migrate apply --dir <migrations-dir> --state <state.json> [--dialect <pg|sqlite>]\n  ciallo-gen migrate down --dir <migrations-dir> --state <state.json> [--steps <N>] [--dialect <pg|sqlite>]\n  ciallo-gen migrate verify --dir <migrations-dir> --state <state.json> [--dialect <pg|sqlite>]\n  ciallo-gen migrate seed --dir <seeds-dir> --state <state.json> [--dialect <pg|sqlite>]",
+priv enum GenCliAction {
+  PrintText(String)
+  ProbeIo(dir~ : String)
+  Schema(input_path~ : String, out_path~ : String, check_only~ : Bool)
+  Eden(
+    from_path~ : String,
+    target~ : String,
+    out_path~ : String,
+    check_only~ : Bool,
+  )
+  OrmIntrospect(from_path~ : String, out_path~ : String, check_only~ : Bool)
+  Orm(input_path~ : String, out_path~ : String, check_only~ : Bool)
+  Wire(pkg_dir~ : String, out_path~ : String, check_only~ : Bool)
+  MigrateDiff(
+    prev_path~ : String,
+    schema_path~ : String,
+    dialect_str~ : String,
+    out_path~ : String,
+    down_path~ : String,
+    snapshot_out~ : String,
+    check_only~ : Bool,
+  )
+  MigrateLedger(
+    sub~ : String,
+    dir_path~ : String,
+    state_path~ : String,
+    dialect_str~ : String,
+    steps~ : Int32,
+  )
+}
+
+///|
+fn build_gen_root_cli() -> @cac.CAC {
+  let cli = @cac.new(name="ciallo-gen")
+  cli.option(
+    "--probe-io <dir>",
+    "Run toolchain filesystem I/O probe against directory",
+    option_type=@cac.OptionType::String,
+  )
+  |> ignore
+
+  cli
+  .command("schema <input>", description="Generate #ciallo.schema bindings")
+  .option(
+    "-o, --out <output>",
+    "Output generated .schema.gen.mbt file path",
+    option_type=@cac.OptionType::String,
+  )
+  .option("--check", "Verify generated file matches disk without writing")
+  .example("ciallo-gen schema dto.mbt -o dto.schema.gen.mbt --check")
+  |> ignore
+
+  cli
+  .command(
+    "eden",
+    description="Generate typed TypeScript or MoonBit Eden client from OpenAPI JSON",
+  )
+  .option(
+    "--from <openapi>",
+    "Input OpenAPI 3.1 JSON file path",
+    option_type=@cac.OptionType::String,
+  )
+  .option(
+    "--target <target>",
+    "Target language: ts | mbt (default: ts)",
+    default=Json::string("ts"),
+    option_type=@cac.OptionType::String,
+  )
+  .option(
+    "-o, --out <output>",
+    "Output generated SDK file path",
+    option_type=@cac.OptionType::String,
+  )
+  .option("--check", "Verify generated file matches disk without writing")
+  .example("ciallo-gen eden --from openapi.json --target ts -o api.client.ts")
+  |> ignore
+
+  cli
+  .command(
+    "orm <input>",
+    description="Generate #orm.* bindings (or run `orm introspect`)",
+  )
+  .option(
+    "-o, --out <output>",
+    "Output generated .orm_gen.mbt file path",
+    option_type=@cac.OptionType::String,
+  )
+  .option("--check", "Verify generated file matches disk without writing")
+  .example("ciallo-gen orm models.mbt -o models.orm_gen.mbt")
+  .example("ciallo-gen orm introspect --from snapshot.json -o models.mbt")
+  |> ignore
+
+  cli
+  .command(
+    "wire <pkgDir>",
+    description="Generate compile-time DI wiring from package directory",
+  )
+  .option(
+    "-o, --out <output>",
+    "Output generated .wire_gen.mbt file path",
+    option_type=@cac.OptionType::String,
+  )
+  .option("--check", "Verify generated file matches disk without writing")
+  .example("ciallo-gen wire persistence -o persistence/providers.wire_gen.mbt")
+  |> ignore
+
+  cli
+  .command(
+    "migrate <subcommand>",
+    description="Database migration CLI (diff | status | apply | down | verify | seed)",
+  )
+  .example(
+    "ciallo-gen migrate diff --schema models.mbt --dialect pg -o 0001_init.up.sql",
+  )
+  .example(
+    "ciallo-gen migrate verify --dir migrations --state ledger.json --dialect pg",
+  )
+  |> ignore
+
+  cli.help().version("0.3.0", custom_flags="-V, --version") |> ignore
+  cli
+}
+
+///|
+fn build_orm_introspect_cli() -> @cac.CAC {
+  let cli = @cac.new(name="ciallo-gen orm introspect")
+  cli
+  .command(
+    "",
+    description="Generate MoonBit #orm.table models from a schema snapshot JSON",
+  )
+  .usage("[options]")
+  .option(
+    "--from <snapshot>",
+    "Input SchemaSnapshot JSON path",
+    option_type=@cac.OptionType::String,
+  )
+  .option(
+    "-o, --out <output>",
+    "Output MoonBit models file path",
+    option_type=@cac.OptionType::String,
+  )
+  .option("--check", "Verify generated file matches disk without writing")
+  |> ignore
+  cli.help() |> ignore
+  cli
+}
+
+///|
+fn build_migrate_cli() -> @cac.CAC {
+  let cli = @cac.new(name="ciallo-gen migrate")
+  cli
+  .command("diff", description="Generate up/down SQL diff from ORM models")
+  .option(
+    "--prev <prev>",
+    "Previous SchemaSnapshot JSON path",
+    option_type=@cac.OptionType::String,
+  )
+  .option(
+    "--schema <models>",
+    "Current MoonBit ORM models file path",
+    option_type=@cac.OptionType::String,
+  )
+  .option(
+    "--dialect <dialect>",
+    "SQL dialect: pg | sqlite | d1 | mysql (default: pg)",
+    default=Json::string("pg"),
+    option_type=@cac.OptionType::String,
+  )
+  .option(
+    "-o, --out <upSql>",
+    "Output up migration SQL file path",
+    option_type=@cac.OptionType::String,
+  )
+  .option(
+    "--down <downSql>",
+    "Optional output down migration SQL file path",
+    option_type=@cac.OptionType::String,
+  )
+  .option(
+    "--snapshot-out <snapshot>",
+    "Optional output SchemaSnapshot JSON file path",
+    option_type=@cac.OptionType::String,
+  )
+  .option("--check", "Verify generated files match disk without writing")
+  |> ignore
+
+  for
+    spec in [
+      ("status", "Show applied/pending/drift migration status"),
+      ("apply", "Apply pending migrations"),
+      ("verify", "Verify applied migration checksums against directory"),
+      ("seed", "Execute SQL seed files"),
+    ] {
+    cli
+    .command(spec.0, description=spec.1)
+    .option(
+      "--dir <directory>",
+      "Migrations or seeds directory",
+      option_type=@cac.OptionType::String,
     )
-    return
+    .option(
+      "--state <state>",
+      "Ledger JSON state file path (default: .ciallo-migrate-state.json)",
+      default=Json::string(".ciallo-migrate-state.json"),
+      option_type=@cac.OptionType::String,
+    )
+    .option(
+      "--dialect <dialect>",
+      "SQL dialect: pg | sqlite | d1 | mysql (default: pg)",
+      default=Json::string("pg"),
+      option_type=@cac.OptionType::String,
+    )
+    |> ignore
   }
-  let cmd = args[1]
-  if cmd == "--probe-io" && args.length() >= 3 {
-    let dir = args[2]
-    let entries = @fs.readdir(dir, sort=true)
-    let probe_path = "\{dir}/_ciallo_probe.tmp"
-    @fs.write_text(probe_path, "ciallo-wasm-probe:\{entries.length()}")
-    let content = @fs.read_text(probe_path)
-    @fs.remove(probe_path)
-    println(content)
-    return
+
+  cli
+  .command("down", description="Roll back applied migrations")
+  .option(
+    "--dir <directory>",
+    "Migrations directory",
+    option_type=@cac.OptionType::String,
+  )
+  .option(
+    "--state <state>",
+    "Ledger JSON state file path (default: .ciallo-migrate-state.json)",
+    default=Json::string(".ciallo-migrate-state.json"),
+    option_type=@cac.OptionType::String,
+  )
+  .option(
+    "--dialect <dialect>",
+    "SQL dialect: pg | sqlite | d1 | mysql (default: pg)",
+    default=Json::string("pg"),
+    option_type=@cac.OptionType::String,
+  )
+  .option(
+    "--steps <n>",
+    "Number of migrations to roll back (default: 1)",
+    default=Json::string("1"),
+    option_type=@cac.OptionType::String,
+  )
+  |> ignore
+
+  cli.help() |> ignore
+  cli
+}
+
+///|
+fn slice_from(args : Array[String], start : Int32) -> Array[String] {
+  let out : Array[String] = []
+  for i in start..<args.length() {
+    out.push(args[i])
   }
-  if cmd == "schema" {
-    let mut input_path = ""
-    let mut out_path = ""
-    let mut check_only = false
-    let mut i = 2
-    while i < args.length() {
-      let a = args[i]
-      if (a == "-o" || a == "--out") && i + 1 < args.length() {
-        out_path = args[i + 1]
-        i = i + 2
-      } else if a == "--check" {
-        check_only = true
-        i = i + 1
-      } else if input_path.is_empty() {
-        input_path = a
-        i = i + 1
-      } else {
-        i = i + 1
-      }
-    }
-    if input_path.is_empty() || out_path.is_empty() {
-      abort("ciallo-gen schema requires <input.mbt> and -o <output.gen.mbt>")
-    }
-    let src = @fs.read_text(input_path)
-    let generated = @ciallo_gen.generate_schema_source(
-      src,
-      file_name=input_path,
-    ) catch {
-      err => abort("ciallo-gen schema error: \{Repr(err)}")
-    }
-    write_or_check(out_path, generated, check_only)
-  } else if cmd == "eden" {
-    let mut from_path = ""
-    let mut target = "ts"
-    let mut out_path = ""
-    let mut check_only = false
-    let mut i = 2
-    while i < args.length() {
-      let a = args[i]
-      if a == "--from" && i + 1 < args.length() {
-        from_path = args[i + 1]
-        i = i + 2
-      } else if a == "--target" && i + 1 < args.length() {
-        target = args[i + 1]
-        i = i + 2
-      } else if (a == "-o" || a == "--out") && i + 1 < args.length() {
-        out_path = args[i + 1]
-        i = i + 2
-      } else if a == "--check" {
-        check_only = true
-        i = i + 1
-      } else {
-        i = i + 1
-      }
-    }
-    if from_path.is_empty() || out_path.is_empty() {
-      abort("ciallo-gen eden requires --from <openapi.json> and -o <output>")
-    }
-    let raw = @fs.read_text(from_path)
-    let parsed = @json.parse(raw)
-    let generated = if target == "mbt" {
-      @ciallo_gen.generate_eden_mbt(parsed) catch {
-        err => abort("ciallo-gen eden error: \{Repr(err)}")
-      }
-    } else {
-      @ciallo_gen.generate_eden_ts(parsed) catch {
-        err => abort("ciallo-gen eden error: \{Repr(err)}")
-      }
-    }
-    write_or_check(out_path, generated, check_only)
-  } else if cmd == "orm" {
-    if args.length() >= 3 && args[2] == "introspect" {
-      let mut from_path = ""
-      let mut out_path = ""
-      let mut check_only = false
-      let mut i = 3
-      while i < args.length() {
-        let a = args[i]
-        if a == "--from" && i + 1 < args.length() {
-          from_path = args[i + 1]
-          i = i + 2
-        } else if (a == "-o" || a == "--out") && i + 1 < args.length() {
-          out_path = args[i + 1]
-          i = i + 2
-        } else if a == "--check" {
-          check_only = true
-          i = i + 1
-        } else {
-          i = i + 1
-        }
-      }
+  out
+}
+
+///|
+fn parse_orm_introspect_cli(
+  argv : Array[String],
+) -> Result[GenCliAction, String] {
+  let cli = build_orm_introspect_cli()
+  let outcome = cli.parse(argv~, run=false) catch {
+    err => return Err("ciallo-gen orm introspect: \{err}")
+  }
+  match outcome {
+    @cac.ParseOutcome::Help(text) | @cac.ParseOutcome::Version(text) =>
+      Ok(GenCliAction::PrintText(text))
+    @cac.ParseOutcome::Matched(ctx) => {
+      let from_path = ctx.string("from").unwrap_or("")
+      let out_path = ctx.string("out").unwrap_or("")
       if from_path.is_empty() || out_path.is_empty() {
-        abort(
+        return Err(
           "ciallo-gen orm introspect requires --from <snapshot.json> and -o <out.mbt>",
         )
       }
+      Ok(
+        GenCliAction::OrmIntrospect(
+          from_path~,
+          out_path~,
+          check_only=ctx.bool("check"),
+        ),
+      )
+    }
+  }
+}
+
+///|
+fn parse_migrate_cli(argv : Array[String]) -> Result[GenCliAction, String] {
+  let cli = build_migrate_cli()
+  let outcome = cli.parse(argv~, run=false) catch {
+    err => return Err("ciallo-gen migrate: \{err}")
+  }
+  match outcome {
+    @cac.ParseOutcome::Help(text) | @cac.ParseOutcome::Version(text) =>
+      Ok(GenCliAction::PrintText(text))
+    @cac.ParseOutcome::Matched(ctx) =>
+      match ctx.command_name {
+        "diff" => {
+          let schema_path = ctx.string("schema").unwrap_or("")
+          let out_path = ctx.string("out").unwrap_or("")
+          if schema_path.is_empty() || out_path.is_empty() {
+            return Err(
+              "ciallo-gen migrate diff requires --schema <models.mbt> and -o <up.sql>",
+            )
+          }
+          Ok(
+            GenCliAction::MigrateDiff(
+              prev_path=ctx.string("prev").unwrap_or(""),
+              schema_path~,
+              dialect_str=ctx.string("dialect").unwrap_or("pg"),
+              out_path~,
+              down_path=ctx.string("down").unwrap_or(""),
+              snapshot_out=ctx.string("snapshotOut").unwrap_or(""),
+              check_only=ctx.bool("check"),
+            ),
+          )
+        }
+        "status" | "apply" | "down" | "verify" | "seed" => {
+          let sub = ctx.command_name
+          let dir_path = ctx.string("dir").unwrap_or("")
+          if dir_path.is_empty() {
+            return Err("ciallo-gen migrate \{sub} requires --dir <directory>")
+          }
+          let steps : Int32 = if sub == "down" {
+            let raw_steps = ctx.string("steps").unwrap_or("1")
+            let parsed = @string.parse_int(raw_steps) catch {
+              _ =>
+                return Err(
+                  "ciallo-gen migrate down: invalid --steps value '\{raw_steps}'",
+                )
+            }
+            if parsed < 1 {
+              return Err("ciallo-gen migrate down: --steps must be >= 1")
+            }
+            parsed
+          } else {
+            1
+          }
+          Ok(
+            GenCliAction::MigrateLedger(
+              sub~,
+              dir_path~,
+              state_path=ctx
+                .string("state")
+                .unwrap_or(".ciallo-migrate-state.json"),
+              dialect_str=ctx.string("dialect").unwrap_or("pg"),
+              steps~,
+            ),
+          )
+        }
+        _ =>
+          if ctx.args.is_empty() {
+            Err(
+              "ciallo-gen migrate requires subcommand: diff | status | apply | down | verify | seed",
+            )
+          } else {
+            Err("unknown ciallo-gen migrate subcommand: \{ctx.args[0]}")
+          }
+      }
+  }
+}
+
+///|
+fn parse_gen_cli(argv : Array[String]) -> Result[GenCliAction, String] {
+  if argv.is_empty() {
+    return Ok(GenCliAction::PrintText(build_gen_root_cli().render_help()))
+  }
+  // Sub-CLIs for two-level commands so each subcommand gets strict option validation & dedicated help
+  if argv[0] == "migrate" {
+    return parse_migrate_cli(slice_from(argv, 1))
+  }
+  if argv.length() >= 2 && argv[0] == "orm" && argv[1] == "introspect" {
+    return parse_orm_introspect_cli(slice_from(argv, 2))
+  }
+
+  let cli = build_gen_root_cli()
+  let outcome = cli.parse(argv~, run=false) catch {
+    err => return Err("ciallo-gen: \{err}")
+  }
+  match outcome {
+    @cac.ParseOutcome::Help(text) | @cac.ParseOutcome::Version(text) =>
+      Ok(GenCliAction::PrintText(text))
+    @cac.ParseOutcome::Matched(ctx) => {
+      if ctx.command_name.is_empty() {
+        match ctx.string("probeIo") {
+          Some(dir) if !dir.is_empty() => return Ok(GenCliAction::ProbeIo(dir~))
+          Some(_) => return Err("ciallo-gen: --probe-io requires a directory")
+          None => ()
+        }
+        if ctx.has("probeIo") {
+          return Err("ciallo-gen: --probe-io requires a directory")
+        }
+        match ctx.options {
+          Object(map) =>
+            for k, _ in map {
+              if k != "--" && k != "help" && k != "version" && k != "probeIo" {
+                let flag = if k.length() > 1 { "--\{k}" } else { "-\{k}" }
+                return Err("ciallo-gen: unknown option `\{flag}`")
+              }
+            }
+          _ => ()
+        }
+        if ctx.args.is_empty() {
+          return Ok(GenCliAction::PrintText(cli.render_help()))
+        }
+        return Err("unknown ciallo-gen subcommand: \{ctx.args[0]}")
+      }
+      match ctx.command_name {
+        "schema" => {
+          let input_path = ctx.arg("input").unwrap_or("")
+          let out_path = ctx.string("out").unwrap_or("")
+          if input_path.is_empty() || out_path.is_empty() {
+            return Err(
+              "ciallo-gen schema requires <input.mbt> and -o <output.gen.mbt>",
+            )
+          }
+          Ok(
+            GenCliAction::Schema(
+              input_path~,
+              out_path~,
+              check_only=ctx.bool("check"),
+            ),
+          )
+        }
+        "eden" => {
+          let from_path = ctx.string("from").unwrap_or("")
+          let out_path = ctx.string("out").unwrap_or("")
+          if from_path.is_empty() || out_path.is_empty() {
+            return Err(
+              "ciallo-gen eden requires --from <openapi.json> and -o <output>",
+            )
+          }
+          let target = ctx.string("target").unwrap_or("ts")
+          if target != "ts" && target != "mbt" {
+            return Err(
+              "ciallo-gen eden: invalid --target '\{target}' (expected 'ts' or 'mbt')",
+            )
+          }
+          Ok(
+            GenCliAction::Eden(
+              from_path~,
+              target~,
+              out_path~,
+              check_only=ctx.bool("check"),
+            ),
+          )
+        }
+        "orm" => {
+          let input_path = ctx.arg("input").unwrap_or("")
+          let out_path = ctx.string("out").unwrap_or("")
+          if input_path.is_empty() || out_path.is_empty() {
+            return Err(
+              "ciallo-gen orm requires <input.mbt> and -o <output.orm_gen.mbt>",
+            )
+          }
+          Ok(
+            GenCliAction::Orm(
+              input_path~,
+              out_path~,
+              check_only=ctx.bool("check"),
+            ),
+          )
+        }
+        "wire" => {
+          let pkg_dir = ctx.arg("pkgDir").unwrap_or("")
+          let out_path = ctx.string("out").unwrap_or("")
+          if pkg_dir.is_empty() || out_path.is_empty() {
+            return Err(
+              "ciallo-gen wire requires <pkg-dir> and -o <output.wire_gen.mbt>",
+            )
+          }
+          Ok(
+            GenCliAction::Wire(
+              pkg_dir~,
+              out_path~,
+              check_only=ctx.bool("check"),
+            ),
+          )
+        }
+        other => Err("unknown ciallo-gen subcommand: \{other}")
+      }
+    }
+  }
+}
+
+///|
+async fn main {
+  @async.pause()
+  let raw_args = @env.args()
+  let user_argv = if raw_args.length() > 1 {
+    slice_from(raw_args, 1)
+  } else {
+    []
+  }
+  let action = match parse_gen_cli(user_argv) {
+    Ok(a) => a
+    Err(msg) => abort(msg)
+  }
+  match action {
+    PrintText(text) => println(text)
+    ProbeIo(dir~) => {
+      let entries = @fs.readdir(dir, sort=true)
+      let probe_path = "\{dir}/_ciallo_probe.tmp"
+      @fs.write_text(probe_path, "ciallo-wasm-probe:\{entries.length()}")
+      let content = @fs.read_text(probe_path)
+      @fs.remove(probe_path)
+      println(content)
+    }
+    Schema(input_path~, out_path~, check_only~) => {
+      let src = @fs.read_text(input_path)
+      let generated = @ciallo_gen.generate_schema_source(
+        src,
+        file_name=input_path,
+      ) catch {
+        err => abort("ciallo-gen schema error: \{Repr(err)}")
+      }
+      write_or_check(out_path, generated, check_only)
+    }
+    Eden(from_path~, target~, out_path~, check_only~) => {
+      let raw = @fs.read_text(from_path)
+      let parsed = @json.parse(raw)
+      let generated = if target == "mbt" {
+        @ciallo_gen.generate_eden_mbt(parsed) catch {
+          err => abort("ciallo-gen eden error: \{Repr(err)}")
+        }
+      } else {
+        @ciallo_gen.generate_eden_ts(parsed) catch {
+          err => abort("ciallo-gen eden error: \{Repr(err)}")
+        }
+      }
+      write_or_check(out_path, generated, check_only)
+    }
+    OrmIntrospect(from_path~, out_path~, check_only~) => {
       let raw = @fs.read_text(from_path)
       let snap : @migrate.SchemaSnapshot = @json.from_json(@json.parse(raw))
       let generated = @ciallo_gen.introspect_snapshot_to_mbt(snap)
       write_or_check(out_path, generated, check_only)
-    } else {
-      let mut input_path = ""
-      let mut out_path = ""
-      let mut check_only = false
-      let mut i = 2
-      while i < args.length() {
-        let a = args[i]
-        if (a == "-o" || a == "--out") && i + 1 < args.length() {
-          out_path = args[i + 1]
-          i = i + 2
-        } else if a == "--check" {
-          check_only = true
-          i = i + 1
-        } else if input_path.is_empty() {
-          input_path = a
-          i = i + 1
-        } else {
-          i = i + 1
-        }
-      }
-      if input_path.is_empty() || out_path.is_empty() {
-        abort("ciallo-gen orm requires <input.mbt> and -o <output.orm_gen.mbt>")
-      }
+    }
+    Orm(input_path~, out_path~, check_only~) => {
       let src = @fs.read_text(input_path)
       let generated = @ciallo_gen.generate_orm_source(src, file_name=input_path) catch {
         err => abort("ciallo-gen orm error: \{Repr(err)}")
       }
       write_or_check(out_path, generated, check_only)
     }
-  } else if cmd == "wire" {
-    let mut pkg_dir = ""
-    let mut out_path = ""
-    let mut check_only = false
-    let mut i = 2
-    while i < args.length() {
-      let a = args[i]
-      if (a == "-o" || a == "--out") && i + 1 < args.length() {
-        out_path = args[i + 1]
-        i = i + 2
-      } else if a == "--check" {
-        check_only = true
-        i = i + 1
-      } else if pkg_dir.is_empty() {
-        pkg_dir = a
-        i = i + 1
-      } else {
-        i = i + 1
-      }
-    }
-    if pkg_dir.is_empty() || out_path.is_empty() {
-      abort("ciallo-gen wire requires <pkg-dir> and -o <output.wire_gen.mbt>")
-    }
-    let entries = @fs.readdir(pkg_dir, sort=true)
-    let files : Array[(String, String)] = []
-    for name in entries {
-      if name.has_suffix(".mbt") {
-        let full = "\{pkg_dir}/\{name}"
-        let content = @fs.read_text(full)
-        files.push((name, content))
-      }
-    }
-    let generated = @ciallo_gen.generate_wire_source(files) catch {
-      err => abort("ciallo-gen wire error: \{Repr(err)}")
-    }
-    write_or_check(out_path, generated, check_only)
-  } else if cmd == "migrate" {
-    if args.length() < 3 {
-      abort(
-        "ciallo-gen migrate requires subcommand: diff | status | apply | down | verify | seed",
-      )
-    }
-    let sub = args[2]
-    if sub == "diff" {
-      let mut prev_path = ""
-      let mut schema_path = ""
-      let mut dialect_str = "pg"
-      let mut out_path = ""
-      let mut down_path = ""
-      let mut snapshot_out = ""
-      let mut check_only = false
-      let mut i = 3
-      while i < args.length() {
-        let a = args[i]
-        if a == "--prev" && i + 1 < args.length() {
-          prev_path = args[i + 1]
-          i = i + 2
-        } else if a == "--schema" && i + 1 < args.length() {
-          schema_path = args[i + 1]
-          i = i + 2
-        } else if a == "--dialect" && i + 1 < args.length() {
-          dialect_str = args[i + 1]
-          i = i + 2
-        } else if (a == "-o" || a == "--out") && i + 1 < args.length() {
-          out_path = args[i + 1]
-          i = i + 2
-        } else if a == "--down" && i + 1 < args.length() {
-          down_path = args[i + 1]
-          i = i + 2
-        } else if a == "--snapshot-out" && i + 1 < args.length() {
-          snapshot_out = args[i + 1]
-          i = i + 2
-        } else if a == "--check" {
-          check_only = true
-          i = i + 1
-        } else {
-          i = i + 1
+    Wire(pkg_dir~, out_path~, check_only~) => {
+      let entries = @fs.readdir(pkg_dir, sort=true)
+      let files : Array[(String, String)] = []
+      for name in entries {
+        if name.has_suffix(".mbt") {
+          let full = "\{pkg_dir}/\{name}"
+          let content = @fs.read_text(full)
+          files.push((name, content))
         }
       }
-      if schema_path.is_empty() || out_path.is_empty() {
-        abort(
-          "ciallo-gen migrate diff requires --schema <models.mbt> and -o <up.sql>",
-        )
+      let generated = @ciallo_gen.generate_wire_source(files) catch {
+        err => abort("ciallo-gen wire error: \{Repr(err)}")
       }
+      write_or_check(out_path, generated, check_only)
+    }
+    MigrateDiff(
+      prev_path~,
+      schema_path~,
+      dialect_str~,
+      out_path~,
+      down_path~,
+      snapshot_out~,
+      check_only~,
+    ) => {
       let prev_snap : @migrate.SchemaSnapshot = if prev_path.is_empty() {
         @migrate.SchemaSnapshot::empty()
       } else {
@@ -519,37 +855,8 @@ async fn main {
           check_only,
         )
       }
-    } else if sub == "status" ||
-      sub == "apply" ||
-      sub == "down" ||
-      sub == "verify" ||
-      sub == "seed" {
-      let mut dir_path = ""
-      let mut state_path = ".ciallo-migrate-state.json"
-      let mut dialect_str = "pg"
-      let mut steps : Int32 = 1
-      let mut i = 3
-      while i < args.length() {
-        let a = args[i]
-        if a == "--dir" && i + 1 < args.length() {
-          dir_path = args[i + 1]
-          i = i + 2
-        } else if a == "--state" && i + 1 < args.length() {
-          state_path = args[i + 1]
-          i = i + 2
-        } else if a == "--dialect" && i + 1 < args.length() {
-          dialect_str = args[i + 1]
-          i = i + 2
-        } else if a == "--steps" && i + 1 < args.length() {
-          steps = @string.parse_int(args[i + 1]) catch { _ => 1 }
-          i = i + 2
-        } else {
-          i = i + 1
-        }
-      }
-      if dir_path.is_empty() {
-        abort("ciallo-gen migrate \{sub} requires --dir <directory>")
-      }
+    }
+    MigrateLedger(sub~, dir_path~, state_path~, dialect_str~, steps~) => {
       let dialect = parse_dialect_arg(dialect_str)
       let mock = load_state_driver(state_path, dialect)
       if sub == "seed" {
@@ -598,10 +905,6 @@ async fn main {
           )
         }
       }
-    } else {
-      abort("unknown ciallo-gen migrate subcommand: \{sub}")
     }
-  } else {
-    abort("unknown ciallo-gen subcommand: \{cmd}")
   }
 }

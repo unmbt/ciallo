@@ -20,4 +20,5 @@ import {
   "unmbt/ciallo-orm@0.2.0",
   "unmbt/ciallo-migrate@0.2.0",
   "moonbitlang/parser@0.4.9",
+  "unmbt/cac@0.1.1",
 }

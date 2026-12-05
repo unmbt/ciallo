@@ -1,0 +1,31 @@
+import {
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/debug",
+  "moonbitlang/core/encoding/utf8",
+  "unmbt/ciallo-compress/codec" @compress_codec,
+  "unmbt/ciallo-ssr" @ssr,
+  "unmbt/ciallo-ssr-qjs" @ssr_qjs,
+  "unmbt/ciallo-static/vfs",
+}
+
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "unmbt/ciallo/core",
+  "unmbt/ciallo-compress/codec" @compress_codec,
+  "unmbt/ciallo-ssr" @ssr,
+  "unmbt/ciallo-ssr-qjs" @ssr_qjs,
+  "unmbt/ciallo-ssr-qjs/pack",
+  "unmbt/ciallo-static" @static,
+  "unmbt/ciallo-static/vfs",
+  "unmbt/webstd/http",
+} for "test"
+
+supported_targets = "-all+native"
+
+options(
+  "allow-experimental-packages": [
+    "moonbitlang/core/async",
+    "moonbitlang/core/async/fs",
+  ],
+)

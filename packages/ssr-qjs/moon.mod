@@ -8,9 +8,9 @@ repository = "https://github.com/unmbt/ciallo"
 
 license = "MIT"
 
-keywords = [ "ssr", "quickjs", "wintercg", "fullstack", "streaming", "ciallo" ]
+keywords = [ "ssr", "quickjs", "wintertc", "fullstack", "streaming", "ciallo" ]
 
-description = "Native QuickJS-NG WinterCG SSR engine (exclusive QjsWorker lease pool, host-accelerated Web APIs, single-lease AsyncLocalStorage, concurrent fetch microtask pump, streaming Body::stream_with_cleanup, dual-layer timeouts) for unmbt/ciallo"
+description = "Native QuickJS-NG WinterTC SSR engine (exclusive QjsWorker lease pool, host-accelerated Web APIs, single-lease AsyncLocalStorage, concurrent fetch microtask pump, streaming Body::stream_with_cleanup, dual-layer timeouts) for unmbt/ciallo"
 
 preferred_target = "native"
 
@@ -20,6 +20,9 @@ import {
   "unmbt/webstd@0.2.0",
   "unmbt/ciallo@0.3.0",
   "unmbt/ciallo-data@0.2.0",
+  "unmbt/ciallo-static@0.3.0",
+  "unmbt/ciallo-compress@0.3.0",
   "unmbt/ciallo-ssr@0.3.0",
   "unmbt/quickjs@0.4.0",
+  "unmbt/cac@0.1.1",
 }

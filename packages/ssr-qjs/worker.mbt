@@ -51,7 +51,7 @@ fn extract_runtime_helpers(
   let rt_obj = global.get_property(ctx, "__ciallo_runtime")
   if !rt_obj.is_object() {
     rt_obj.destroy()
-    return Err("__ciallo_runtime missing after WinterCG bootstrap")
+    return Err("__ciallo_runtime missing after WinterTC bootstrap")
   }
   let invoke_fetch = rt_obj.get_property(ctx, "invokeFetch")
   let take_pending_fetches = rt_obj.get_property(ctx, "takePendingFetches")
@@ -379,7 +379,7 @@ fn get_bootstrap_bytecode() -> Result[Bytes, String] {
     None =>
       match
         compile_script_bytecode_standalone(
-          wintercg_bootstrap_js, "<ciallo-wintercg-bootstrap>",
+          wintertc_bootstrap_js, "<ciallo-wintertc-bootstrap>",
         ) {
         Ok(bc) => {
           cached_bootstrap_bytecode.val = Some(bc)
@@ -423,11 +423,11 @@ fn QjsWorker::create(
 
   let boot_bc = match get_bootstrap_bytecode() {
     Ok(bc) => bc
-    Err(e) => return Err("WinterCG bootstrap compile failed: \{e}")
+    Err(e) => return Err("WinterTC bootstrap compile failed: \{e}")
   }
   match ctx.eval_bytecode(boot_bc, rom_data=true) {
     Ok(boot_val) => boot_val.destroy()
-    Err(e) => return Err("WinterCG bootstrap failed: \{e.message()}")
+    Err(e) => return Err("WinterTC bootstrap failed: \{e.message()}")
   }
 
   let helpers = match extract_runtime_helpers(ctx) {

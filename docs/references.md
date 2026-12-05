@@ -23,9 +23,9 @@
 3. **URL 与路由标准**：`URL`、`URLSearchParams`、`URLPattern`。
 4. **二进制与安全原语**：`Uint8Array` / `ArrayBuffer`、`Blob`、`File`、`FormData`、`TextEncoder`/`TextDecoder`、`Web Crypto API`、`AbortController`。
 
-### 1.3 标准化进程：从 WinterCG 到 WinterTC（ECMA-429）
+### 1.3 标准化进程：WinterTC（Ecma TC55 / ECMA-429）
 
-为补充浏览器标准在服务端场景的空白（如流式上传、服务端构造 `Response.json()` 等），Cloudflare、Deno、Node.js 等在 2022 年发起 W3C **WinterCG** 社区组；2024 年底至 2025 年初正式升级为 Ecma International **TC55 技术委员会（简称 WinterTC）**，与 TC39 平级。2025 年底发布的 **ECMA-429（Minimum common web API）** 正式确立了跨运行时必须支持的最小公共 Web API 集合，推动 Node.js、Bun、Deno 与边缘节点全面向同一套 HTTP 语义收口。
+为补充浏览器标准在服务端场景的空白（如流式上传、服务端构造 `Response.json()` 等），Cloudflare、Deno、Node.js 等联合推动了非浏览器 Web 运行时互操作标准化，并由 Ecma International **TC55 技术委员会（简称 WinterTC）**（与 TC39 平级）正式治理。2025 年底发布的 **ECMA-429（Minimum common web API）** 正式确立了跨运行时必须支持的最小公共 Web API 集合，推动 Node.js、Bun、Deno 与边缘节点全面向同一套 HTTP 语义收口。
 
 ---
 

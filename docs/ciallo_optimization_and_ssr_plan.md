@@ -55,7 +55,7 @@ AI 智能体在推进本文档中的任一阶段（`PHASE-1` ~ `PHASE-6`）时�
 - [x] **`PHASE-2`**：跨三端 SSR 编排核 `packages/ssr`（`unmbt/ciallo-ssr`，Tier 1，`native+js+wasm`）
 - [x] **`PHASE-3`**：纯 MoonBit 原生 SSR 引擎 `packages/ssr-rabbita`（`unmbt/ciallo-ssr-rabbita`，Tier 2，零 QuickJS 三端直出与水合）
 - [x] **`PHASE-4`**：QuickJS 现代框架 SSR 引擎 `packages/ssr-qjs`（`unmbt/ciallo-ssr-qjs`，Tier 2，`native` 独占租约池与异步微任务泵）
-- [ ] **`PHASE-5`**：单二进制 `.rodata` 字节码与预压缩资产打包 CLI `packages/ssr-qjs/cmd/ciallo-qjs-pack`
+- [x] **`PHASE-5`**：单二进制 `.rodata` 字节码与预压缩资产打包 CLI `packages/ssr-qjs/cmd/ciallo-qjs-pack`
 - [ ] **`PHASE-6`**：双轨全栈同源示例（`examples/fullstack-rabbita` + `examples/fullstack-ssr`）、三平台 CI 验收与 `moonset` 变更集登记
 
 ---
@@ -155,9 +155,9 @@ flowchart LR
 | `REQ-SSR-01` | `unmbt/ciallo-ssr` | 三段式请求分流（Stage 1 静态短路 + `api_prefixes` RFC 9457 保护 + `App::fallback` SSR 调度）与 `Prerender`/`Swr`/`Dynamic`/`Spa` 四模式路由匹配 | `Proposed` |
 | `REQ-SSR-02` | `unmbt/ciallo-ssr` | SWR 隐私防串号守卫（含私密请求/响应头或非 `200` 强制绕过 `KvStore`）+ `SingleFlight` 防缓存击穿 + `wait_until` 有界超时后台刷新 | `Proposed` |
 | `REQ-SSR-03` | `unmbt/ciallo-ssr` | 进程内零网络 `http://ciallo.internal` `loopback_fetch`（透传 `Cookie`/`Authorization`/W3C 子 Span，超 `max_loopback_depth` 触发递归熔断） | `Proposed` |
-| `REQ-SSR-04` | `unmbt/ciallo-ssr` | `--target js` 原生 `JsNativeModuleEngine`（ESM WinterCG `fetch` 零拷贝桥接）与跨三端开发态 `DevProxyEngine`（转发 Vite/Nuxt/Warren Dev Server） | `Proposed` |
+| `REQ-SSR-04` | `unmbt/ciallo-ssr` | `--target js` 原生 `JsNativeModuleEngine`（ESM WinterTC `fetch` 零拷贝桥接）与跨三端开发态 `DevProxyEngine`（转发 Vite/Nuxt/Warren Dev Server） | `Proposed` |
 | `REQ-SSR-05` | `unmbt/ciallo-ssr-rabbita` | 三端通用 `RabbitaPageEngine`（强类型 Props + 防 `</script>` 逃逸 JSON 注水 + `WARREN_*` 热重载注入）与 `native`/`wasm` `RabbitaAppEngine` Transcript 水合 | `Proposed` |
-| `REQ-SSR-06` | `unmbt/ciallo-ssr-qjs` | 单请求独占 `Lease[QjsWorker]` 池、宿主加速 WinterCG Bootstrap（含单租约 `AsyncLocalStorage`）、`TaskGroup` 并发 `fetch` 微任务泵、双层超时与脏实例重建 | `Proposed` |
+| `REQ-SSR-06` | `unmbt/ciallo-ssr-qjs` | 单请求独占 `Lease[QjsWorker]` 池、宿主加速 WinterTC Bootstrap（含单租约 `AsyncLocalStorage`）、`TaskGroup` 并发 `fetch` 微任务泵、双层超时与脏实例重建 | `Proposed` |
 | `REQ-SSR-07` | `unmbt/ciallo-ssr-qjs` | `cmd/ciallo-qjs-pack` 单二进制打包器（锁定同版本 `unmbt/quickjs` 产出 `rom_data=true` C 字节码常量数组，支持 `--assets-only` 生成 `.br`/`.gz` `MemoryAssetSource`） | `Proposed` |
 
 ---
@@ -351,7 +351,7 @@ pub fn DevProxyEngine::DevProxyEngine(
 pub impl SsrEngine for DevProxyEngine
 ```
 
-*(注：`--target js` 专属 `JsNativeModuleEngine` 通过 `#cfg(target="js")` 在 `packages/ssr/js_engine.mbt` 中暴露，直接桥接宿主 V8/Bun 原生 ESM WinterCG `fetch` 处理器。)*
+*(注：`--target js` 专属 `JsNativeModuleEngine` 通过 `#cfg(target="js")` 在 `packages/ssr/js_engine.mbt` 中暴露，直接桥接宿主 V8/Bun 原生 ESM WinterTC `fetch` 处理器。)*
 
 #### （3）两道核心安全不变量（Security Invariants）
 
@@ -428,13 +428,13 @@ sequenceDiagram
 #### （3）五大生产级硬化机制
 
 1. **单请求独占 `Lease[QjsWorker]` + `AsyncLocalStorage` 零串台**：
-   * 复用 `@pool.Pool[QjsWorker]`（默认 `pool_size = 4`）。同一时刻每个 `QjsWorker` 严格服务单个请求，使 `wintercg_bootstrap.js` 仅需约 30 行栈式 `AsyncLocalStorage` 即可作为 `node:async_hooks` 虚拟模块导出，100% 兼容 Nuxt `unctx` 与 Next/Vinext `headers()` / `cookies()`。
+   * 复用 `@pool.Pool[QjsWorker]`（默认 `pool_size = 4`）。同一时刻每个 `QjsWorker` 严格服务单个请求，使 `wintertc_bootstrap.js` 仅需约 30 行栈式 `AsyncLocalStorage` 即可作为 `node:async_hooks` 虚拟模块导出，100% 兼容 Nuxt `unctx` 与 Next/Vinext `headers()` / `cookies()`。
    * **同步 `cancel` 与异步 `Pool::release` 桥接**：`QjsSsrEngine` 实现 `@runtime.Lifecycle`（持有 `@aqueue.Queue[Lease[QjsWorker]]`，`kind=Unbounded`）。流式 `next_chunk` 读至 `EOF` 或异常时在异步闭包内直接 `pool.release(lease)`；若适配器触发同步 `cancel(reason)`，清理闭包同步调用 JS `AbortController.abort(reason)`、`lease.mark_tainted()`，并通过 `release_queue.try_put(lease)` 交由 `run_background` 回收协程（若 `Lifecycle` 未启动则回退 `ctx.exec_ctx().wait_until(() => pool.release(lease))`），保证 `PoolStats.in_use` 100% 归零无泄漏。
 2. **双层超时拆分与脏实例有序销毁**：
    * **内层同步 CPU 中断**：仅在每次进入 C 栈执行 JS（`entry.fetch` 首调、每轮 `execute_pending_job`、`reader.read()`）前调用 `Runtime::update_stack_top()` 与 `InterruptFlag::set_timeout_ms(max_cpu_slice_ms.to_uint64())`（默认 `500ms`），返回 MoonBit 挂起等待 I/O 前立即 `clear_timeout()`。
    * **外层全链路墙钟限时**：整次 `render` 包裹 `@async.with_timeout_opt(max_render_wall_ms, ...)`（默认 `5000ms`）。
    * **脏实例回收顺序铁律**：一旦触发 CPU 中断、超过 `Runtime::set_memory_limit(max_memory_bytes.to_uint64())`（默认 `64 MiB`）或流中途 `cancel`，立即调用 `lease.mark_tainted()`；连接池 `close` 回调严格按 **`Value::destroy() -> Context::destroy() -> Runtime::destroy()`** 顺序销毁，绝不触发 QuickJS GC 引用计数断言崩溃。
-3. **宿主加速版 WinterCG Bootstrap（Host-Accelerated Runtime）**：
+3. **宿主加速版 WinterTC Bootstrap（Host-Accelerated Runtime）**：
    * JS 层仅提供薄类外壳（`Headers`、`Request`、`Response`、`URL`、`URLSearchParams`、`TextEncoder`/`TextDecoder`、`ReadableStream`/`TransformStream`、`AbortController`、`crypto.subtle` 子集），底层重计算经 `Context::define_function` 直接回调 `unmbt/webstd` 原生 UTF-8、`@url.Url::parse`、CSPRNG 与 SHA-256/HMAC。
 4. **单二进制 `.rodata` 零拷贝字节码打包器 `cmd/ciallo-qjs-pack`**：
    * 置于 `packages/ssr-qjs/cmd/ciallo-qjs-pack`（`pkgtype(kind: "executable")`），与运行时严格锁定同一版本 `unmbt/quickjs`。
@@ -653,7 +653,7 @@ pub fn worker_fetch(
   * 本地 `unmbt/quickjs` 仓库（`E:\project\moonbit\justjavac\moonbit-quickjs`，`unmbt/release` 分支）下的 `moon.mod` 与 `src/core/pkg.generated.mbti`（若开发途中需扩展或调整 QuickJS C FFI 绑定，直接按 `0.3` 节流程修改 `unmbt/release` 分支并发测试包后更新依赖继续推进）
 * **原子任务清单**：
   - [x] `TASK-4.1`：**脚手架与 `declare` 契约落盘** — 创建 `packages/ssr-qjs`（`unmbt/ciallo-ssr-qjs`，`supported_targets = "-all+native"`），登记 `moon.work` 与 `.changeset/config.json`，落盘 `QjsPoolOptions`、`EmbeddedQjsBundle`、`QjsSsrEngine` 契约并通过 `--target native` 桩检查。
-  - [x] `TASK-4.2`：**编写宿主加速版 `wintercg_bootstrap.js`** — 实现轻量标准类外壳（`Headers`、`Request`、`Response`、`URL`、`URLSearchParams`、`TextEncoder`/`TextDecoder`、`ReadableStream`/`TransformStream`、`AbortController`、`crypto`）回调 `webstd` 原生函数，并内置单租约独占版 `node:async_hooks`（`AsyncLocalStorage`）虚拟模块。
+  - [x] `TASK-4.2`：**编写宿主加速版 `wintertc_bootstrap.js`** — 实现轻量标准类外壳（`Headers`、`Request`、`Response`、`URL`、`URLSearchParams`、`TextEncoder`/`TextDecoder`、`ReadableStream`/`TransformStream`、`AbortController`、`crypto`）回调 `webstd` 原生函数，并内置单租约独占版 `node:async_hooks`（`AsyncLocalStorage`）虚拟模块。
   - [x] `TASK-4.3`：**实现 `QjsWorker` 租约池、微任务事件泵与并发 `fetch` 扇出** — 基于 `@pool.Pool[QjsWorker]` 封装独占租约；实现 `pending_fetches` 批量提取 + `@async.with_task_group` 并发 `loopback_fetch` 泵送；严格按 `Value -> Context -> Runtime` 顺序编写脏实例销毁钩子。
   - [x] `TASK-4.4`：**实现流式 `ReadableStream` 桥接与 `@aqueue.Queue` 异步回收闭环** — 对接 `Body::stream_with_cleanup`：正常 `EOF`/异常在异步 `next_chunk` 内直调 `pool.release(lease)`；同步 `cancel` 触发 `AbortController.abort` + `lease.mark_tainted()` 并经 `@aqueue.Queue` 投递至 `QjsSsrEngine` 的 `Lifecycle::run_background` 协程回收（无调度器时回退 `exec_ctx.wait_until`）。
   - [x] `TASK-4.5`：**双层超时、故障注入单测与 `SKILL.md`** — 落地单步同步 CPU `InterruptFlag`（`500ms`）+ 全链路异步 `@async.with_timeout_opt`（`5000ms`）；在 `ssr_qjs_test.mbt` 完成 `while(true){}` 死循环中断、`new Array(1e8)` OOM 隔离、`Promise.all` 并发内调、`AsyncLocalStorage` 20 并发零串台、以及流式断连 `PoolStats.in_use == 0` 必测用例；编写 `packages/ssr-qjs/SKILL.md`。
@@ -671,8 +671,8 @@ pub fn worker_fetch(
   * [`packages/kit-static/pkg.generated.mbti`](../packages/kit-static/pkg.generated.mbti)、[`packages/kit-compress/pkg.generated.mbti`](../packages/kit-compress/pkg.generated.mbti)
   * `E:\project\moonbit\justjavac\moonbit-quickjs`（`unmbt/release` 分支）：核对 `Context::compile`、`Context::write_object_bytecode` 与 `Runtime::set_bytecode_module_loader(..., rom_data=true)` 行为，如需定制 C 数组/ROM 常量池加载接口直接在该分支演进并发测试包
 * **原子任务清单**：
-  - [ ] `TASK-5.1`：**实现 ESM 模块树预编译与 `rom_data=true` 字节码生成** — 在 `packages/ssr-qjs/cmd/ciallo-qjs-pack`（`pkgtype(kind: "executable")`，锁定同包 `unmbt/quickjs` 版本）实现扫描 `.mjs`/`.js` 目录，编译输出只读字节码与 `EmbeddedQjsBundle` 绑定代码，并在 `QjsSsrEngine::from_embedded` 验证多 Worker 共享零拷贝加载。
-  - [ ] `TASK-5.2`：**实现 `--assets-only` 预压缩静态资产代码生成与 `--check` 模式** — 支持扫描前端静态产物目录（含 Rabbita `client.js` 或 Vite/Nuxt `public`），计算强 `ETag` 与 `.gz` 预压缩载荷（及识别已有 `.br` 伴生文件），输出确定性排序的 `MemoryAssetSource` `.mbt` 文件，并支持 `--check` CI 防漂移校验。
+  - [x] `TASK-5.1`：**实现 ESM 模块树预编译与 `rom_data=true` 字节码生成** — 在 `packages/ssr-qjs/cmd/ciallo-qjs-pack`（`pkgtype(kind: "executable")`，锁定同包 `unmbt/quickjs` 版本）实现扫描 `.mjs`/`.js` 目录，编译输出只读字节码与 `EmbeddedQjsBundle` 绑定代码，并在 `QjsSsrEngine::from_embedded` 验证多 Worker 共享零拷贝加载。
+  - [x] `TASK-5.2`：**实现 `--assets-only` 预压缩静态资产代码生成与 `--check` 模式** — 支持扫描前端静态产物目录（含 Rabbita `client.js` 或 Vite/Nuxt `public`），计算强 `ETag` 与 `.gz` 预压缩载荷（及识别已有 `.br` 伴生文件），输出确定性排序的 `MemoryAssetSource` `.mbt` 文件，并支持 `--check` CI 防漂移校验。
 * **阶段验收门禁（Gate 5）**：
   * `moon -C packages/ssr-qjs build --target native` 与打包往返集成测试（打包 -> `from_embedded` 渲染 -> `--check` 幂等比对）全部通过；
   * 回写 `REQ-SSR-07` 状态。
@@ -687,7 +687,7 @@ pub fn worker_fetch(
   * [`.github/workflows/`](../.github/workflows/)
 * **原子任务清单**：
   - [ ] `TASK-6.1`：**构建 `examples/fullstack-rabbita`（`private = true`）** — 验证 Rabbita 纯 MoonBit 全栈应用在 `native` 单二进制、`js`（CF Workers / Bun）与 `wasm`（WASI P2）三端共享 `#ciallo.schema` API、SWR 缓存与客户端水合。
-  - [ ] `TASK-6.2`：**构建 `examples/fullstack-ssr`（`private = true`）** — 验证现代前端 WinterCG 产物（含 Streaming Suspense 与 `eden --target ts` `http://ciallo.internal` 内调）在 Native QuickJS 字节码池与 JS 原生 `JsNativeModuleEngine` 同源运行。
+  - [ ] `TASK-6.2`：**构建 `examples/fullstack-ssr`（`private = true`）** — 验证现代前端 WinterTC 产物（含 Streaming Suspense 与 `eden --target ts` `http://ciallo.internal` 内调）在 Native QuickJS 字节码池与 JS 原生 `JsNativeModuleEngine` 同源运行。
   - [ ] `TASK-6.3`：**基准测试与全仓门禁闭环** — 新增 `moon bench` 基准用例验证冷启动与直出延迟；运行全仓四目标 `moon check --deny-warn`、`moon fmt --check`、`moon info`、全量 `moon test`（Native + Node + Bun + Wasm）。
   - [ ] `TASK-6.4`：**`moonset` 变更集与发布拓扑预演** — 生成 `.changeset/*.md` 记录 `webstd`、`ciallo` 及 3 个新增 SSR 公开模块变更，执行 `moonset doctor`、`moonset status --verbose` 与 `moonset publish --dry-run` 确保 30 个公开模块 DAG 拓扑顺序无误。
 * **阶段验收门禁（Gate 6）**：

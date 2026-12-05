@@ -6,7 +6,7 @@
 
 ## 1. 背景与决策动机
 
-在 `v0.1` ~ `v0.3`（27 个公开模块 + 3 个私有示例）全面验收后，为使 `unmbt/ciallo` 具备全栈同构 SSR 交付能力——同时服务 **轨道 A（纯 MoonBit 声明式 UI 框架 [`moonbit-community/rabbita`](https://github.com/moonbit-community/rabbita)）** 与 **轨道 B（React/Next-Vinext、Vue/Nuxt 4、SvelteKit、SolidStart 等现代前端 WinterCG 产物）**——并覆盖 `native`、`js`、`wasm`（WASI P2）三端运行环境，架构审计暴露出 5 处必须先行收敛的底座隐患（`GAP-01` ~ `GAP-05`）：
+在 `v0.1` ~ `v0.3`（27 个公开模块 + 3 个私有示例）全面验收后，为使 `unmbt/ciallo` 具备全栈同构 SSR 交付能力——同时服务 **轨道 A（纯 MoonBit 声明式 UI 框架 [`moonbit-community/rabbita`](https://github.com/moonbit-community/rabbita)）** 与 **轨道 B（React/Next-Vinext、Vue/Nuxt 4、SvelteKit、SolidStart 等现代前端 WinterTC 产物）**——并覆盖 `native`、`js`、`wasm`（WASI P2）三端运行环境，架构审计暴露出 5 处必须先行收敛的底座隐患（`GAP-01` ~ `GAP-05`）：
 
 1. **缺少一等公民 `App::fallback`（`GAP-01`）**：将页面渲染挂载在 Stage 1 `on_request` 会绕过路由匹配与 Stage 3/4 鉴权/Session/CSRF 钩子；而使用 `GET /*` 通配路由既会在对 `POST /api/users` 误发 `GET` 时吞掉 `405 Method Not Allowed`，又无法匹配根路径 `/`。
 2. **流式响应生命周期提前释放（`GAP-02`）**：`App::fetch` 顶部的 `defer ctx.run_cleanups()` 在返回 `Body::Stream` 瞬间即触发，若 Streaming SSR（如 React `<Suspense>`）依赖 `ctx.on_cleanup` 归还独占 `QjsWorker` 租约，会导致流未读完即被回收重入。
@@ -41,7 +41,7 @@
 | :--- | :--- | :--- | :--- |
 | **`unmbt/ciallo-ssr`** | `packages/ssr` | Tier 1（`-all+native+js+wasm`） | 跨三端 SSR 编排核：`SsrEngine` Trait、`SsrBundle`（Stage 1 静态短路 + `api_prefixes` RFC 9457 保护 + `App::fallback` 调度）、防串号 SWR（`KvStore` + `SingleFlight` + `wait_until` 有界超时刷新）、`http://ciallo.internal` 零网络内调与递归熔断、`DevProxyEngine` 及 `#cfg(target="js")` `JsNativeModuleEngine`。**零第三方依赖、零 QuickJS** |
 | **`unmbt/ciallo-ssr-rabbita`** | `packages/ssr-rabbita` | Tier 2（`-all+native+js+wasm`） | 纯 MoonBit 原生 SSR 引擎：三端通用 `RabbitaPageEngine`（强类型异步 Loader + HTML-Safe `<`/`>`/`&`/`U+2028`/`U+2029` 转义 JSON 注水 + `WARREN_*` 热重载注入）与 `#cfg(not(target="js"))` `RabbitaAppEngine` Transcript 水合。**严禁引入 `rabbita/server` 或外部 `moonbitlang/async`** |
-| **`unmbt/ciallo-ssr-qjs`** | `packages/ssr-qjs` | Tier 2（`-all+native`） | 基于 `unmbt/quickjs` 的现代前端 WinterCG 引擎：独占 `Pool[QjsWorker]` + 单租约 `AsyncLocalStorage`、`TaskGroup` 并发 `fetch` 微任务泵、`Body::stream_with_cleanup` + `@aqueue.Queue` 异步回收闭环、双层超时（500ms CPU `InterruptFlag` + 5000ms 墙钟）、`Value -> Context -> Runtime` 脏实例销毁顺序，以及同包锁定版本的 `cmd/ciallo-qjs-pack` 单二进制 `.rodata` 字节码与静态资产打包 CLI |
+| **`unmbt/ciallo-ssr-qjs`** | `packages/ssr-qjs` | Tier 2（`-all+native`） | 基于 `unmbt/quickjs` 的现代前端 WinterTC 引擎：独占 `Pool[QjsWorker]` + 单租约 `AsyncLocalStorage`、`TaskGroup` 并发 `fetch` 微任务泵、`Body::stream_with_cleanup` + `@aqueue.Queue` 异步回收闭环、双层超时（500ms CPU `InterruptFlag` + 5000ms 墙钟）、`Value -> Context -> Runtime` 脏实例销毁顺序，以及同包锁定版本的 `cmd/ciallo-qjs-pack` 单二进制 `.rodata` 字节码与静态资产打包 CLI |
 
 ### 2.3 词法挂载顺序与安全红线
 

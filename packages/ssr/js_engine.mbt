@@ -1,5 +1,5 @@
 ///|
-/// Opaque JS WinterCG Fetch handler: either a function `(req, env, ctx) => Response | Promise<Response>`
+/// Opaque JS WinterTC Fetch handler: either a function `(req, env, ctx) => Response | Promise<Response>`
 /// or a module object `{ fetch(req, env, ctx): Response | Promise<Response> }`.
 #external
 pub type JsFetchHandler
@@ -182,7 +182,7 @@ async fn webstd_resp_to_js_native(resp : @http.Response) -> JsNativeResponse {
 }
 
 ///|
-/// Native JS/Edge SSR engine directly invoking a host V8/Bun/CF Workers ESM WinterCG `fetch` handler
+/// Native JS/Edge SSR engine directly invoking a host V8/Bun/CF Workers ESM WinterTC `fetch` handler
 /// with zero JSON serialization overhead and `FixedArray`/`Bytes` FFI boundaries.
 pub struct JsNativeModuleEngine {
   priv handler : JsFetchHandler

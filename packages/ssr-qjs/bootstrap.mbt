@@ -7,11 +7,11 @@ let node_async_hooks_esm_source : String =
   #|
 
 ///|
-/// Host-accelerated WinterCG bootstrap script evaluated once per `QjsWorker` initialization
+/// Host-accelerated WinterTC bootstrap script evaluated once per `QjsWorker` initialization
 /// (precompiled once to QuickJS bytecode and mounted with `rom_data=true`).
 /// Snapshots and freezes all host callbacks into a private closure and deletes
 /// `globalThis.__ciallo_host` immediately so user scripts cannot tamper with host functions.
-let wintercg_bootstrap_js : String =
+let wintertc_bootstrap_js : String =
   #|(function () {
   #|  const rawHost = globalThis.__ciallo_host;
   #|  const host = Object.freeze({

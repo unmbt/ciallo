@@ -1,5 +1,5 @@
 ///|
-async test "REQ-SSR-06: ESM modules, host-accelerated WinterCG APIs, cookies, and rom_data embedded bytecode" {
+async test "REQ-SSR-06: ESM modules, host-accelerated WinterTC APIs, cookies, and rom_data embedded bytecode" {
   let helper_js =
     #|export function formatBadge(name, digestHex) {
     #|  return `<span data-hash="${digestHex.slice(0, 8)}">${name}</span>`;

@@ -1,0 +1,89 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-ssr-qjs/pack"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/ciallo-ssr-qjs",
+  "unmbt/ciallo-static/vfs",
+}
+
+// Values
+pub fn generate_assets_mbt(Array[@vfs.EmbeddedAsset], options? : AssetsPackOptions) -> String raise PackError
+
+pub fn generate_qjs_bundle_code(@ciallo-ssr-qjs.EmbeddedQjsBundle, options? : EsmPackOptions) -> GeneratedQjsBundle raise PackError
+
+pub async fn pack_assets_dir(dir~ : String, options? : AssetsPackOptions) -> GeneratedAssets raise PackError
+
+pub fn pack_assets_from_map(files~ : Map[String, Bytes], options? : AssetsPackOptions) -> GeneratedAssets raise PackError
+
+pub async fn pack_esm_dir(dir~ : String, options? : EsmPackOptions) -> GeneratedQjsBundle raise PackError
+
+pub fn pack_esm_sources(modules~ : Map[String, String], options? : EsmPackOptions) -> GeneratedQjsBundle raise PackError
+
+pub async fn write_or_check_file(path~ : String, content~ : String, check_only? : Bool) -> Bool raise PackError
+
+// Errors
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) suberror PackError {
+  InvalidArgument(String)
+  IoError(String)
+  CompileFailed(specifier~ : String, message~ : String)
+  EntryNotFound(String)
+  EmptyInput(String)
+  DriftDetected(path~ : String, reason~ : String)
+}
+pub fn PackError::to_repr(Self) -> @debug.Repr
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct AssetsPackOptions {
+  fn_name : String
+  static_alias : String
+  precompress_gzip : Bool
+  min_gzip_bytes : Int32
+  max_file_bytes : Int64
+}
+pub fn AssetsPackOptions::AssetsPackOptions(fn_name? : String, static_alias? : String, precompress_gzip? : Bool, min_gzip_bytes? : Int32, max_file_bytes? : Int64) -> Self
+pub fn AssetsPackOptions::to_repr(Self) -> @debug.Repr
+
+#derive(Eq, @debug.Debug)
+pub(all) struct EsmPackOptions {
+  entry_specifier : String?
+  fn_name : String
+  qjs_alias : String
+  c_symbol_prefix : String?
+  max_file_bytes : Int64
+}
+pub fn EsmPackOptions::EsmPackOptions(entry_specifier? : String, fn_name? : String, qjs_alias? : String, c_symbol_prefix? : String, max_file_bytes? : Int64) -> Self
+pub fn EsmPackOptions::to_repr(Self) -> @debug.Repr
+
+pub(all) struct GeneratedAssets {
+  assets : Array[@vfs.EmbeddedAsset]
+  summaries : Array[PackedAssetSummary]
+  mbt_source : String
+}
+
+pub(all) struct GeneratedQjsBundle {
+  entry_specifier : String
+  module_count : Int32
+  total_bytecode_bytes : Int64
+  mbt_source : String
+  c_source : String?
+  bundle : @ciallo-ssr-qjs.EmbeddedQjsBundle
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PackedAssetSummary {
+  path : String
+  content_type : String
+  etag : String
+  raw_bytes : Int32
+  br_bytes : Int32?
+  gzip_bytes : Int32?
+}
+pub fn PackedAssetSummary::to_repr(Self) -> @debug.Repr
+
+// Type aliases
+
+// Traits

@@ -63,7 +63,7 @@ extern "js" fn js_read_bg_flag() -> Bool =
   #| () => Boolean(globalThis.__cialloJsSsrBg)
 
 ///|
-async test "REQ-SSR-04 (js): JsNativeModuleEngine bridges WinterCG ESM module, streaming body, multi Set-Cookie, loopback, and waitUntil" {
+async test "REQ-SSR-04 (js): JsNativeModuleEngine bridges WinterTC ESM module, streaming body, multi Set-Cookie, loopback, and waitUntil" {
   let mod_engine = @ssr.JsNativeModuleEngine::from_esm_handler(
     js_make_test_module_handler(),
   )
