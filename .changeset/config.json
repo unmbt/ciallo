@@ -37,7 +37,8 @@
       "unmbt/ciallo-mcp",
       "unmbt/ciallo-wasi",
       "unmbt/ciallo-ssr",
-      "unmbt/ciallo-ssr-rabbita"
+      "unmbt/ciallo-ssr-rabbita",
+      "unmbt/ciallo-ssr-qjs"
     ]
   ],
   "privatePackages": {

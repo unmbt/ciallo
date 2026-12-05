@@ -54,7 +54,7 @@ AI 智能体在推进本文档中的任一阶段（`PHASE-1` ~ `PHASE-6`）时�
 - [x] **`PHASE-1`**：前置底座收敛与 `ADR-017` 落盘（修复 `GAP-01` ~ `GAP-05` 全部 5 处深水区隐患）
 - [x] **`PHASE-2`**：跨三端 SSR 编排核 `packages/ssr`（`unmbt/ciallo-ssr`，Tier 1，`native+js+wasm`）
 - [x] **`PHASE-3`**：纯 MoonBit 原生 SSR 引擎 `packages/ssr-rabbita`（`unmbt/ciallo-ssr-rabbita`，Tier 2，零 QuickJS 三端直出与水合）
-- [ ] **`PHASE-4`**：QuickJS 现代框架 SSR 引擎 `packages/ssr-qjs`（`unmbt/ciallo-ssr-qjs`，Tier 2，`native` 独占租约池与异步微任务泵）
+- [x] **`PHASE-4`**：QuickJS 现代框架 SSR 引擎 `packages/ssr-qjs`（`unmbt/ciallo-ssr-qjs`，Tier 2，`native` 独占租约池与异步微任务泵）
 - [ ] **`PHASE-5`**：单二进制 `.rodata` 字节码与预压缩资产打包 CLI `packages/ssr-qjs/cmd/ciallo-qjs-pack`
 - [ ] **`PHASE-6`**：双轨全栈同源示例（`examples/fullstack-rabbita` + `examples/fullstack-ssr`）、三平台 CI 验收与 `moonset` 变更集登记
 
@@ -652,11 +652,11 @@ pub fn worker_fetch(
   * [`packages/adapter-native/server.mbt`](../packages/adapter-native/server.mbt)
   * 本地 `unmbt/quickjs` 仓库（`E:\project\moonbit\justjavac\moonbit-quickjs`，`unmbt/release` 分支）下的 `moon.mod` 与 `src/core/pkg.generated.mbti`（若开发途中需扩展或调整 QuickJS C FFI 绑定，直接按 `0.3` 节流程修改 `unmbt/release` 分支并发测试包后更新依赖继续推进）
 * **原子任务清单**：
-  - [ ] `TASK-4.1`：**脚手架与 `declare` 契约落盘** — 创建 `packages/ssr-qjs`（`unmbt/ciallo-ssr-qjs`，`supported_targets = "-all+native"`），登记 `moon.work` 与 `.changeset/config.json`，落盘 `QjsPoolOptions`、`EmbeddedQjsBundle`、`QjsSsrEngine` 契约并通过 `--target native` 桩检查。
-  - [ ] `TASK-4.2`：**编写宿主加速版 `wintercg_bootstrap.js`** — 实现轻量标准类外壳（`Headers`、`Request`、`Response`、`URL`、`URLSearchParams`、`TextEncoder`/`TextDecoder`、`ReadableStream`/`TransformStream`、`AbortController`、`crypto`）回调 `webstd` 原生函数，并内置单租约独占版 `node:async_hooks`（`AsyncLocalStorage`）虚拟模块。
-  - [ ] `TASK-4.3`：**实现 `QjsWorker` 租约池、微任务事件泵与并发 `fetch` 扇出** — 基于 `@pool.Pool[QjsWorker]` 封装独占租约；实现 `pending_fetches` 批量提取 + `@async.with_task_group` 并发 `loopback_fetch` 泵送；严格按 `Value -> Context -> Runtime` 顺序编写脏实例销毁钩子。
-  - [ ] `TASK-4.4`：**实现流式 `ReadableStream` 桥接与 `@aqueue.Queue` 异步回收闭环** — 对接 `Body::stream_with_cleanup`：正常 `EOF`/异常在异步 `next_chunk` 内直调 `pool.release(lease)`；同步 `cancel` 触发 `AbortController.abort` + `lease.mark_tainted()` 并经 `@aqueue.Queue` 投递至 `QjsSsrEngine` 的 `Lifecycle::run_background` 协程回收（无调度器时回退 `exec_ctx.wait_until`）。
-  - [ ] `TASK-4.5`：**双层超时、故障注入单测与 `SKILL.md`** — 落地单步同步 CPU `InterruptFlag`（`500ms`）+ 全链路异步 `@async.with_timeout_opt`（`5000ms`）；在 `ssr_qjs_test.mbt` 完成 `while(true){}` 死循环中断、`new Array(1e8)` OOM 隔离、`Promise.all` 并发内调、`AsyncLocalStorage` 20 并发零串台、以及流式断连 `PoolStats.in_use == 0` 必测用例；编写 `packages/ssr-qjs/SKILL.md`。
+  - [x] `TASK-4.1`：**脚手架与 `declare` 契约落盘** — 创建 `packages/ssr-qjs`（`unmbt/ciallo-ssr-qjs`，`supported_targets = "-all+native"`），登记 `moon.work` 与 `.changeset/config.json`，落盘 `QjsPoolOptions`、`EmbeddedQjsBundle`、`QjsSsrEngine` 契约并通过 `--target native` 桩检查。
+  - [x] `TASK-4.2`：**编写宿主加速版 `wintercg_bootstrap.js`** — 实现轻量标准类外壳（`Headers`、`Request`、`Response`、`URL`、`URLSearchParams`、`TextEncoder`/`TextDecoder`、`ReadableStream`/`TransformStream`、`AbortController`、`crypto`）回调 `webstd` 原生函数，并内置单租约独占版 `node:async_hooks`（`AsyncLocalStorage`）虚拟模块。
+  - [x] `TASK-4.3`：**实现 `QjsWorker` 租约池、微任务事件泵与并发 `fetch` 扇出** — 基于 `@pool.Pool[QjsWorker]` 封装独占租约；实现 `pending_fetches` 批量提取 + `@async.with_task_group` 并发 `loopback_fetch` 泵送；严格按 `Value -> Context -> Runtime` 顺序编写脏实例销毁钩子。
+  - [x] `TASK-4.4`：**实现流式 `ReadableStream` 桥接与 `@aqueue.Queue` 异步回收闭环** — 对接 `Body::stream_with_cleanup`：正常 `EOF`/异常在异步 `next_chunk` 内直调 `pool.release(lease)`；同步 `cancel` 触发 `AbortController.abort` + `lease.mark_tainted()` 并经 `@aqueue.Queue` 投递至 `QjsSsrEngine` 的 `Lifecycle::run_background` 协程回收（无调度器时回退 `exec_ctx.wait_until`）。
+  - [x] `TASK-4.5`：**双层超时、故障注入单测与 `SKILL.md`** — 落地单步同步 CPU `InterruptFlag`（`500ms`）+ 全链路异步 `@async.with_timeout_opt`（`5000ms`）；在 `ssr_qjs_test.mbt` 完成 `while(true){}` 死循环中断、`new Array(1e8)` OOM 隔离、`Promise.all` 并发内调、`AsyncLocalStorage` 20 并发零串台、以及流式断连 `PoolStats.in_use == 0` 必测用例；编写 `packages/ssr-qjs/SKILL.md`。
 * **阶段验收门禁（Gate 4）**：
   * `moon -C packages/ssr-qjs check --target native --deny-warn` 与 `moon -C packages/ssr-qjs test --target native` 全绿；
   * 回写 `REQ-SSR-06` 状态。

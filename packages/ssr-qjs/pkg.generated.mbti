@@ -1,0 +1,62 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-ssr-qjs"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/ciallo-data/pool",
+  "unmbt/ciallo-ssr",
+  "unmbt/ciallo/runtime",
+  "unmbt/webstd/http",
+}
+
+// Values
+pub fn compile_esm_bundle(entry_specifier~ : String, modules~ : Map[String, String]) -> EmbeddedQjsBundle raise @ciallo-ssr.SsrError
+
+// Errors
+
+// Types and methods
+pub(all) struct EmbeddedModuleEntry {
+  specifier : String
+  bytecode : Bytes
+}
+
+pub(all) struct EmbeddedQjsBundle {
+  entry_specifier : String
+  modules : Array[EmbeddedModuleEntry]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct QjsPoolOptions {
+  pool_size : Int32
+  min_idle : Int32
+  acquire_timeout_ms : Int32
+  max_cpu_slice_ms : Int32
+  max_render_wall_ms : Int32
+  max_memory_bytes : Int64
+  max_stack_bytes : Int64
+  allow_external_fetch : Bool
+}
+pub fn QjsPoolOptions::QjsPoolOptions(pool_size? : Int32, min_idle? : Int32, acquire_timeout_ms? : Int32, max_cpu_slice_ms? : Int32, max_render_wall_ms? : Int32, max_memory_bytes? : Int64, max_stack_bytes? : Int64, allow_external_fetch? : Bool) -> Self
+pub fn QjsPoolOptions::to_repr(Self) -> @debug.Repr
+
+pub struct QjsSsrEngine {
+  // private fields
+}
+pub async fn QjsSsrEngine::check(Self) -> @runtime.HealthStatus
+pub fn QjsSsrEngine::check_name(Self) -> String
+pub fn QjsSsrEngine::engine_name(Self) -> String
+pub fn QjsSsrEngine::from_embedded(bundle~ : EmbeddedQjsBundle, options? : QjsPoolOptions, external_http_client? : &@runtime.HttpClient) -> Self
+pub fn QjsSsrEngine::from_esm_sources(entry_specifier~ : String, modules~ : Map[String, String], options? : QjsPoolOptions, external_http_client? : &@runtime.HttpClient) -> Self
+pub fn QjsSsrEngine::lifecycle_name(Self) -> String
+pub async fn QjsSsrEngine::on_start(Self) -> Unit
+pub async fn QjsSsrEngine::on_stop(Self) -> Unit
+pub fn QjsSsrEngine::pool_stats(Self) -> @pool.PoolStats
+pub async fn QjsSsrEngine::render(Self, @http.Request, @ciallo-ssr.SsrRenderContext) -> @http.Response raise @ciallo-ssr.SsrError
+pub async fn QjsSsrEngine::run_background(Self) -> Unit
+pub impl @ciallo-ssr.SsrEngine for QjsSsrEngine
+pub impl @runtime.HealthCheck for QjsSsrEngine
+pub impl @runtime.Lifecycle for QjsSsrEngine
+
+// Type aliases
+
+// Traits

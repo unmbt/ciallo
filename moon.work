@@ -28,6 +28,7 @@ members = [
   "./packages/adapter-wasi",
   "./packages/ssr",
   "./packages/ssr-rabbita",
+  "./packages/ssr-qjs",
   "./examples/shared-api",
   "./examples/native-server",
   "./examples/cf-worker",

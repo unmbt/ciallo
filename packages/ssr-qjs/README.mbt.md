@@ -1,0 +1,11 @@
+# unmbt/ciallo-ssr-qjs
+
+Native (`--target native`) QuickJS-NG WinterCG SSR engine for [`unmbt/ciallo`](https://github.com/unmbt/ciallo) backed by `unmbt/quickjs`.
+
+## Key Capabilities
+
+- **Single-request-exclusive `Pool[QjsWorker]` + `AsyncLocalStorage`**: reuses `@pool.Pool[QjsWorker]` so each worker strictly serves one HTTP request at a time, providing virtual `"node:async_hooks"` (`AsyncLocalStorage`) with zero cross-request leakage and per-fetch/timer/stream snapshot propagation.
+- **Host-accelerated WinterCG runtime (sealed against tampering)**: `Headers`, `Request`, `Response`, `URL`, `URLSearchParams`, `TextEncoder`/`TextDecoder`, `ReadableStream`/`WritableStream`/`TransformStream`, `AbortController`/`AbortSignal`, `btoa`/`atob`, `crypto` (`getRandomValues`, `randomUUID`, `subtle.digest` SHA-256/512, HMAC-SHA256) delegate heavy operations directly to native MoonBit `unmbt/webstd` and OS CSPRNG callbacks; internal host bridges are frozen and deleted from `globalThis` before user modules run.
+- **Concurrent `fetch()` microtask pump**: drains queued JS `fetch()` calls concurrently via `@async.with_task_group` (with bounded batch/total count and native byte budgets), routing relative paths and `http(s)://ciallo.internal/*` to in-process `loopback_fetch` while blocking external hosts unless `allow_external_fetch=true` with an injected `@runtime.HttpClient`.
+- **Streaming SSR & leak-free async lease release**: bridges `ReadableStream` via `Body::stream_with_cleanup`; normal `EOF`/errors release `Lease[QjsWorker]` directly, while synchronous `cancel(reason)` coordinates safely with in-flight `next_chunk()` awaits, aborts JS `AbortController`, taints the lease, and hands it to `@aqueue.Queue` drained by `Lifecycle::run_background()` (register `engine` via `app.register_lifecycle(engine)` in production servers for immediate streaming lease reclamation).
+- **Dual-layer timeout & OOM self-healing**: combines inner synchronous CPU `InterruptFlag` (`max_cpu_slice_ms`, default `500ms`) with cumulative CPU/timer bounds, outer wall-clock `max_render_wall_ms` (default `5000ms`), and `Runtime::set_memory_limit` (`max_memory_bytes`, default `64 MiB`), destroying tainted workers strictly in `Value -> Context -> Runtime` order.
