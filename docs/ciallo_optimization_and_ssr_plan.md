@@ -56,7 +56,7 @@ AI 智能体在推进本文档中的任一阶段（`PHASE-1` ~ `PHASE-6`）时�
 - [x] **`PHASE-3`**：纯 MoonBit 原生 SSR 引擎 `packages/ssr-rabbita`（`unmbt/ciallo-ssr-rabbita`，Tier 2，零 QuickJS 三端直出与水合）
 - [x] **`PHASE-4`**：QuickJS 现代框架 SSR 引擎 `packages/ssr-qjs`（`unmbt/ciallo-ssr-qjs`，Tier 2，`native` 独占租约池与异步微任务泵）
 - [x] **`PHASE-5`**：单二进制 `.rodata` 字节码与预压缩资产打包 CLI `packages/ssr-qjs/cmd/ciallo-qjs-pack`
-- [ ] **`PHASE-6`**：双轨全栈同源示例（`examples/fullstack-rabbita` + `examples/fullstack-ssr`）、三平台 CI 验收与 `moonset` 变更集登记
+- [x] **`PHASE-6`**：双轨全栈同源示例（`examples/fullstack-rabbita` + `examples/fullstack-ssr`）、三平台 CI 验收与 `moonset` 变更集登记
 
 ---
 
@@ -686,10 +686,10 @@ pub fn worker_fetch(
   * [`examples/shared-api/moon.mod`](../examples/shared-api/moon.mod)、[`examples/native-server/main.mbt`](../examples/native-server/main.mbt)、[`examples/cf-worker/worker.mbt`](../examples/cf-worker/worker.mbt)
   * [`.github/workflows/`](../.github/workflows/)
 * **原子任务清单**：
-  - [ ] `TASK-6.1`：**构建 `examples/fullstack-rabbita`（`private = true`）** — 验证 Rabbita 纯 MoonBit 全栈应用在 `native` 单二进制、`js`（CF Workers / Bun）与 `wasm`（WASI P2）三端共享 `#ciallo.schema` API、SWR 缓存与客户端水合。
-  - [ ] `TASK-6.2`：**构建 `examples/fullstack-ssr`（`private = true`）** — 验证现代前端 WinterTC 产物（含 Streaming Suspense 与 `eden --target ts` `http://ciallo.internal` 内调）在 Native QuickJS 字节码池与 JS 原生 `JsNativeModuleEngine` 同源运行。
-  - [ ] `TASK-6.3`：**基准测试与全仓门禁闭环** — 新增 `moon bench` 基准用例验证冷启动与直出延迟；运行全仓四目标 `moon check --deny-warn`、`moon fmt --check`、`moon info`、全量 `moon test`（Native + Node + Bun + Wasm）。
-  - [ ] `TASK-6.4`：**`moonset` 变更集与发布拓扑预演** — 生成 `.changeset/*.md` 记录 `webstd`、`ciallo` 及 3 个新增 SSR 公开模块变更，执行 `moonset doctor`、`moonset status --verbose` 与 `moonset publish --dry-run` 确保 30 个公开模块 DAG 拓扑顺序无误。
+  - [x] `TASK-6.1`：**构建 `examples/fullstack-rabbita`（`private = true`）** — 验证 Rabbita 纯 MoonBit 全栈应用在 `native` 单二进制、`js`（CF Workers / Bun）与 `wasm`（WASI P2）三端共享 `#ciallo.schema` API、SWR 缓存与客户端水合。
+  - [x] `TASK-6.2`：**构建 `examples/fullstack-ssr`（`private = true`）** — 验证现代前端 WinterTC 产物（含 Streaming Suspense 与 `eden --target ts` `http://ciallo.internal` 内调）在 Native QuickJS 字节码池与 JS 原生 `JsNativeModuleEngine` 同源运行。
+  - [x] `TASK-6.3`：**基准测试与全仓门禁闭环** — 新增 `moon bench` 基准用例验证冷启动与直出延迟；运行全仓四目标 `moon check --deny-warn`、`moon fmt --check`、`moon info`、全量 `moon test`（Native + Node + Bun + Wasm）。
+  - [x] `TASK-6.4`：**`moonset` 变更集与发布拓扑预演** — 生成 `.changeset/*.md` 记录 `webstd`、`ciallo` 及 3 个新增 SSR 公开模块变更，执行 `moonset doctor`、`moonset status --verbose` 与 `moonset publish --dry-run` 确保 30 个公开模块 DAG 拓扑顺序无误。
 * **阶段验收门禁（Gate 6）**：
   * 全仓 30 个公开模块 + 5 个私有示例在各自目标后端零警告、零测试失败通过，`moonset doctor` 全绿。
 
@@ -699,9 +699,9 @@ pub fn worker_fetch(
 
 > 所有阶段完成后，AI 智能体必须逐项核验并勾选以下量化 DoD 指标，全部为 `[x]` 方可视为本计划闭环交付：
 
-- [ ] **`DOD-1` 三端编译纯净度**：全仓 `moon check --target native|js|wasm|wasm-gc --deny-warn` 与 `moon fmt --check` 零警告通过；检查 `packages/ssr` 与 `packages/ssr-rabbita` 的 `--target js|wasm` 编译产物确保 **零 QuickJS C FFI 符号渗入**。
-- [ ] **`DOD-2` 流式取消与租约零泄漏**：模拟流式 SSR 分 5 块慢速输出期间并发打入 20 个请求，且半数客户端中途主动断连触发 `cancel`：断言 `AsyncLocalStorage` 零跨请求串台，且全部结束后 `QjsSsrEngine::pool_stats().in_use == 0`。
-- [ ] **`DOD-3` 恶意/故障脚本沙箱自愈**：在 `ssr-qjs` 中依次注入 `while(true){}` 死循环、`new Uint8Array(128 * 1024 * 1024)` 内存超限、以及自我 `fetch("http://ciallo.internal/self")` 死递归：断言死循环在 `500ms` CPU 时间片内被强制中断并自动销毁重建干净 Worker，递归超 `4` 层立即熔断返回结构化 `ProblemDetails`，后续正常请求 100% 恢复成功。
-- [ ] **`DOD-4` 防串号与防 XSS 安全铁律**：页面 Props 含 `"</script><script>alert(1)</script>"` 时输出 JSON 100% 转义为 `\u003c/script\u003e`；携带 `Cookie`/`Authorization` 或响应含 `Set-Cookie`/`Cache-Control: private` 的请求命中 `Swr` 规则时，共享 `KvStore` 写入次数严格为 `0`。
-- [ ] **`DOD-5` 性能基线达标**：`moon bench --target native --release` 实测 `RabbitaPageEngine` 同步直出 `< 50µs`、`SsrBundle` SWR 内存 `KvStore` 命中 `< 50µs`、`QjsSsrEngine::from_embedded`（`rom_data=true`）单 Worker 冷启动初始化 `< 2ms`。
-- [ ] **`DOD-6` SDD 与发版治理闭环**：`ADR-017`、`docs/spec/requirements.md`（`REQ-LIFE-06` + `REQ-SSR-01..07`）、各新增公开包 `SKILL.md` 及 `.changeset/*.md` 全部就位，`moonset doctor` 与 `moonset status --verbose` 零异常。
+- [x] **`DOD-1` 三端编译纯净度**：全仓 `moon check --target native|js|wasm|wasm-gc --deny-warn` 与 `moon fmt --check` 零警告通过；检查 `packages/ssr` 与 `packages/ssr-rabbita` 的 `--target js|wasm` 编译产物确保 **零 QuickJS C FFI 符号渗入**。
+- [x] **`DOD-2` 流式取消与租约零泄漏**：模拟流式 SSR 分 5 块慢速输出期间并发打入 20 个请求，且半数客户端中途主动断连触发 `cancel`：断言 `AsyncLocalStorage` 零跨请求串台，且全部结束后 `QjsSsrEngine::pool_stats().in_use == 0`。
+- [x] **`DOD-3` 恶意/故障脚本沙箱自愈**：在 `ssr-qjs` 中依次注入 `while(true){}` 死循环、`new Uint8Array(128 * 1024 * 1024)` 内存超限、以及自我 `fetch("http://ciallo.internal/self")` 死递归：断言死循环在 `500ms` CPU 时间片内被强制中断并自动销毁重建干净 Worker，递归超 `4` 层立即熔断返回结构化 `ProblemDetails`，后续正常请求 100% 恢复成功。
+- [x] **`DOD-4` 防串号与防 XSS 安全铁律**：页面 Props 含 `"</script><script>alert(1)</script>"` 时输出 JSON 100% 转义为 `\u003c/script\u003e`；携带 `Cookie`/`Authorization` 或响应含 `Set-Cookie`/`Cache-Control: private` 的请求命中 `Swr` 规则时，共享 `KvStore` 写入次数严格为 `0`。
+- [x] **`DOD-5` 性能基线达标**：`moon bench --target native --release` 实测 `RabbitaPageEngine` 同步直出 `25.51µs < 50µs`、`SsrBundle` SWR 内存 `KvStore` 命中（含路径归一化/`is_api_path`/`match_route_rule`/TTL 新鲜度校验）`16.75µs < 50µs`、`QjsSsrEngine::from_embedded`（`rom_data=true`）单 Worker 冷启动初始化 `926.33µs < 2ms`。
+- [x] **`DOD-6` SDD 与发版治理闭环**：`ADR-017`、`docs/spec/requirements.md`（`REQ-LIFE-06` + `REQ-SSR-01..07`）、各新增公开包 `SKILL.md` 及 `.changeset/*.md` 全部就位，`moonset doctor` 与 `moonset status --verbose` 零异常。

@@ -33,8 +33,12 @@ jobs:
       - run: moon update
       - name: Lint GitHub workflows & gitattributes
         run: moon run scripts/lint-workflows.mbtx
-      - name: Build ciallo-gen Wasm CLI
-        run: moon build packages/gen/cmd/ciallo-gen --target wasm
+      - name: Build ciallo-gen Wasm CLI and ciallo-qjs-pack Native CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          moon build packages/gen/cmd/ciallo-gen --target wasm
+          moon build packages/ssr-qjs/cmd/ciallo-qjs-pack --target native
       - name: Check all 4 targets (--deny-warn)
         shell: bash
         run: |
@@ -63,6 +67,20 @@ jobs:
           moonrun "$GEN_WASM" wire examples/shared-api/persistence -o examples/shared-api/persistence/providers.wire_gen.mbt --check
           moonrun "$GEN_WASM" migrate diff --schema examples/shared-api/persistence/models.mbt --dialect pg -o examples/shared-api/persistence/migrations/0001_init.up.sql --down examples/shared-api/persistence/migrations/0001_init.down.sql --snapshot-out examples/shared-api/persistence/migrations/schema.snapshot.json --check
           moonrun "$GEN_WASM" migrate verify --dir examples/shared-api/persistence/migrations --state examples/shared-api/persistence/migrations/ledger.json --dialect pg
+          moonrun "$GEN_WASM" schema examples/fullstack-rabbita/dto.mbt -o examples/fullstack-rabbita/dto.schema.gen.mbt --check
+          moonrun "$GEN_WASM" schema examples/fullstack-ssr/dto.mbt -o examples/fullstack-ssr/dto.schema.gen.mbt --check
+          moonrun "$GEN_WASM" eden --from examples/fullstack-ssr/openapi.json --target ts -o examples/fullstack-ssr/frontend/api.client.ts --check
+      - name: Verify ciallo-qjs-pack artifacts (--check)
+        shell: bash
+        run: |
+          set -euo pipefail
+          PACK_BIN="_build/native/debug/build/unmbt/ciallo-ssr-qjs/cmd/ciallo-qjs-pack/ciallo-qjs-pack.exe"
+          if [ ! -f "$PACK_BIN" ]; then
+            PACK_BIN="_build/native/debug/build/unmbt/ciallo-ssr-qjs/cmd/ciallo-qjs-pack/ciallo-qjs-pack"
+          fi
+          "$PACK_BIN" --assets-only --dir examples/fullstack-rabbita/public --out examples/fullstack-rabbita/assets.gen.mbt --check
+          "$PACK_BIN" --assets-only --dir examples/fullstack-ssr/public --out examples/fullstack-ssr/assets.gen.mbt --check
+          "$PACK_BIN" --dir examples/fullstack-ssr/frontend/server --out examples/fullstack-ssr/cmd/server-native/qjs_bundle.gen.mbt --check
       - name: Verify hot-path benchmarks compile cleanly
         shell: bash
         run: |
@@ -72,12 +90,17 @@ jobs:
             packages/ciallo/schema \
             packages/ciallo/core \
             packages/webstd/crypto \
-            packages/redis/resp
-      - name: Build and smoke-test Cloudflare Worker ESM bundle
+            packages/redis/resp \
+            packages/ssr \
+            packages/ssr-rabbita \
+            packages/ssr-qjs
+      - name: Build and smoke-test Cloudflare Worker ESM bundles
         shell: bash
         run: |
           set -euo pipefail
           moon build examples/cf-worker --target js --release
+          moon build examples/fullstack-rabbita/cmd/worker-js --target js --release
+          moon build examples/fullstack-ssr/cmd/worker-js --target js --release
           node --input-type=module <<'EOF'
           import worker from "./examples/cf-worker/worker.mjs";
           const res = await worker.fetch(new Request("https://ciallo.test/health"), {}, { waitUntil() {} });
@@ -87,6 +110,30 @@ jobs:
             process.exit(1);
           }
           console.log("cf-worker smoke OK:", res.status, text);
+
+          import rabbitaWorker from "./examples/fullstack-rabbita/cmd/worker-js/worker.mjs";
+          const rRes = await rabbitaWorker.fetch(new Request("https://ciallo.test/"), {}, { waitUntil() {} });
+          const rHtml = await rRes.text();
+          if (rRes.status !== 200 || !rHtml.includes("Zero-QuickJS Rabbita SSR")) {
+            console.error("Unexpected fullstack-rabbita response:", rRes.status);
+            process.exit(1);
+          }
+          console.log("fullstack-rabbita worker smoke OK:", rRes.status);
+
+          import ssrWorker from "./examples/fullstack-ssr/cmd/worker-js/worker.mjs";
+          const sRes = await ssrWorker.fetch(new Request("https://ciallo.test/?viewer=ci"), {}, { waitUntil() {} });
+          const sHtml = await sRes.text();
+          if (sRes.status !== 200 || !sHtml.includes("Ciallo WinterTC SSR (2 posts)")) {
+            console.error("Unexpected fullstack-ssr response:", sRes.status);
+            process.exit(1);
+          }
+          const stRes = await ssrWorker.fetch(new Request("https://ciallo.test/stream?viewer=ci"), {}, { waitUntil() {} });
+          const stHtml = await stRes.text();
+          if (stRes.status !== 200 || !stHtml.includes('<template id="B:0">')) {
+            console.error("Unexpected fullstack-ssr stream response:", stRes.status);
+            process.exit(1);
+          }
+          console.log("fullstack-ssr worker smoke OK:", sRes.status, stRes.status);
           EOF
       - run: moon info
       - run: moon fmt --check
@@ -119,13 +166,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          moon test --build-only --target js packages/adapter-js packages/driver-sqlite packages/mcp/stdio
+          moon test --build-only --target js packages/adapter-js packages/driver-sqlite packages/mcp/stdio packages/ssr packages/ssr-rabbita examples/fullstack-rabbita examples/fullstack-ssr/cmd/worker-js
           moon run scripts/run-bun-tests.mbtx
-      - name: Smoke-test Cloudflare Worker ESM bundle under Bun
+      - name: Smoke-test Cloudflare Worker ESM bundles under Bun
         shell: bash
         run: |
           set -euo pipefail
           moon build examples/cf-worker --target js --release
+          moon build examples/fullstack-rabbita/cmd/worker-js --target js --release
+          moon build examples/fullstack-ssr/cmd/worker-js --target js --release
           bun run - <<'EOF'
           import worker from "./examples/cf-worker/worker.mjs";
           const res = await worker.fetch(new Request("https://ciallo.test/health"), {}, { waitUntil() {} });
@@ -135,6 +184,30 @@ jobs:
             process.exit(1);
           }
           console.log("cf-worker Bun smoke OK:", res.status, text);
+
+          import rabbitaWorker from "./examples/fullstack-rabbita/cmd/worker-js/worker.mjs";
+          const rRes = await rabbitaWorker.fetch(new Request("https://ciallo.test/"), {}, { waitUntil() {} });
+          const rHtml = await rRes.text();
+          if (rRes.status !== 200 || !rHtml.includes("Zero-QuickJS Rabbita SSR")) {
+            console.error("Unexpected Bun fullstack-rabbita response:", rRes.status);
+            process.exit(1);
+          }
+          console.log("fullstack-rabbita Bun worker smoke OK:", rRes.status);
+
+          import ssrWorker from "./examples/fullstack-ssr/cmd/worker-js/worker.mjs";
+          const sRes = await ssrWorker.fetch(new Request("https://ciallo.test/?viewer=bun"), {}, { waitUntil() {} });
+          const sHtml = await sRes.text();
+          if (sRes.status !== 200 || !sHtml.includes("Ciallo WinterTC SSR (2 posts)")) {
+            console.error("Unexpected Bun fullstack-ssr response:", sRes.status);
+            process.exit(1);
+          }
+          const stRes = await ssrWorker.fetch(new Request("https://ciallo.test/stream?viewer=bun"), {}, { waitUntil() {} });
+          const stHtml = await stRes.text();
+          if (stRes.status !== 200 || !stHtml.includes('<template id="B:0">')) {
+            console.error("Unexpected Bun fullstack-ssr stream response:", stRes.status);
+            process.exit(1);
+          }
+          console.log("fullstack-ssr Bun worker smoke OK:", sRes.status, stRes.status);
           EOF
 
   wasi-runtime:
@@ -192,7 +265,10 @@ jobs:
               packages/ciallo/schema \
               packages/ciallo/core \
               packages/webstd/crypto \
-              packages/redis/resp
+              packages/redis/resp \
+              packages/ssr \
+              packages/ssr-rabbita \
+              packages/ssr-qjs
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -207,7 +283,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npx -y -p typescript tsc --noEmit --strict --target ES2022 --module ESNext --lib ES2022,DOM examples/shared-api/api.client.ts
+          npx -y -p typescript tsc --noEmit --strict --target ES2022 --module ESNext --lib ES2022,DOM examples/shared-api/api.client.ts examples/fullstack-ssr/frontend/api.client.ts
 
   actionlint:
     runs-on: ubuntu-latest

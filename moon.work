@@ -32,4 +32,6 @@ members = [
   "./examples/shared-api",
   "./examples/native-server",
   "./examples/cf-worker",
+  "./examples/fullstack-rabbita",
+  "./examples/fullstack-ssr",
 ]

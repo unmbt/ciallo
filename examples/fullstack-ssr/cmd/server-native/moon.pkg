@@ -1,0 +1,19 @@
+import {
+  "moonbitlang/core/async",
+  "unmbt/ciallo-native" @ciallo_native,
+  "unmbt/ciallo-ssr-qjs" @ssr_qjs,
+  "unmbt/ciallo-example-fullstack-ssr" @ssr_demo,
+}
+
+import {
+  "unmbt/webstd/http",
+  "unmbt/ciallo",
+} for "wbtest"
+
+supported_targets = "-all+native"
+
+pkgtype(kind: "executable")
+
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/async" ],
+)

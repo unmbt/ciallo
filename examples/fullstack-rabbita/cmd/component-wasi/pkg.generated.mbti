@@ -1,0 +1,18 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-example-fullstack-rabbita/cmd/component-wasi"
+
+import {
+  "unmbt/ciallo-wasi",
+  "unmbt/ciallo/runtime",
+}
+
+// Values
+pub fn build_wasi_handler(env? : @runtime.Env) -> @ciallo-wasi.WasiIncomingHandler
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

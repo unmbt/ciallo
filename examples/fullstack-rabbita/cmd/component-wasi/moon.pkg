@@ -1,0 +1,16 @@
+import {
+  "unmbt/ciallo/runtime",
+  "unmbt/ciallo-wasi" @ciallo_wasi,
+  "unmbt/ciallo-example-fullstack-rabbita" @rabbita_demo,
+}
+
+import {
+  "moonbitlang/core/async",
+  "unmbt/ciallo-example-fullstack-rabbita/cmd/component-wasi" @wasi_demo,
+} for "test"
+
+supported_targets = "-all+wasm"
+
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/async" ],
+)

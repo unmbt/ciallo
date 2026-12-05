@@ -132,6 +132,10 @@ async fn main {
     ("unmbt/ciallo-js", "ciallo-js"),
     ("unmbt/ciallo-driver-sqlite", "ciallo-driver-sqlite"),
     ("unmbt/ciallo-mcp/stdio", "stdio"),
+    ("unmbt/ciallo-ssr", "ciallo-ssr"),
+    ("unmbt/ciallo-ssr-rabbita", "ciallo-ssr-rabbita"),
+    ("unmbt/ciallo-example-fullstack-rabbita", "ciallo-example-fullstack-rabbita"),
+    ("unmbt/ciallo-example-fullstack-ssr/cmd/worker-js", "worker-js"),
   ]
   let mut grand_total : Int32 = 0
   for s in suites {

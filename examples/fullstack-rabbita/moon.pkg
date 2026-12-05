@@ -1,0 +1,25 @@
+import {
+  "moonbitlang/core/json",
+  "moonbit-community/rabbita/html",
+  "unmbt/webstd/http",
+  "unmbt/ciallo",
+  "unmbt/ciallo/schema",
+  "unmbt/ciallo-compress" @compress,
+  "unmbt/ciallo-static" @static,
+  "unmbt/ciallo-ssr" @ssr,
+  "unmbt/ciallo-ssr-rabbita" @ssr_rabbita,
+}
+
+import {
+  "moonbitlang/core/async",
+  "unmbt/ciallo-example-fullstack-rabbita" @rabbita_demo,
+  "unmbt/ciallo-compress/codec" @compress_codec,
+} for "test"
+
+supported_targets = "-all+native+js+wasm"
+
+dev_build(rule: "ciallo_schema", input: "dto.mbt", output: "dto.schema.gen.mbt")
+
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/async" ],
+)

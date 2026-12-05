@@ -1,0 +1,51 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-example-fullstack-rabbita"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "moonbitlang/core/ref",
+  "unmbt/ciallo-static/vfs",
+  "unmbt/ciallo/core",
+  "unmbt/ciallo/runtime",
+  "unmbt/ciallo/schema",
+}
+
+// Values
+pub fn build_fullstack_app(kv? : &@runtime.KvStore, render_counter? : @ref.Ref[Int32]) -> @core.App raise @core.AppBuildError
+
+pub fn embedded_public_assets() -> @vfs.MemoryAssetSource
+
+// Errors
+
+// Types and methods
+#derive(@json.ToJson)
+type AboutPageProps
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct ArticleDto {
+  id : Int32
+  title : String
+  summary : String
+}
+pub impl @schema.Schema for ArticleDto
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct ArticleListResp {
+  items : Array[ArticleDto]
+}
+pub impl @schema.Schema for ArticleListResp
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct CreateArticleReq {
+  title : String
+  summary : String
+}
+pub impl @schema.Schema for CreateArticleReq
+
+#derive(@json.ToJson)
+type HomePageProps
+
+// Type aliases
+
+// Traits

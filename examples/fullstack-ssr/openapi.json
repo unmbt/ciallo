@@ -1,0 +1,120 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Ciallo Fullstack WinterTC SSR API",
+    "version": "0.4.0",
+    "description": "Contracted API endpoints consumed by both Native QuickJS and JS/Edge WinterTC SSR engines via http://ciallo.internal"
+  },
+  "paths": {
+    "/api/posts": {
+      "get": {
+        "operationId": "listPosts",
+        "summary": "List blog posts for SSR loopback fetch",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostListResp"
+                }
+              }
+            }
+          }
+        },
+        "x-ciallo-eden": {
+          "operationId": "listPosts",
+          "method": "GET",
+          "path": "/api/posts"
+        }
+      }
+    },
+    "/api/stats": {
+      "get": {
+        "operationId": "getSiteStats",
+        "summary": "Get site statistics for concurrent SSR fetch",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteStatsResp"
+                }
+              }
+            }
+          }
+        },
+        "x-ciallo-eden": {
+          "operationId": "getSiteStats",
+          "method": "GET",
+          "path": "/api/stats"
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "PostDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "format": "int32"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "slug",
+          "title"
+        ],
+        "x-ciallo-schema-id": "PostDto"
+      },
+      "PostListResp": {
+        "type": "object",
+        "properties": {
+          "posts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PostDto"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "posts"
+        ],
+        "x-ciallo-schema-id": "PostListResp"
+      },
+      "SiteStatsResp": {
+        "type": "object",
+        "properties": {
+          "total_posts": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "format": "int32"
+          },
+          "runtime": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "total_posts",
+          "runtime"
+        ],
+        "x-ciallo-schema-id": "SiteStatsResp"
+      }
+    }
+  }
+}
