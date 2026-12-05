@@ -51,7 +51,7 @@ test "generate_schema_source handles canonical Int32, T?, Nullable[T]?, unit enu
 }
 
 ///|
-test "generate_schema_source strictly rejects legacy Int/UInt/Option[T] spellings and payload ADT enums with line numbers" {
+test "generate_schema_source strictly rejects legacy Int/UInt/Option[T] spellings and multi-field tuple structs with line numbers" {
   let legacy_int =
     #|#ciallo.schema
     #|pub(all) struct Bad {
@@ -88,21 +88,19 @@ test "generate_schema_source strictly rejects legacy Int/UInt/Option[T] spelling
     _ => fail("expected InvalidSource for Option[T]")
   }
 
-  let payload_enum =
+  let bad_tuple_struct =
     #|#ciallo.schema
-    #|pub(all) enum Event {
-    #|  Click(Int32)
-    #|}
+    #|pub(all) struct Pair(Int32, String)
   try
-    @ciallo_gen.generate_schema_source(payload_enum, file_name="ev.mbt")
+    @ciallo_gen.generate_schema_source(bad_tuple_struct, file_name="pair.mbt")
   catch {
     @ciallo_gen.GenError::UnsupportedConstruct(file~, line~, ..) => {
-      assert_eq(file, "ev.mbt")
-      assert_eq(line, 3)
+      assert_eq(file, "pair.mbt")
+      assert_eq(line, 1)
     }
     other => fail("expected UnsupportedConstruct, got \{Repr(other)}")
   } noraise {
-    _ => fail("expected UnsupportedConstruct for payload ADT")
+    _ => fail("expected UnsupportedConstruct for multi-field tuple struct")
   }
 }
 

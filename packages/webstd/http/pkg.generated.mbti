@@ -115,6 +115,7 @@ pub struct Headers {
 }
 pub fn Headers::Headers(entries? : Array[(String, String)]) -> Self
 pub fn Headers::append(Self, StringView, StringView) -> Unit
+pub fn Headers::append_vary(Self, StringView) -> Unit
 pub fn Headers::clone(Self) -> Self
 pub fn Headers::entries(Self) -> Array[(String, String)]
 pub fn Headers::get(Self, StringView) -> String?

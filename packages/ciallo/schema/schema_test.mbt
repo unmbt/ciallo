@@ -392,3 +392,53 @@ test "Schema rejects IEEE-754 2^63 saturation, NaN/Inf, enforces uint64 bounds, 
     1,
   )
 }
+
+///|
+test "Discriminated Union reports exact variant field errors in both validate_json and CompiledSchema" {
+  let event_schema = @schema.SchemaNode::union(
+    [
+      @schema.SchemaNode::object([
+        @schema.ObjectField::ObjectField(
+          "type",
+          @schema.SchemaNode::str_enum(["created"]),
+        ),
+        @schema.ObjectField::ObjectField(
+          "amount",
+          @schema.SchemaNode::integer(min=1L),
+        ),
+      ]),
+      @schema.SchemaNode::object([
+        @schema.ObjectField::ObjectField(
+          "type",
+          @schema.SchemaNode::str_enum(["deleted"]),
+        ),
+        @schema.ObjectField::ObjectField("id", @schema.SchemaNode::string()),
+      ]),
+    ],
+    discriminator="type",
+  )
+  let compiled = @schema.CompiledSchema::compile(event_schema)
+
+  // Invalid field inside matched variant reports `/amount` directly instead of generic union error
+  let bad_amount = @json.parse("{\"type\":\"created\",\"amount\":0}")
+  let issues_raw = @schema.validate_json(bad_amount, event_schema)
+  let issues_cmp = compiled.validate(bad_amount)
+  assert_eq(issues_raw.length(), 1)
+  assert_eq(issues_raw[0].path, "/amount")
+  assert_eq(issues_cmp.length(), 1)
+  assert_eq(issues_cmp[0].path, "/amount")
+
+  // Unknown discriminator reports `/type`
+  let bad_tag = @json.parse("{\"type\":\"unknown\"}")
+  assert_eq(@schema.validate_json(bad_tag, event_schema)[0].path, "/type")
+  assert_eq(compiled.validate(bad_tag)[0].path, "/type")
+
+  // Normalization strips undeclared fields from matched variant
+  let extra = @json.parse(
+    "{\"type\":\"created\",\"amount\":5,\"secret\":\"leak\"}",
+  )
+  let norm_raw = @schema.normalize_json(extra, event_schema)
+  let norm_cmp = compiled.normalize(extra)
+  assert_eq(norm_raw, @json.parse("{\"type\":\"created\",\"amount\":5}"))
+  assert_eq(norm_cmp, @json.parse("{\"type\":\"created\",\"amount\":5}"))
+}

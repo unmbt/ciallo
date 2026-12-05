@@ -175,7 +175,11 @@ pub(all) enum SchemaNode {
     meta~ : SchemaMeta,
   )
   Enum(values~ : Array[String], meta~ : SchemaMeta)
-  Union(variants~ : Array[SchemaNode], meta~ : SchemaMeta)
+  Union(
+    variants~ : Array[SchemaNode],
+    discriminator~ : String?,
+    meta~ : SchemaMeta,
+  )
   Nullable(SchemaNode)
   Ref(SchemaRef)
 }
@@ -272,6 +276,15 @@ pub fn SchemaNode::str_enum(
   meta~ : SchemaMeta = SchemaMeta::SchemaMeta(),
 ) -> SchemaNode {
   Enum(values~, meta~)
+}
+
+///|
+pub fn SchemaNode::union(
+  variants : Array[SchemaNode],
+  discriminator? : String,
+  meta~ : SchemaMeta = SchemaMeta::SchemaMeta(),
+) -> SchemaNode {
+  Union(variants~, discriminator~, meta~)
 }
 
 ///|

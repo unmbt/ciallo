@@ -33,7 +33,12 @@ priv enum CompiledNode {
     additional_properties~ : Bool,
   )
   Enum(value_set~ : Map[String, Bool], expected_desc~ : String)
-  Union(variants~ : Array[CompiledNode])
+  Union(
+    variants~ : Array[CompiledNode],
+    discriminator~ : String?,
+    tag_index~ : Map[String, CompiledNode],
+    expected_tags~ : String,
+  )
   Nullable(CompiledNode)
   RefSlot(CompiledRefSlot)
 }
@@ -106,14 +111,33 @@ fn compile_node(
       }
       CompiledNode::Enum(value_set~, expected_desc=values.join(" | "))
     }
-    Union(variants~, ..) => {
+    Union(variants~, discriminator~, ..) => {
       let compiled_variants : Array[CompiledNode] = Array(
         capacity=variants.length(),
       )
+      let tag_index : Map[String, CompiledNode] = Map([])
+      let known_tags : Array[String] = []
       for v in variants {
-        compiled_variants.push(compile_node(v, refs))
+        let cv = compile_node(v, refs)
+        compiled_variants.push(cv)
+        match discriminator {
+          Some(tag_prop) =>
+            match extract_variant_discriminator_value(v, tag_prop) {
+              Some(tag_val) => {
+                tag_index[tag_val] = cv
+                known_tags.push(tag_val)
+              }
+              None => ()
+            }
+          None => ()
+        }
       }
-      CompiledNode::Union(variants=compiled_variants)
+      CompiledNode::Union(
+        variants=compiled_variants,
+        discriminator~,
+        tag_index~,
+        expected_tags=known_tags.join(" | "),
+      )
     }
     Nullable(inner) => CompiledNode::Nullable(compile_node(inner, refs))
     Ref(r) =>
@@ -507,7 +531,47 @@ fn validate_compiled_rec(
             expected: expected_desc,
           })
       }
-    Union(variants~) => {
+    Union(variants~, discriminator~, tag_index~, expected_tags~) => {
+      match discriminator {
+        Some(tag_prop) if !tag_index.is_empty() =>
+          match value {
+            Object(map) =>
+              match map.get(tag_prop) {
+                Some(String(tag_val)) =>
+                  match tag_index.get(tag_val) {
+                    Some(selected) => {
+                      validate_compiled_rec(value, selected, path, issues)
+                      return
+                    }
+                    None => {
+                      issues.push({
+                        path: append_pointer(path, tag_prop),
+                        message: "unknown discriminator value '\{tag_val}'",
+                        expected: expected_tags,
+                      })
+                      return
+                    }
+                  }
+                _ => {
+                  issues.push({
+                    path: append_pointer(path, tag_prop),
+                    message: "missing or invalid discriminator field '\{tag_prop}'",
+                    expected: expected_tags,
+                  })
+                  return
+                }
+              }
+            _ => {
+              issues.push({
+                path,
+                message: "expected object for discriminated union",
+                expected: "object",
+              })
+              return
+            }
+          }
+        _ => ()
+      }
       let mut matched = false
       for variant in variants {
         let trial : Array[ValidationIssue] = []
@@ -594,7 +658,19 @@ fn normalize_compiled_rec(value : Json, node : CompiledNode) -> Json {
         }
         other => other
       }
-    Union(variants~) => {
+    Union(variants~, discriminator~, tag_index~, ..) => {
+      match (discriminator, value) {
+        (Some(tag_prop), Object(map)) if !tag_index.is_empty() =>
+          match map.get(tag_prop) {
+            Some(String(tag_val)) =>
+              match tag_index.get(tag_val) {
+                Some(selected) => return normalize_compiled_rec(value, selected)
+                None => ()
+              }
+            _ => ()
+          }
+        _ => ()
+      }
       for variant in variants {
         let trial : Array[ValidationIssue] = []
         validate_compiled_rec(value, variant, "", trial)

@@ -6,6 +6,7 @@ pub(all) suberror CryptoError {
   InvalidNonceLength(expected~ : Int32, actual~ : Int32)
   InvalidOutputLength(Int32)
   InvalidEncoding(String)
+  AuthenticationFailed
 }
 
 ///|

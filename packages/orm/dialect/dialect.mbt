@@ -364,7 +364,19 @@ pub fn compile_insert(
   ast : @ast.InsertAst,
 ) -> CompiledSql {
   let c = Compiler::new(dialect)
-  c.buf.write_string("INSERT INTO ")
+  let mysql_insert_ignore = match (dialect, ast.on_conflict) {
+    (MySql, Some(oc)) =>
+      match oc.action {
+        @ast.ConflictAction::DoNothing => oc.target_columns.is_empty()
+        @ast.ConflictAction::DoUpdate(set_columns~) => set_columns.is_empty()
+      }
+    _ => false
+  }
+  if mysql_insert_ignore {
+    c.buf.write_string("INSERT IGNORE INTO ")
+  } else {
+    c.buf.write_string("INSERT INTO ")
+  }
   c.write_ident(ast.table)
   c.buf.write_string(" (")
   for i in 0..<ast.columns.length() {
@@ -389,30 +401,62 @@ pub fn compile_insert(
     c.buf.write_char(')')
   }
   match ast.on_conflict {
-    Some(oc) => {
-      c.buf.write_string(" ON CONFLICT (")
-      for i in 0..<oc.target_columns.length() {
-        if i > 0 {
-          c.buf.write_string(", ")
-        }
-        c.write_ident(oc.target_columns[i])
-      }
-      c.buf.write_char(')')
-      match oc.action {
-        @ast.ConflictAction::DoNothing => c.buf.write_string(" DO NOTHING")
-        @ast.ConflictAction::DoUpdate(set_columns~) => {
-          c.buf.write_string(" DO UPDATE SET ")
-          for i in 0..<set_columns.length() {
-            if i > 0 {
-              c.buf.write_string(", ")
+    Some(oc) =>
+      match dialect {
+        MySql =>
+          if !mysql_insert_ignore {
+            match oc.action {
+              @ast.ConflictAction::DoNothing => {
+                c.buf.write_string(" ON DUPLICATE KEY UPDATE ")
+                c.write_ident(oc.target_columns[0])
+                c.buf.write_string(" = ")
+                c.write_ident(oc.target_columns[0])
+              }
+              @ast.ConflictAction::DoUpdate(set_columns~) => {
+                c.buf.write_string(" ON DUPLICATE KEY UPDATE ")
+                for i in 0..<set_columns.length() {
+                  if i > 0 {
+                    c.buf.write_string(", ")
+                  }
+                  c.write_ident(set_columns[i])
+                  c.buf.write_string(" = VALUES(")
+                  c.write_ident(set_columns[i])
+                  c.buf.write_char(')')
+                }
+              }
             }
-            c.write_ident(set_columns[i])
-            c.buf.write_string(" = EXCLUDED.")
-            c.write_ident(set_columns[i])
+          }
+        Postgres | Sqlite => {
+          c.buf.write_string(" ON CONFLICT")
+          if !oc.target_columns.is_empty() {
+            c.buf.write_string(" (")
+            for i in 0..<oc.target_columns.length() {
+              if i > 0 {
+                c.buf.write_string(", ")
+              }
+              c.write_ident(oc.target_columns[i])
+            }
+            c.buf.write_char(')')
+          }
+          match oc.action {
+            @ast.ConflictAction::DoNothing => c.buf.write_string(" DO NOTHING")
+            @ast.ConflictAction::DoUpdate(set_columns~) =>
+              if set_columns.is_empty() || oc.target_columns.is_empty() {
+                c.buf.write_string(" DO NOTHING")
+              } else {
+                c.buf.write_string(" DO UPDATE SET ")
+                for i in 0..<set_columns.length() {
+                  if i > 0 {
+                    c.buf.write_string(", ")
+                  }
+                  c.write_ident(set_columns[i])
+                  c.buf.write_string(" = EXCLUDED.")
+                  c.write_ident(set_columns[i])
+                }
+              }
           }
         }
       }
-    }
     None => ()
   }
   c.write_returning(ast.returning)

@@ -4,6 +4,72 @@
 /// `EdenStream[T]` (SSE / NDJSON), percent-encoded path/query builders, and typed async methods.
 
 ///|
+fn is_mbt_keyword(s : String) -> Bool {
+  match s {
+    "type"
+    | "match"
+    | "let"
+    | "fn"
+    | "struct"
+    | "enum"
+    | "in"
+    | "override"
+    | "pub"
+    | "priv"
+    | "mut"
+    | "for"
+    | "while"
+    | "if"
+    | "else"
+    | "return"
+    | "break"
+    | "continue"
+    | "raise"
+    | "try"
+    | "catch"
+    | "guard"
+    | "as"
+    | "is"
+    | "with"
+    | "impl"
+    | "trait"
+    | "test"
+    | "const"
+    | "extern"
+    | "self"
+    | "true"
+    | "false"
+    | "async"
+    | "defer"
+    | "loop"
+    | "using"
+    | "suberror"
+    | "typealias"
+    | "fnalias"
+    | "traitalias"
+    | "readonly"
+    | "import"
+    | "package"
+    | "open"
+    | "module"
+    | "super"
+    | "derive"
+    | "extend" => true
+    _ => false
+  }
+}
+
+///|
+fn starts_with_ascii_digit(s : String) -> Bool {
+  if s.is_empty() {
+    false
+  } else {
+    let c = s.code_unit_at(0).to_int()
+    c >= 48 && c <= 57
+  }
+}
+
+///|
 fn mbt_fn_ident(op_id : String) -> String {
   let sb = StringBuilder()
   let mut prev_us = false
@@ -21,21 +87,15 @@ fn mbt_fn_ident(op_id : String) -> String {
     }
   }
   let res = sb.to_string().trim(chars="_").to_owned()
-  let safe = if res.is_empty() {
+  if res.is_empty() {
     "call"
-  } else if res == "type" ||
-    res == "match" ||
-    res == "let" ||
-    res == "fn" ||
-    res == "struct" ||
-    res == "enum" ||
-    res == "in" ||
-    res == "override" {
+  } else if starts_with_ascii_digit(res) {
+    "arg_\{res}"
+  } else if is_mbt_keyword(res) {
     "\{res}_"
   } else {
     res
   }
-  safe
 }
 
 ///|
@@ -61,6 +121,8 @@ fn mbt_type_ident(raw : String) -> String {
   let res = sb.to_string()
   if res.is_empty() {
     "UnnamedDto"
+  } else if starts_with_ascii_digit(res) {
+    "T\{res}"
   } else {
     res
   }
@@ -131,14 +193,237 @@ fn oa_schema_to_mbt_type(schema : Json) -> String {
 }
 
 ///|
+fn extract_variant_tag_literal(prop_schema : Json) -> String? {
+  match prop_schema {
+    Object(pm) =>
+      match pm.get("const") {
+        Some(String(s)) => Some(s)
+        _ =>
+          match pm.get("enum") {
+            Some(Array(vals)) if vals.length() == 1 =>
+              match vals[0] {
+                String(s) => Some(s)
+                _ => None
+              }
+            _ => None
+          }
+      }
+    _ => None
+  }
+}
+
+///|
+fn resolve_component_ref(
+  schema : Json,
+  schemas_map : Map[String, Json],
+) -> Json {
+  match schema {
+    Object(m) =>
+      match m.get("$ref") {
+        Some(String(r)) if r.has_prefix("#/components/schemas/") => {
+          let name = r[21:].to_owned()
+          match schemas_map.get(name) {
+            Some(target) => target
+            None => schema
+          }
+        }
+        _ => schema
+      }
+    _ => schema
+  }
+}
+
+///|
+fn emit_mbt_tagged_union(
+  sb : StringBuilder,
+  tname : String,
+  tag_prop : String,
+  variants : Array[Json],
+  schemas_map : Map[String, Json],
+) -> Bool {
+  // Parse each variant object: (ctor_name, tag_literal, fields[(wire_key, mbt_ident, base_ty, is_req)])
+  let parsed : Array[(String, String, Array[(String, String, String, Bool)])] = []
+  let used_ctors : Map[String, Int32] = Map([])
+  for raw_v in variants {
+    let v = resolve_component_ref(raw_v, schemas_map)
+    match v {
+      Object(vm) =>
+        match vm.get("properties") {
+          Some(Object(props)) => {
+            let tag_lit = match props.get(tag_prop) {
+              Some(ts) =>
+                match extract_variant_tag_literal(ts) {
+                  Some(lit) => lit
+                  None => return false
+                }
+              None => return false
+            }
+            let base_ctor = mbt_type_ident(tag_lit)
+            let ctor_name = match used_ctors.get(base_ctor) {
+              None => {
+                used_ctors[base_ctor] = 1
+                base_ctor
+              }
+              Some(cnt) => {
+                let next_cnt = cnt + 1
+                used_ctors[base_ctor] = next_cnt
+                "\{base_ctor}\{next_cnt}"
+              }
+            }
+            let req_set : Map[String, Bool] = Map([])
+            match vm.get("required") {
+              Some(Array(reqs)) =>
+                for r in reqs {
+                  match r {
+                    String(rk) => req_set[rk] = true
+                    _ => ()
+                  }
+                }
+              _ => ()
+            }
+            let fields : Array[(String, String, String, Bool)] = []
+            let used_fields : Map[String, Int32] = Map([])
+            props.each((k, pv) => {
+              if k != tag_prop {
+                let is_req = req_set.contains(k)
+                let base_ty = oa_schema_to_mbt_type(pv)
+                let base_ident = mbt_fn_ident(k)
+                let f_ident = match used_fields.get(base_ident) {
+                  None => {
+                    used_fields[base_ident] = 1
+                    base_ident
+                  }
+                  Some(cnt) => {
+                    let next_cnt = cnt + 1
+                    used_fields[base_ident] = next_cnt
+                    "\{base_ident}_\{next_cnt}"
+                  }
+                }
+                fields.push((k, f_ident, base_ty, is_req))
+              }
+            })
+            parsed.push((ctor_name, tag_lit, fields))
+          }
+          _ => return false
+        }
+      _ => return false
+    }
+  }
+  if parsed.is_empty() {
+    return false
+  }
+  // Emit enum declaration
+  sb.write_string("///|\n#derive(Debug, Eq)\n")
+  sb.write_string("pub(all) enum \{tname} {\n")
+  for item in parsed {
+    let (ctor, _tag_lit, fields) = item
+    if fields.is_empty() {
+      sb.write_string("  \{ctor}\n")
+    } else {
+      let params = fields
+        .map(f => {
+          let ty = if f.3 { f.2 } else { "\{f.2}?" }
+          "\{f.1}~ : \{ty}"
+        })
+        .join(", ")
+      sb.write_string("  \{ctor}(\{params})\n")
+    }
+  }
+  sb.write_string("}\n\n")
+
+  // Emit ToJson (prefixed internal locals avoid shadowing user fields like `obj` or `v`)
+  let tag_esc = escape_mbt_string(tag_prop)
+  sb.write_string(
+    "///|\npub impl @json.ToJson for \{tname} with fn to_json(self) -> Json {\n  match self {\n",
+  )
+  for item in parsed {
+    let (ctor, tag_lit, fields) = item
+    let lit_esc = escape_mbt_string(tag_lit)
+    if fields.is_empty() {
+      sb.write_string(
+        "    \{ctor} => Json::object(Map([(\"\{tag_esc}\", Json::string(\"\{lit_esc}\"))]))\n",
+      )
+    } else {
+      let pat = fields.map(f => "\{f.1}~").join(", ")
+      sb.write_string("    \{ctor}(\{pat}) => {\n")
+      sb.write_string(
+        "      let __obj : Map[String, Json] = Map([(\"\{tag_esc}\", Json::string(\"\{lit_esc}\"))])\n",
+      )
+      for f in fields {
+        let wk = escape_mbt_string(f.0)
+        if f.3 {
+          sb.write_string(
+            "      __obj[\"\{wk}\"] = @json.ToJson::to_json(\{f.1})\n",
+          )
+        } else {
+          sb.write_string(
+            "      match \{f.1} {\n        Some(__v) => __obj[\"\{wk}\"] = @json.ToJson::to_json(__v)\n        None => ()\n      }\n",
+          )
+        }
+      }
+      sb.write_string("      Json::object(__obj)\n    }\n")
+    }
+  }
+  sb.write_string("  }\n}\n\n")
+  sb.write_string("///|\npub extend \{tname} with @json.ToJson::{to_json}\n\n")
+
+  // Emit FromJson (prefixed internal locals avoid shadowing user fields like `map`, `path`, `v`)
+  sb.write_string(
+    "///|\npub impl @json.FromJson for \{tname} with fn from_json(__json, __path) -> \{tname} raise {\n  guard __json is Object(__map) else {\n    raise __path.error(\"expected JSON object for \{tname}\")\n  }\n  match __map.get(\"\{tag_esc}\") {\n",
+  )
+  for item in parsed {
+    let (ctor, tag_lit, fields) = item
+    let lit_esc = escape_mbt_string(tag_lit)
+    if fields.is_empty() {
+      sb.write_string("    Some(String(\"\{lit_esc}\")) => \{ctor}\n")
+    } else {
+      sb.write_string("    Some(String(\"\{lit_esc}\")) => {\n")
+      for f in fields {
+        let wk = escape_mbt_string(f.0)
+        if f.3 {
+          sb.write_string(
+            "      let \{f.1} : \{f.2} = match __map.get(\"\{wk}\") {\n        Some(__v) => @json.FromJson::from_json(__v, __path.add_key(\"\{wk}\"))\n        None => raise __path.error(\"missing required field '\{wk}'\")\n      }\n",
+          )
+        } else {
+          sb.write_string(
+            "      let \{f.1} : \{f.2}? = match __map.get(\"\{wk}\") {\n        Some(__v) => Some(@json.FromJson::from_json(__v, __path.add_key(\"\{wk}\")))\n        None => None\n      }\n",
+          )
+        }
+      }
+      let args = fields.map(f => "\{f.1}~").join(", ")
+      sb.write_string("      \{ctor}(\{args})\n    }\n")
+    }
+  }
+  sb.write_string(
+    "    _ => raise __path.error(\"unknown or missing discriminator '\{tag_esc}' for \{tname}\")\n  }\n}\n\n",
+  )
+  true
+}
+
+///|
 fn emit_mbt_component_schema(
   sb : StringBuilder,
   raw_name : String,
   schema : Json,
+  schemas_map : Map[String, Json],
 ) -> Unit {
   let tname = mbt_type_ident(raw_name)
   match schema {
     Object(map) => {
+      // Discriminated tagged union (OpenAPI 3.1 oneOf + discriminator)
+      match (map.get("oneOf"), map.get("discriminator")) {
+        (Some(Array(variants)), Some(Object(disc))) =>
+          match disc.get("propertyName") {
+            Some(String(tag_prop)) =>
+              if emit_mbt_tagged_union(
+                  sb, tname, tag_prop, variants, schemas_map,
+                ) {
+                return
+              }
+            _ => ()
+          }
+        _ => ()
+      }
       // Unit enum
       match map.get("enum") {
         Some(Array(vals)) => {
@@ -228,7 +513,7 @@ pub fn generate_eden_mbt(openapi_json : Json) -> String raise GenError {
       match comps.get("schemas") {
         Some(Object(schemas)) =>
           schemas.each((name, s_json) => {
-            emit_mbt_component_schema(sb, name, s_json)
+            emit_mbt_component_schema(sb, name, s_json, schemas)
           })
         _ => ()
       }

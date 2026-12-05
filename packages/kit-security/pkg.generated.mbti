@@ -4,12 +4,35 @@ package "unmbt/ciallo-security"
 import {
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
+  "unmbt/ciallo-config",
   "unmbt/ciallo/core",
   "unmbt/ciallo/runtime",
   "unmbt/webstd/http",
 }
 
 // Values
+pub fn decrypt_session_cookie(StringView, keys~ : Array[@ciallo-config.Secret[Bytes]], cookie_name? : String, now_secs~ : Int64) -> Map[String, @json.Json] raise SecurityError
+
+pub fn ed25519_public_key_from_seed(BytesView) -> Bytes raise SecurityError
+
+pub fn ed25519_sign(seed~ : BytesView, message~ : BytesView) -> Bytes raise SecurityError
+
+pub fn ed25519_verify(public_key~ : BytesView, message~ : BytesView, signature~ : BytesView) -> Bool
+
+pub fn encrypt_session_cookie(Map[String, @json.Json], key~ : @ciallo-config.Secret[Bytes], cookie_name? : String, exp_secs~ : Int64, nonce~ : BytesView) -> String raise SecurityError
+
+pub fn es256_public_key_from_private(BytesView) -> (Bytes, Bytes) raise SecurityError
+
+pub fn es256_sign(priv_d~ : BytesView, message~ : BytesView, nonce_k~ : BytesView) -> Bytes raise SecurityError
+
+pub fn es256_verify(pub_x~ : BytesView, pub_y~ : BytesView, message~ : BytesView, signature~ : BytesView) -> Bool
+
+pub fn issue_csrf_cookie(secret~ : BytesView, nonce~ : String, session_id? : String, cookie_name? : String, secure? : Bool, same_site? : @http.SameSite) -> @http.Cookie
+
+pub fn issue_csrf_token(secret~ : BytesView, nonce~ : String, session_id? : String) -> String
+
+pub fn jwks_auth_guard(verifier~ : JwksVerifier, issuer? : String, audience? : String, leeway_secs? : Int64) -> async (@core.Context) -> @http.Response?
+
 pub fn jwt_auth_guard(secret~ : Bytes, clock? : &@runtime.Clock, issuer? : String, audience? : String, leeway_secs? : Int64) -> async (@core.Context) -> @http.Response?
 
 pub fn mount_cors(@core.App, options? : CorsOptions) -> @core.App raise @core.AppBuildError
@@ -26,9 +49,25 @@ pub fn require_policy((@core.Context, AuthPrincipal) -> Bool, detail? : String) 
 
 pub fn require_roles(Array[String]) -> async (@core.Context) -> @http.Response?
 
-pub fn sign_jwt_hs256(JwtClaims, secret~ : BytesView) -> String
+pub fn rs256_sign(modulus_n~ : BytesView, private_d~ : BytesView, message~ : BytesView) -> Bytes raise SecurityError
+
+pub fn rs256_verify(modulus_n~ : BytesView, exponent_e~ : BytesView, message~ : BytesView, signature~ : BytesView) -> Bool
+
+pub let session_key : @runtime.ContextKey[Session]
+
+pub fn sign_jwt_eddsa(JwtClaims, seed~ : BytesView, kid? : String) -> String raise SecurityError
+
+pub fn sign_jwt_es256(JwtClaims, priv_d~ : BytesView, nonce_k~ : BytesView, kid? : String) -> String raise SecurityError
+
+pub fn sign_jwt_hs256(JwtClaims, secret~ : BytesView, kid? : String) -> String
+
+pub fn sign_jwt_rs256(JwtClaims, modulus_n~ : BytesView, private_d~ : BytesView, kid? : String) -> String raise SecurityError
 
 pub fn verify_jwt_hs256(StringView, secret~ : BytesView, now_secs? : Int64, issuer? : String, audience? : String, leeway_secs? : Int64) -> JwtClaims raise SecurityError
+
+pub fn verify_jwt_with_jwk(StringView, jwk~ : Jwk, now_secs? : Int64, issuer? : String, audience? : String, leeway_secs? : Int64) -> JwtClaims raise SecurityError
+
+pub fn verify_signed_csrf_token(StringView, secret~ : BytesView, session_id? : String) -> Bool
 
 // Errors
 #non_exhaustive
@@ -41,6 +80,8 @@ pub(all) suberror SecurityError {
   InvalidClaim(claim~ : String, message~ : String)
   InvalidPasswordHash(String)
   CryptoFailure(String)
+  JwksFetchFailed(String)
+  UnknownKeyId(String)
 }
 
 // Types and methods
@@ -87,9 +128,13 @@ pub impl @core.CapabilityBundle for CsrfBundle
 pub(all) struct CsrfOptions {
   cookie_name : String
   header_name : String
+  form_field_name : String
   allowed_origins : Array[String]
+  secret : Bytes?
+  session_cookie_name : String?
+  use_fetch_metadata : Bool
 }
-pub fn CsrfOptions::CsrfOptions(cookie_name? : String, header_name? : String, allowed_origins? : Array[String]) -> Self
+pub fn CsrfOptions::CsrfOptions(cookie_name? : String, header_name? : String, form_field_name? : String, allowed_origins? : Array[String], secret? : Bytes, session_cookie_name? : String, use_fetch_metadata? : Bool) -> Self
 
 pub struct HelmetBundle {
   options : HelmetOptions
@@ -109,10 +154,52 @@ pub(all) struct HelmetOptions {
 pub fn HelmetOptions::HelmetOptions(frame_options? : String, referrer_policy? : String, hsts? : String, content_security_policy? : String, coop? : String, permissions_policy? : String) -> Self
 
 #derive(Eq, @debug.Debug)
+pub(all) struct Jwk {
+  kid : String?
+  kty : String
+  use_ : String?
+  key_ops : Array[String]
+  alg : String?
+  crv : String?
+  x : Bytes?
+  y : Bytes?
+  n : Bytes?
+  e : Bytes?
+  k : Bytes?
+}
+pub fn Jwk::ed25519(kid? : String, x~ : Bytes) -> Self
+pub fn Jwk::es256(kid? : String, x~ : Bytes, y~ : Bytes) -> Self
+pub fn Jwk::from_json_value(@json.Json) -> Self raise SecurityError
+pub fn Jwk::rs256(kid? : String, n~ : Bytes, e~ : Bytes) -> Self
+pub fn Jwk::to_json(Self) -> @json.Json
+
+#derive(Eq, @debug.Debug)
+pub(all) struct JwkSet {
+  keys : Array[Jwk]
+}
+pub fn JwkSet::JwkSet(keys? : Array[Jwk]) -> Self
+pub fn JwkSet::find_by_kid(Self, String) -> Jwk?
+pub fn JwkSet::from_json_value(@json.Json) -> Self raise SecurityError
+pub fn JwkSet::to_json(Self) -> @json.Json
+
+pub struct JwksVerifier {
+  jwks_url : String
+  http_client : &@runtime.HttpClient
+  clock : &@runtime.Clock
+  cache_ttl_ms : Int64
+  min_refresh_interval_ms : Int64
+  allowed_algs : Array[String]
+  // private fields
+}
+pub fn JwksVerifier::JwksVerifier(jwks_url~ : String, http_client~ : &@runtime.HttpClient, clock? : &@runtime.Clock, cache_ttl_ms? : Int64, min_refresh_interval_ms? : Int64, allowed_algs? : Array[String]) -> Self
+pub async fn JwksVerifier::verify(Self, StringView, issuer? : String, audience? : String, leeway_secs? : Int64) -> JwtClaims raise SecurityError
+
+#derive(Eq, @debug.Debug)
 pub(all) struct JwtClaims {
   sub : String?
   iss : String?
   aud : String?
+  audiences : Array[String]
   exp : Int64?
   nbf : Int64?
   iat : Int64?
@@ -120,8 +207,9 @@ pub(all) struct JwtClaims {
   roles : Array[String]
   extra : Map[String, @json.Json]
 }
-pub fn JwtClaims::JwtClaims(sub? : String, iss? : String, aud? : String, exp? : Int64, nbf? : Int64, iat? : Int64, jti? : String, roles? : Array[String], extra? : Map[String, @json.Json]) -> Self
+pub fn JwtClaims::JwtClaims(sub? : String, iss? : String, aud? : String, audiences? : Array[String], exp? : Int64, nbf? : Int64, iat? : Int64, jti? : String, roles? : Array[String], extra? : Map[String, @json.Json]) -> Self
 pub fn JwtClaims::from_json_value(@json.Json) -> Self raise SecurityError
+pub fn JwtClaims::has_audience(Self, String) -> Bool
 pub fn JwtClaims::to_json(Self) -> @json.Json
 
 #derive(Eq, @debug.Debug)
@@ -133,6 +221,37 @@ pub fn Pbkdf2Hasher::Pbkdf2Hasher(iterations? : Int32, dk_len? : Int32) -> Self
 pub fn Pbkdf2Hasher::hash_password(Self, StringView, salt~ : BytesView) -> String raise SecurityError
 pub fn Pbkdf2Hasher::verify_password(Self, StringView, StringView) -> Bool raise SecurityError
 pub impl PasswordHasher for Pbkdf2Hasher
+
+pub struct Session {
+  // private fields
+}
+pub fn Session::Session(data? : Map[String, @json.Json]) -> Self
+pub fn Session::clear(Self) -> Unit
+pub fn Session::destroy(Self) -> Unit
+pub fn Session::entries(Self) -> Map[String, @json.Json]
+pub fn Session::get(Self, String) -> @json.Json?
+pub fn Session::get_string(Self, String) -> String?
+pub fn Session::is_destroyed(Self) -> Bool
+pub fn Session::is_dirty(Self) -> Bool
+pub fn Session::remove(Self, String) -> Unit
+pub fn Session::set(Self, String, @json.Json) -> Unit
+pub fn Session::set_string(Self, String, String) -> Unit
+
+pub struct SessionBundle {
+  options : SessionOptions
+}
+pub fn SessionBundle::SessionBundle(options~ : SessionOptions) -> Self
+pub impl @core.CapabilityBundle for SessionBundle
+
+pub struct SessionOptions {
+  keys : Array[@ciallo-config.Secret[Bytes]]
+  cookie_name : String
+  max_age_secs : Int64
+  cookie_options : @http.CookieOptions
+  clock : &@runtime.Clock
+  nonce_generator : (() -> Bytes)?
+}
+pub fn SessionOptions::SessionOptions(keys~ : Array[@ciallo-config.Secret[Bytes]], cookie_name? : String, max_age_secs? : Int64, cookie_options? : @http.CookieOptions, clock? : &@runtime.Clock, nonce_generator? : () -> Bytes) -> Self
 
 // Type aliases
 

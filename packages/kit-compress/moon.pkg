@@ -1,0 +1,18 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/string",
+  "unmbt/webstd/http",
+  "unmbt/ciallo/core",
+  "unmbt/ciallo-compress/codec",
+}
+
+import {
+  "moonbitlang/core/async",
+  "unmbt/ciallo-compress" @ciallo_compress,
+} for "test"
+
+supported_targets = "-all+native+js+wasm"
+
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/async" ],
+)

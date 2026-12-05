@@ -6,6 +6,7 @@ import {
   "unmbt/ciallo-data/codec",
   "unmbt/ciallo-orm/ast",
   "unmbt/ciallo-orm/driver",
+  "unmbt/ciallo-orm/query",
 }
 
 // Values
@@ -35,6 +36,13 @@ pub fn wire_container() -> WiredContainer
 // Errors
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct NewTodoRow {
+  slug : String
+  title : String
+  done : Bool
+}
+
 pub struct TodoConfig {
   table_prefix : String
 }
@@ -60,7 +68,11 @@ pub async fn[E : @driver.SqlExecutor] TodoRowQueries::delete_todo_row_by_id(Self
 #callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor] TodoRowQueries::find_todo_row_by_id(Self[E], Int64, loc~ : SourceLoc) -> TodoRow? raise @codec.DataError
 #callsite(autofill(loc))
+pub async fn[E : @driver.SqlExecutor] TodoRowQueries::insert_many_todo_row(Self[E], Array[NewTodoRow], batch_size? : Int32, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
+#callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor] TodoRowQueries::insert_todo_row(Self[E], slug~ : String, title~ : String, done~ : Bool, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
+#callsite(autofill(loc))
+pub async fn[E : @driver.SqlExecutor] TodoRowQueries::list_todo_row_composite_cursor(Self[E], where_? : @ast.Expr, keys~ : Array[@query.CursorKeySpec], after_cursor? : String, limit? : Int32, extract_cursor_values~ : (TodoRow) -> Array[@unmbt/ciallo-orm/schema.SqlValue], loc~ : SourceLoc) -> @unmbt/ciallo/schema.CursorPage[TodoRow] raise @codec.DataError
 #callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor] TodoRowQueries::list_todo_row_cursor(Self[E], where_? : @ast.Expr, order_by? : Array[@ast.OrderBy], limit? : Int32, extract_cursor~ : (TodoRow) -> String, loc~ : SourceLoc) -> @unmbt/ciallo/schema.CursorPage[TodoRow] raise @codec.DataError
 #callsite(autofill(loc))
@@ -68,6 +80,10 @@ pub async fn[E : @driver.SqlExecutor] TodoRowQueries::list_todo_row_page(Self[E]
 pub fn[E] TodoRowQueries::of(E) -> Self[E]
 #callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor] TodoRowQueries::update_todo_row_by_id(Self[E], Int64, slug? : @ast.Patch[String], title? : @ast.Patch[String], done? : @ast.Patch[Bool], loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
+#callsite(autofill(loc))
+pub async fn[E : @driver.SqlExecutor] TodoRowQueries::upsert_many_todo_row(Self[E], Array[NewTodoRow], conflict_cols~ : Array[String], update_cols? : Array[String], batch_size? : Int32, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
+#callsite(autofill(loc))
+pub async fn[E : @driver.SqlExecutor] TodoRowQueries::upsert_todo_row(Self[E], NewTodoRow, conflict_cols~ : Array[String], update_cols? : Array[String], loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
 
 pub struct TodoService {
   repo : TodoRepository

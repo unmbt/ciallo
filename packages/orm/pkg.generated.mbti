@@ -7,13 +7,14 @@ import {
   "unmbt/ciallo-orm/dialect",
   "unmbt/ciallo-orm/driver",
   "unmbt/ciallo-orm/query",
-  "unmbt/ciallo-orm/schema",
 }
 
 // Values
 pub fn and_all(Array[@ast.Expr?]) -> @ast.Expr?
 
 pub fn[Table] avg_f64(@ast.Col[Table, Int64]) -> @ast.Projection[Double?]
+
+pub fn build_on_conflict(Array[String], update_cols? : Array[String]) -> @ast.OnConflict
 
 pub fn[Table, Val] col_proj(@ast.Col[Table, Val], alias_? : String) -> @ast.Projection[Val]
 
@@ -25,25 +26,41 @@ pub fn compile_select(@dialect.DialectKind, @ast.SelectAst) -> @dialect.Compiled
 
 pub fn compile_update(@dialect.DialectKind, @ast.UpdateAst) -> @dialect.CompiledSql
 
+pub fn composite_keyset_where(table~ : String, keys~ : Array[@query.CursorKeySpec], cursor_values~ : Array[@unmbt/ciallo-orm/schema.SqlValue]) -> @ast.Expr? raise @codec.DataError
+
 pub fn[Table, Val] count(@ast.Col[Table, Val]) -> @ast.Projection[Int64]
 
 pub fn count_all() -> @ast.Projection[Int64]
 
-pub fn expand_named_sql(@dialect.DialectKind, String, Array[(String, @schema.SqlValue)]) -> @dialect.CompiledSql raise @codec.DataError
+pub fn decode_composite_cursor(StringView) -> Array[@unmbt/ciallo-orm/schema.SqlValue] raise @codec.DataError
+
+pub fn dialect_max_params(@dialect.DialectKind) -> Int32
+
+pub fn effective_insert_batch_size(@dialect.DialectKind, Int32, requested? : Int32) -> Int32
+
+pub fn encode_composite_cursor(Array[@unmbt/ciallo-orm/schema.SqlValue]) -> String
+
+pub fn expand_named_sql(@dialect.DialectKind, String, Array[(String, @unmbt/ciallo-orm/schema.SqlValue)]) -> @dialect.CompiledSql raise @codec.DataError
+
+#callsite(autofill(loc))
+pub async fn[E : @driver.SqlExecutor, T : @unmbt/ciallo-orm/schema.FromRow] find_composite_cursor_page_exec(E, @ast.SelectAst, keys~ : Array[@query.CursorKeySpec], after_cursor? : String, limit? : Int32, extract_cursor_values~ : (T) -> Array[@unmbt/ciallo-orm/schema.SqlValue], loc~ : SourceLoc) -> @unmbt/ciallo/schema.CursorPage[T] raise @codec.DataError
+
+#callsite(autofill(loc))
+pub async fn[E : @driver.SqlExecutor] insert_many_exec(E, table~ : String, columns~ : Array[String], rows~ : Array[Array[@unmbt/ciallo-orm/schema.SqlValue]], batch_size? : Int32, tenant_col? : String, on_conflict? : @ast.OnConflict, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
 
 pub fn or_all(Array[@ast.Expr?]) -> @ast.Expr?
 
 #callsite(autofill(loc))
-pub async fn[E : @driver.SqlExecutor, C, P : @schema.FromRow, K : Eq + Hash + @schema.ToSqlValue] preload_belongs_to(E, Array[C], child_fk~ : (C) -> K, parent_table~ : String, pk_col~ : String, parent_key~ : (P) -> K, soft_delete_col? : String, tenant_col? : String, loc~ : SourceLoc) -> Array[(C, P?)] raise @codec.DataError
+pub async fn[E : @driver.SqlExecutor, C, P : @unmbt/ciallo-orm/schema.FromRow, K : Eq + Hash + @unmbt/ciallo-orm/schema.ToSqlValue] preload_belongs_to(E, Array[C], child_fk~ : (C) -> K, parent_table~ : String, pk_col~ : String, parent_key~ : (P) -> K, soft_delete_col? : String, tenant_col? : String, loc~ : SourceLoc) -> Array[(C, P?)] raise @codec.DataError
 
 #callsite(autofill(loc))
-pub async fn[E : @driver.SqlExecutor, P, C : @schema.FromRow, K : Eq + Hash + @schema.ToSqlValue] preload_has_many(E, Array[P], parent_key~ : (P) -> K, child_table~ : String, fk_col~ : String, child_fk~ : (C) -> K, soft_delete_col? : String, tenant_col? : String, loc~ : SourceLoc) -> Array[(P, Array[C])] raise @codec.DataError
+pub async fn[E : @driver.SqlExecutor, P, C : @unmbt/ciallo-orm/schema.FromRow, K : Eq + Hash + @unmbt/ciallo-orm/schema.ToSqlValue] preload_has_many(E, Array[P], parent_key~ : (P) -> K, child_table~ : String, fk_col~ : String, child_fk~ : (C) -> K, soft_delete_col? : String, tenant_col? : String, loc~ : SourceLoc) -> Array[(P, Array[C])] raise @codec.DataError
 
 #callsite(autofill(loc))
-pub async fn[E : @driver.SqlExecutor] raw_exec(E, String, params? : Array[(String, @schema.SqlValue)], loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
+pub async fn[E : @driver.SqlExecutor] raw_exec(E, String, params? : Array[(String, @unmbt/ciallo-orm/schema.SqlValue)], loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
 
 #callsite(autofill(loc))
-pub async fn[E : @driver.SqlExecutor, T : @schema.FromRow] raw_query(E, String, params? : Array[(String, @schema.SqlValue)], loc~ : SourceLoc) -> Array[T] raise @codec.DataError
+pub async fn[E : @driver.SqlExecutor, T : @unmbt/ciallo-orm/schema.FromRow] raw_query(E, String, params? : Array[(String, @unmbt/ciallo-orm/schema.SqlValue)], loc~ : SourceLoc) -> Array[T] raise @codec.DataError
 
 pub fn[A] select1(@ast.Projection[A]) -> @query.SelectBuilder1[A]
 
@@ -66,11 +83,13 @@ pub using @ast {type BinaryOp}
 
 pub using @ast {type Col}
 
-pub using @schema {type ColumnIndex}
+pub using @unmbt/ciallo-orm/schema {type ColumnIndex}
 
 pub using @dialect {type CompiledSql}
 
 pub using @ast {type ConflictAction}
+
+pub using @query {type CursorKeySpec}
 
 pub using @query {type Db}
 
@@ -92,7 +111,7 @@ pub using @ast {type JoinClause}
 
 pub using @ast {type JoinKind}
 
-pub using @schema {type JsonCol}
+pub using @unmbt/ciallo-orm/schema {type JsonCol}
 
 pub using @driver {type MemoryMockDriver}
 
@@ -122,9 +141,9 @@ pub using @query {type SoftDeleteHook}
 
 pub using @ast {type SortDir}
 
-pub using @schema {type SqlRow}
+pub using @unmbt/ciallo-orm/schema {type SqlRow}
 
-pub using @schema {type SqlValue}
+pub using @unmbt/ciallo-orm/schema {type SqlValue}
 
 pub using @ast {type TableRef}
 
@@ -134,9 +153,9 @@ pub using @ast {type UnaryOp}
 
 pub using @ast {type UpdateAst}
 
-pub using @schema {trait FromRow}
+pub using @unmbt/ciallo-orm/schema {trait FromRow}
 
-pub using @schema {trait FromSqlValue}
+pub using @unmbt/ciallo-orm/schema {trait FromSqlValue}
 
 pub using @query {trait QueryHook}
 
@@ -146,6 +165,6 @@ pub using @driver {trait SqlExecutor}
 
 pub using @driver {trait SqlTx}
 
-pub using @schema {trait ToSqlValue}
+pub using @unmbt/ciallo-orm/schema {trait ToSqlValue}
 
 // Traits

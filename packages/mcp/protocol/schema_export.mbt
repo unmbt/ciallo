@@ -368,17 +368,15 @@ fn export_mcp_schema_node(
       apply_mcp_schema_meta(obj, meta)
       Json::object(obj)
     }
-    @schema.SchemaNode::Union(variants~, meta~) => {
-      let obj : Map[String, Json] = Map([
-        (
-          "anyOf",
-          Json::array(
-            variants.map(v => {
-              export_mcp_schema_node(v, defs, visiting, used_defs)
-            }),
-          ),
-        ),
-      ])
+    @schema.SchemaNode::Union(variants~, discriminator~, meta~) => {
+      let converted = variants.map(v => {
+        export_mcp_schema_node(v, defs, visiting, used_defs)
+      })
+      // Emit strict JSON Schema 2020-12 (without OpenAPI-only "discriminator" keyword)
+      let obj : Map[String, Json] = match discriminator {
+        Some(_) => Map([("oneOf", Json::array(converted))])
+        None => Map([("anyOf", Json::array(converted))])
+      }
       apply_mcp_schema_meta(obj, meta)
       Json::object(obj)
     }

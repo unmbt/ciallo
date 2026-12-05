@@ -16,6 +16,10 @@ pub fn blake2b(BytesView, out_len? : Int32, key? : BytesView) -> Bytes raise @cr
 
 pub fn bytes_to_hex(BytesView) -> String
 
+pub fn chacha20_poly1305_decrypt(key~ : BytesView, nonce~ : BytesView, aad? : BytesView, ciphertext_and_tag~ : BytesView) -> Bytes raise @crypto.CryptoError
+
+pub fn chacha20_poly1305_encrypt(key~ : BytesView, nonce~ : BytesView, aad? : BytesView, plaintext~ : BytesView) -> Bytes raise @crypto.CryptoError
+
 pub fn chacha20_xor(key~ : BytesView, nonce~ : BytesView, counter? : UInt32, data~ : BytesView) -> Bytes raise @crypto.CryptoError
 
 pub fn constant_time_equal(BytesView, BytesView) -> Bool
@@ -36,9 +40,15 @@ pub fn percent_decode(StringView) -> String raise @url.UrlError
 
 pub fn percent_encode(StringView) -> String
 
+pub fn poly1305_mac(key~ : BytesView, data~ : BytesView) -> Bytes raise @crypto.CryptoError
+
 pub fn sha256(BytesView) -> Bytes
 
 pub fn sha256_hex(BytesView) -> String
+
+pub fn sha512(BytesView) -> Bytes
+
+pub fn sha512_hex(BytesView) -> String
 
 pub fn status_reason(Int32) -> String
 

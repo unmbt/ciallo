@@ -66,6 +66,14 @@ pub fn[E] TodoRowQueries::of(exec : E) -> TodoRowQueries[E] {
 }
 
 ///|
+#derive(Debug, Eq)
+pub(all) struct NewTodoRow {
+  slug : String
+  title : String
+  done : Bool
+}
+
+///|
 #callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor] TodoRowQueries::insert_todo_row(
   self : TodoRowQueries[E],
@@ -86,6 +94,85 @@ pub async fn[E : @driver.SqlExecutor] TodoRowQueries::insert_todo_row(
     ],
   )
   self.exec.exec_insert_ast(ast, loc)
+}
+
+///|
+#callsite(autofill(loc))
+pub async fn[E : @driver.SqlExecutor] TodoRowQueries::insert_many_todo_row(
+  self : TodoRowQueries[E],
+  items : Array[NewTodoRow],
+  batch_size~ : Int32 = 500,
+  loc~ : SourceLoc,
+) -> @driver.ExecResult raise @codec.DataError {
+  let rows = items.map(item => {
+    [
+      @orm_schema.ToSqlValue::to_sql_value(item.slug),
+      @orm_schema.ToSqlValue::to_sql_value(item.title),
+      @orm_schema.ToSqlValue::to_sql_value(item.done),
+    ]
+  })
+  @query.insert_many_exec(
+    self.exec,
+    table="todos",
+    columns=["slug", "title", "done"],
+    rows~,
+    batch_size~,
+    loc~,
+  )
+}
+
+///|
+#callsite(autofill(loc))
+pub async fn[E : @driver.SqlExecutor] TodoRowQueries::upsert_todo_row(
+  self : TodoRowQueries[E],
+  item : NewTodoRow,
+  conflict_cols~ : Array[String],
+  update_cols~ : Array[String] = [],
+  loc~ : SourceLoc,
+) -> @driver.ExecResult raise @codec.DataError {
+  let on_conflict = @query.build_on_conflict(conflict_cols, update_cols~)
+  let ast = @ast.InsertAst::InsertAst(
+    table="todos",
+    columns=["slug", "title", "done"],
+    values=[
+      [
+        @orm_schema.ToSqlValue::to_sql_value(item.slug),
+        @orm_schema.ToSqlValue::to_sql_value(item.title),
+        @orm_schema.ToSqlValue::to_sql_value(item.done),
+      ],
+    ],
+    on_conflict~,
+  )
+  self.exec.exec_insert_ast(ast, loc)
+}
+
+///|
+#callsite(autofill(loc))
+pub async fn[E : @driver.SqlExecutor] TodoRowQueries::upsert_many_todo_row(
+  self : TodoRowQueries[E],
+  items : Array[NewTodoRow],
+  conflict_cols~ : Array[String],
+  update_cols~ : Array[String] = [],
+  batch_size~ : Int32 = 500,
+  loc~ : SourceLoc,
+) -> @driver.ExecResult raise @codec.DataError {
+  let on_conflict = @query.build_on_conflict(conflict_cols, update_cols~)
+  let rows = items.map(item => {
+    [
+      @orm_schema.ToSqlValue::to_sql_value(item.slug),
+      @orm_schema.ToSqlValue::to_sql_value(item.title),
+      @orm_schema.ToSqlValue::to_sql_value(item.done),
+    ]
+  })
+  @query.insert_many_exec(
+    self.exec,
+    table="todos",
+    columns=["slug", "title", "done"],
+    rows~,
+    batch_size~,
+    on_conflict~,
+    loc~,
+  )
 }
 
 ///|
@@ -250,6 +337,29 @@ pub async fn[E : @driver.SqlExecutor] TodoRowQueries::list_todo_row_cursor(
     None
   }
   { items, next_cursor, has_more, }
+}
+
+///|
+#callsite(autofill(loc))
+pub async fn[E : @driver.SqlExecutor] TodoRowQueries::list_todo_row_composite_cursor(
+  self : TodoRowQueries[E],
+  where_? : @ast.Expr,
+  keys~ : Array[@query.CursorKeySpec],
+  after_cursor? : String,
+  limit~ : Int32 = 20,
+  extract_cursor_values~ : (TodoRow) -> Array[@orm_schema.SqlValue],
+  loc~ : SourceLoc,
+) -> @ciallo_schema.CursorPage[TodoRow] raise @codec.DataError {
+  let ast = @ast.SelectAst::SelectAst(from_table="todos", where_clause?=where_)
+  @query.find_composite_cursor_page_exec(
+    self.exec,
+    ast,
+    keys~,
+    after_cursor?,
+    limit~,
+    extract_cursor_values~,
+    loc~,
+  )
 }
 
 ///|

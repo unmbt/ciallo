@@ -123,7 +123,7 @@ pub(all) enum SchemaNode {
   Record(value~ : SchemaNode, meta~ : SchemaMeta)
   Object(fields~ : Array[ObjectField], additional_properties~ : Bool, schema_id~ : String?, meta~ : SchemaMeta)
   Enum(values~ : Array[String], meta~ : SchemaMeta)
-  Union(variants~ : Array[SchemaNode], meta~ : SchemaMeta)
+  Union(variants~ : Array[SchemaNode], discriminator~ : String?, meta~ : SchemaMeta)
   Nullable(SchemaNode)
   Ref(SchemaRef)
 }
@@ -140,6 +140,7 @@ pub fn SchemaNode::schema_id(Self) -> String?
 pub fn SchemaNode::schema_ref(id~ : String, build~ : () -> Self) -> Self
 pub fn SchemaNode::str_enum(Array[String], meta? : SchemaMeta) -> Self
 pub fn SchemaNode::string(min_len? : Int32, max_len? : Int32, meta? : SchemaMeta) -> Self
+pub fn SchemaNode::union(Array[Self], discriminator? : String, meta? : SchemaMeta) -> Self
 
 pub struct SchemaRef {
   id : String

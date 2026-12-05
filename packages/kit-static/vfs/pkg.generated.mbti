@@ -1,0 +1,77 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-static/vfs"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/webstd/http",
+}
+
+// Values
+pub fn choose_precompressed_encoding(StringView, has_br~ : Bool, has_gzip~ : Bool) -> String?
+
+pub fn compute_strong_etag(BytesView) -> String
+
+pub fn format_http_date(Int64) -> String
+
+pub fn if_none_match_matches(StringView, StringView) -> Bool
+
+pub fn if_range_matches(StringView, StringView, Int64?) -> Bool
+
+pub fn is_immutable_asset_path(StringView, Array[String]) -> Bool
+
+pub fn mime_for_path(StringView) -> String
+
+pub fn parse_http_date(StringView) -> Int64?
+
+pub fn parse_single_byte_range(StringView, Int64) -> RangeParseResult
+
+pub fn safe_normalize_path(StringView) -> String?
+
+pub fn serve_embedded_asset(@http.Request, EmbeddedAsset, default_cache_control? : String?, immutable_prefixes? : Array[String], precompressed? : Bool) -> @http.Response
+
+pub fn validate_normalized_path(StringView, strict_fs? : Bool) -> String?
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct ByteRange {
+  start : Int64
+  end : Int64
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct EmbeddedAsset {
+  path : String
+  bytes : Bytes
+  content_type : String
+  etag : String
+  last_modified_secs : Int64?
+  br_bytes : Bytes?
+  gzip_bytes : Bytes?
+  cache_control : String?
+}
+pub fn EmbeddedAsset::EmbeddedAsset(path~ : String, bytes~ : Bytes, content_type? : String, etag? : String, last_modified_secs? : Int64, br_bytes? : Bytes, gzip_bytes? : Bytes, cache_control? : String) -> Self
+pub fn EmbeddedAsset::from_text(path~ : String, text~ : String, content_type? : String, etag? : String, last_modified_secs? : Int64, br_bytes? : Bytes, gzip_bytes? : Bytes, cache_control? : String) -> Self
+
+#derive(Eq, @debug.Debug)
+pub struct MemoryAssetSource {
+  // private fields
+}
+pub fn MemoryAssetSource::MemoryAssetSource(assets? : Array[EmbeddedAsset]) -> Self
+pub fn MemoryAssetSource::from_map(Map[String, EmbeddedAsset]) -> Self
+pub fn MemoryAssetSource::get(Self, String) -> EmbeddedAsset?
+pub fn MemoryAssetSource::has(Self, String) -> Bool
+pub fn MemoryAssetSource::paths(Self) -> Array[String]
+pub fn MemoryAssetSource::with_asset(Self, EmbeddedAsset) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum RangeParseResult {
+  Valid(ByteRange)
+  Unsatisfiable
+  Invalid
+}
+
+// Type aliases
+
+// Traits

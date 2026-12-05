@@ -62,10 +62,19 @@ priv struct ParsedField {
 }
 
 ///|
+priv struct ParsedVariant {
+  name : String
+  tag_value : String
+  fields : Array[ParsedField]
+  description : String?
+}
+
+///|
 priv enum ParsedKind {
   RecordStruct(Array[ParsedField])
   NewtypeStruct(String, Int32)
   UnitEnum(Array[String])
+  TaggedEnum(tag_field~ : String, variants~ : Array[ParsedVariant])
 }
 
 ///|
@@ -427,6 +436,58 @@ fn emit_field_schema_expr(
 }
 
 ///|
+fn find_ciallo_serde_tag(attrs : Array[String]) -> String? {
+  for a in attrs {
+    if a.has_prefix("#ciallo.serde(") {
+      match a.find("(") {
+        Some(lp) =>
+          match a.rev_find(")") {
+            Some(rp) if rp > lp => {
+              let args = parse_attr_args(a[lp + 1:rp].to_owned())
+              for pair in args {
+                if pair.0 == "tag" {
+                  let val = unquote_string_literal(pair.1)
+                  if !val.is_empty() {
+                    return Some(val)
+                  }
+                }
+              }
+            }
+            _ => ()
+          }
+        None => ()
+      }
+    }
+  }
+  None
+}
+
+///|
+fn find_ciallo_rename(attrs : Array[String]) -> String? {
+  for a in attrs {
+    if a.has_prefix("#ciallo.rename(") {
+      match a.find("(") {
+        Some(lp) =>
+          match a.rev_find(")") {
+            Some(rp) if rp > lp => {
+              let args = parse_attr_args(a[lp + 1:rp].to_owned())
+              if !args.is_empty() {
+                let val = unquote_string_literal(args[0].1)
+                if !val.is_empty() {
+                  return Some(val)
+                }
+              }
+            }
+            _ => ()
+          }
+        None => ()
+      }
+    }
+  }
+  None
+}
+
+///|
 fn find_ciallo_schema_attr(attrs : Array[String]) -> (Bool, String?) {
   for a in attrs {
     if a == "#ciallo.schema" {
@@ -686,32 +747,106 @@ fn parse_schema_defs(
                 )
             }
           @syntax.TypeDesc::Variant(constrs) => {
-            let variants : Array[String] = []
+            let explicit_tag = find_ciallo_serde_tag(top_attrs)
+            let unit_names : Array[String] = []
+            let tagged_variants : Array[ParsedVariant] = []
+            let mut has_payload = false
             let mut ccur = constrs
             for ;; {
               match ccur {
                 @list.List::Empty => break
                 @list.List::More(c, tail~) => {
-                  match c.args {
-                    Some(_) =>
-                      raise GenError::UnsupportedConstruct(
-                        file~,
-                        line=c.loc.start.lnum,
-                        message="payload ADT enum '\{td.tycon}' (variant '\{c.name.name}') is not auto-derived; implement @schema.Schema manually",
-                      )
-                    None => variants.push(c.name.name)
+                  let cline = c.loc.start.lnum
+                  let c_attrs = collect_attr_strings(c.attrs, c.doc)
+                  match inline_attrs.get(cline) {
+                    Some(extra) =>
+                      for a in extra {
+                        if !c_attrs.contains(a) {
+                          c_attrs.push(a)
+                        }
+                      }
+                    None => ()
                   }
+                  let tag_value = find_ciallo_rename(c_attrs).unwrap_or(
+                    c.name.name,
+                  )
+                  let v_desc = extract_doc_description(c.doc)
+                  let v_fields : Array[ParsedField] = []
+                  match c.args {
+                    Some(arg_list) => {
+                      has_payload = true
+                      let mut acur = arg_list
+                      let mut pos_idx = 0
+                      for ;; {
+                        match acur {
+                          @list.List::Empty => break
+                          @list.List::More(param, tail=atail) => {
+                            check_syntax_type_canonical(param.ty, file, cline)
+                            let fname = match param.label {
+                              Some(lbl) => lbl.name
+                              None => pos_idx.to_string()
+                            }
+                            let ty_str = render_syntax_type(param.ty)
+                            let (is_optional, inner_ty, inner_ty_str) = match
+                              param.ty {
+                              @syntax.Type::Option(ty=inner, ..) =>
+                                (true, inner, render_syntax_type(inner))
+                              other => (false, other, ty_str)
+                            }
+                            v_fields.push({
+                              name: fname,
+                              is_optional,
+                              inner_ty,
+                              inner_ty_str,
+                              attr: FieldAttr::new(),
+                            })
+                            pos_idx += 1
+                            acur = atail
+                          }
+                        }
+                      }
+                    }
+                    None => unit_names.push(tag_value)
+                  }
+                  tagged_variants.push({
+                    name: c.name.name,
+                    tag_value,
+                    fields: v_fields,
+                    description: v_desc,
+                  })
                   ccur = tail
                 }
               }
             }
-            defs.push({
-              name: td.tycon,
-              type_params,
-              kind: UnitEnum(variants),
-              schema_id,
-              description,
-            })
+            if has_payload || explicit_tag is Some(_) {
+              let tag_field = explicit_tag.unwrap_or("$tag")
+              for v in tagged_variants {
+                for f in v.fields {
+                  if f.name == tag_field {
+                    raise GenError::InvalidSource(
+                      file~,
+                      line=decl_line,
+                      message="variant '\{v.name}' payload field '\{tag_field}' collides with discriminator tag field '\{tag_field}'",
+                    )
+                  }
+                }
+              }
+              defs.push({
+                name: td.tycon,
+                type_params,
+                kind: TaggedEnum(tag_field~, variants=tagged_variants),
+                schema_id,
+                description,
+              })
+            } else {
+              defs.push({
+                name: td.tycon,
+                type_params,
+                kind: UnitEnum(unit_names),
+                schema_id,
+                description,
+              })
+            }
           }
           _ =>
             raise GenError::UnsupportedConstruct(
@@ -824,6 +959,47 @@ pub fn generate_schema_source(
         let vlist = variants.map(v => "\"\{escape_mbt_string(v)}\"").join(", ")
         sb.write_string("  @schema.SchemaNode::str_enum([\{vlist}])\n")
       }
+      TaggedEnum(tag_field~, variants~) => {
+        sb.write_string("  @schema.SchemaNode::union(\n    [\n")
+        for v in variants {
+          sb.write_string("      @schema.SchemaNode::object(\n        [\n")
+          sb.write_string(
+            "          @schema.ObjectField::ObjectField(\"\{escape_mbt_string(tag_field)}\", @schema.SchemaNode::str_enum([\"\{escape_mbt_string(v.tag_value)}\"])),\n",
+          )
+          for f in v.fields {
+            let schema_expr = emit_field_schema_expr(
+              f.inner_ty,
+              f.inner_ty_str,
+              f.attr,
+            )
+            if f.is_optional {
+              sb.write_string(
+                "          @schema.ObjectField::ObjectField(\"\{escape_mbt_string(f.name)}\", \{schema_expr}, required=false),\n",
+              )
+            } else {
+              sb.write_string(
+                "          @schema.ObjectField::ObjectField(\"\{escape_mbt_string(f.name)}\", \{schema_expr}),\n",
+              )
+            }
+          }
+          let v_meta = match v.description {
+            Some(d) =>
+              ",\n        meta=@schema.SchemaMeta::SchemaMeta(description=\"\{escape_mbt_string(d)}\")"
+            None => ""
+          }
+          sb.write_string(
+            "        ],\n        schema_id=\"\{escape_mbt_string(def.schema_id)}.\{escape_mbt_string(v.name)}\"\{v_meta},\n      ),\n",
+          )
+        }
+        let u_meta = match def.description {
+          Some(d) =>
+            ",\n    meta=@schema.SchemaMeta::SchemaMeta(description=\"\{escape_mbt_string(d)}\")"
+          None => ""
+        }
+        sb.write_string(
+          "    ],\n    discriminator=\"\{escape_mbt_string(tag_field)}\"\{u_meta},\n  )\n",
+        )
+      }
     }
     sb.write_string("}\n")
 
@@ -873,6 +1049,26 @@ pub fn generate_schema_source(
           "  @schema.Schema::contains_dynamic_or_sensitive((None : \{inner_ty}?))\n",
         )
       UnitEnum(_) => sb.write_string("  false\n")
+      TaggedEnum(variants~, ..) => {
+        let checks : Array[String] = []
+        for v in variants {
+          for f in v.fields {
+            if f.inner_ty_str != full_ty {
+              let expr = "@schema.Schema::contains_dynamic_or_sensitive((None : \{f.inner_ty_str}?))"
+              if !checks.contains(expr) {
+                checks.push(expr)
+              }
+            }
+          }
+        }
+        if checks.is_empty() {
+          sb.write_string("  false\n")
+        } else {
+          sb.write_string("  ")
+          sb.write_string(checks.join(" || "))
+          sb.write_string("\n")
+        }
+      }
     }
     sb.write_string("}\n")
   }

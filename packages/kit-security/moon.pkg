@@ -6,6 +6,8 @@ import {
   "unmbt/webstd/http",
   "unmbt/ciallo/core",
   "unmbt/ciallo/runtime",
+  "unmbt/ciallo-config" @config,
+  "unmbt/ciallo-data/telemetry",
 }
 
 import {
@@ -17,4 +19,10 @@ supported_targets = "-all+native+js+wasm"
 
 options(
   "allow-experimental-packages": [ "moonbitlang/core/async" ],
+  "native-stub": [ "entropy_stub.c" ],
+  targets: {
+    "entropy_native.mbt": [ "native" ],
+    "entropy_js.mbt": [ "js" ],
+    "entropy_wasm.mbt": [ "wasm" ],
+  },
 )

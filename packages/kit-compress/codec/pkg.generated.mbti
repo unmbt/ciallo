@@ -1,0 +1,55 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-compress/codec"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn adler32(BytesView) -> UInt32
+
+pub fn adler32_update(UInt32, BytesView) -> UInt32
+
+pub fn crc32(BytesView) -> UInt32
+
+pub fn crc32_update(UInt32, BytesView) -> UInt32
+
+pub fn deflate_raw(BytesView) -> Bytes
+
+pub fn gzip_compress(BytesView) -> Bytes
+
+pub fn gzip_decompress(BytesView, max_output_bytes? : Int32) -> Bytes raise CompressError
+
+pub fn inflate_raw(BytesView, max_output_bytes? : Int32) -> Bytes raise CompressError
+
+pub fn zlib_compress(BytesView) -> Bytes
+
+pub fn zlib_decompress(BytesView, max_output_bytes? : Int32) -> Bytes raise CompressError
+
+// Errors
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) suberror CompressError {
+  InvalidHeader(String)
+  CorruptStream(String)
+  ChecksumMismatch(expected~ : UInt32, actual~ : UInt32)
+}
+
+// Types and methods
+pub struct GzipStreamEncoder {
+  // private fields
+}
+pub fn GzipStreamEncoder::GzipStreamEncoder() -> Self
+pub fn GzipStreamEncoder::finish(Self) -> Bytes
+pub fn GzipStreamEncoder::push(Self, BytesView) -> Bytes
+
+pub struct ZlibStreamEncoder {
+  // private fields
+}
+pub fn ZlibStreamEncoder::ZlibStreamEncoder() -> Self
+pub fn ZlibStreamEncoder::finish(Self) -> Bytes
+pub fn ZlibStreamEncoder::push(Self, BytesView) -> Bytes
+
+// Type aliases
+
+// Traits

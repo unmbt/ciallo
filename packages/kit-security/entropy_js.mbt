@@ -1,0 +1,27 @@
+///|
+extern "js" fn js_sec_fill_random(buf : FixedArray[Byte], len : Int32) -> Bool =
+  #| (buf, len) => {
+  #|   if (typeof globalThis.crypto === "undefined" || typeof globalThis.crypto.getRandomValues !== "function") {
+  #|     return false;
+  #|   }
+  #|   const tmp = new Uint8Array(len);
+  #|   globalThis.crypto.getRandomValues(tmp);
+  #|   for (let i = 0; i < len; i++) {
+  #|     buf[i] = tmp[i];
+  #|   }
+  #|   return true;
+  #| }
+
+///|
+fn security_random_bytes(len : Int32) -> Bytes raise SecurityError {
+  if len < 0 {
+    raise SecurityError::CryptoFailure("invalid random byte length")
+  }
+  let buf : FixedArray[Byte] = FixedArray::make(len, b'\x00')
+  if !js_sec_fill_random(buf, len) {
+    raise SecurityError::CryptoFailure(
+      "Web Crypto CSPRNG (crypto.getRandomValues) unavailable",
+    )
+  }
+  Bytes::from_array(buf)
+}

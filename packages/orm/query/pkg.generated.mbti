@@ -11,7 +11,25 @@ import {
 }
 
 // Values
+pub fn build_on_conflict(Array[String], update_cols? : Array[String]) -> @ast.OnConflict
+
+pub fn composite_keyset_where(table~ : String, keys~ : Array[CursorKeySpec], cursor_values~ : Array[@unmbt/ciallo-orm/schema.SqlValue]) -> @ast.Expr? raise @codec.DataError
+
+pub fn decode_composite_cursor(StringView) -> Array[@unmbt/ciallo-orm/schema.SqlValue] raise @codec.DataError
+
+pub fn dialect_max_params(@dialect.DialectKind) -> Int32
+
+pub fn effective_insert_batch_size(@dialect.DialectKind, Int32, requested? : Int32) -> Int32
+
+pub fn encode_composite_cursor(Array[@unmbt/ciallo-orm/schema.SqlValue]) -> String
+
 pub fn expand_named_sql(@dialect.DialectKind, String, Array[(String, @unmbt/ciallo-orm/schema.SqlValue)]) -> @dialect.CompiledSql raise @codec.DataError
+
+#callsite(autofill(loc))
+pub async fn[E : @driver.SqlExecutor, T : @unmbt/ciallo-orm/schema.FromRow] find_composite_cursor_page_exec(E, @ast.SelectAst, keys~ : Array[CursorKeySpec], after_cursor? : String, limit? : Int32, extract_cursor_values~ : (T) -> Array[@unmbt/ciallo-orm/schema.SqlValue], loc~ : SourceLoc) -> @unmbt/ciallo/schema.CursorPage[T] raise @codec.DataError
+
+#callsite(autofill(loc))
+pub async fn[E : @driver.SqlExecutor] insert_many_exec(E, table~ : String, columns~ : Array[String], rows~ : Array[Array[@unmbt/ciallo-orm/schema.SqlValue]], batch_size? : Int32, tenant_col? : String, on_conflict? : @ast.OnConflict, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
 
 #callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor, C, P : @unmbt/ciallo-orm/schema.FromRow, K : Eq + Hash + @unmbt/ciallo-orm/schema.ToSqlValue] preload_belongs_to(E, Array[C], child_fk~ : (C) -> K, parent_table~ : String, pk_col~ : String, parent_key~ : (P) -> K, soft_delete_col? : String, tenant_col? : String, loc~ : SourceLoc) -> Array[(C, P?)] raise @codec.DataError
@@ -41,6 +59,13 @@ pub struct AuditHook {
 pub fn AuditHook::AuditHook(created_at_col? : String, updated_at_col? : String) -> Self
 pub impl QueryHook for AuditHook
 
+#derive(Eq, @debug.Debug)
+pub(all) struct CursorKeySpec {
+  column : String
+  dir : @ast.SortDir
+}
+pub fn CursorKeySpec::CursorKeySpec(column~ : String, dir? : @ast.SortDir) -> Self
+
 pub struct Db {
   // private fields
 }
@@ -58,6 +83,8 @@ pub async fn Db::exec_update_ast(Self, @ast.UpdateAst, SourceLoc) -> @driver.Exe
 #callsite(autofill(loc))
 pub async fn[T : @unmbt/ciallo-orm/schema.FromRow] Db::find_all(Self, @ast.SelectAst, ctx? : QueryContext, loc~ : SourceLoc) -> Array[T] raise @codec.DataError
 #callsite(autofill(loc))
+pub async fn[T : @unmbt/ciallo-orm/schema.FromRow] Db::find_composite_cursor_page(Self, @ast.SelectAst, keys~ : Array[CursorKeySpec], after_cursor? : String, limit? : Int32, extract_cursor_values~ : (T) -> Array[@unmbt/ciallo-orm/schema.SqlValue], ctx? : QueryContext, loc~ : SourceLoc) -> @unmbt/ciallo/schema.CursorPage[T] raise @codec.DataError
+#callsite(autofill(loc))
 pub async fn[T : @unmbt/ciallo-orm/schema.FromRow] Db::find_cursor_page(Self, @ast.SelectAst, limit? : Int32, extract_cursor~ : (T) -> String, ctx? : QueryContext, loc~ : SourceLoc) -> @unmbt/ciallo/schema.CursorPage[T] raise @codec.DataError
 #callsite(autofill(loc))
 pub async fn[T : @unmbt/ciallo-orm/schema.FromRow] Db::find_one(Self, @ast.SelectAst, ctx? : QueryContext, loc~ : SourceLoc) -> T? raise @codec.DataError
@@ -66,6 +93,8 @@ pub async fn[T : @unmbt/ciallo-orm/schema.FromRow] Db::find_page(Self, @ast.Sele
 pub fn Db::hooks(Self) -> Array[&QueryHook]
 #callsite(autofill(loc))
 pub async fn Db::insert(Self, @ast.InsertAst, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
+#callsite(autofill(loc))
+pub async fn Db::insert_many(Self, table~ : String, columns~ : Array[String], rows~ : Array[Array[@unmbt/ciallo-orm/schema.SqlValue]], batch_size? : Int32, tenant_col? : String, on_conflict? : @ast.OnConflict, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
 pub fn Db::telemetry(Self) -> @telemetry.TelemetryConfig
 #callsite(autofill(loc))
 pub async fn[R] Db::transaction(Self, loc~ : SourceLoc, async (DbTx) -> R) -> R
@@ -73,6 +102,8 @@ pub async fn[R] Db::transaction(Self, loc~ : SourceLoc, async (DbTx) -> R) -> R
 pub async fn[R] Db::transaction_rollback_only(Self, loc~ : SourceLoc, async (DbTx) -> R) -> R
 #callsite(autofill(loc))
 pub async fn Db::update(Self, @ast.UpdateAst, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
+#callsite(autofill(loc))
+pub async fn Db::upsert(Self, table~ : String, columns~ : Array[String], rows~ : Array[Array[@unmbt/ciallo-orm/schema.SqlValue]], conflict_cols~ : Array[String], update_cols? : Array[String], batch_size? : Int32, tenant_col? : String, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
 pub fn Db::with_context(Self, QueryContext) -> Self
 pub impl @driver.SqlExecutor for Db
 
@@ -91,6 +122,8 @@ pub async fn DbTx::exec_update_ast(Self, @ast.UpdateAst, SourceLoc) -> @driver.E
 #callsite(autofill(loc))
 pub async fn[T : @unmbt/ciallo-orm/schema.FromRow] DbTx::find_all(Self, @ast.SelectAst, ctx? : QueryContext, loc~ : SourceLoc) -> Array[T] raise @codec.DataError
 #callsite(autofill(loc))
+pub async fn[T : @unmbt/ciallo-orm/schema.FromRow] DbTx::find_composite_cursor_page(Self, @ast.SelectAst, keys~ : Array[CursorKeySpec], after_cursor? : String, limit? : Int32, extract_cursor_values~ : (T) -> Array[@unmbt/ciallo-orm/schema.SqlValue], ctx? : QueryContext, loc~ : SourceLoc) -> @unmbt/ciallo/schema.CursorPage[T] raise @codec.DataError
+#callsite(autofill(loc))
 pub async fn[T : @unmbt/ciallo-orm/schema.FromRow] DbTx::find_cursor_page(Self, @ast.SelectAst, limit? : Int32, extract_cursor~ : (T) -> String, ctx? : QueryContext, loc~ : SourceLoc) -> @unmbt/ciallo/schema.CursorPage[T] raise @codec.DataError
 #callsite(autofill(loc))
 pub async fn[T : @unmbt/ciallo-orm/schema.FromRow] DbTx::find_one(Self, @ast.SelectAst, ctx? : QueryContext, loc~ : SourceLoc) -> T? raise @codec.DataError
@@ -100,9 +133,13 @@ pub fn DbTx::hooks(Self) -> Array[&QueryHook]
 #callsite(autofill(loc))
 pub async fn DbTx::insert(Self, @ast.InsertAst, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
 #callsite(autofill(loc))
+pub async fn DbTx::insert_many(Self, table~ : String, columns~ : Array[String], rows~ : Array[Array[@unmbt/ciallo-orm/schema.SqlValue]], batch_size? : Int32, tenant_col? : String, on_conflict? : @ast.OnConflict, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
+#callsite(autofill(loc))
 pub async fn[R] DbTx::transaction(Self, loc~ : SourceLoc, async (Self) -> R) -> R
 #callsite(autofill(loc))
 pub async fn DbTx::update(Self, @ast.UpdateAst, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
+#callsite(autofill(loc))
+pub async fn DbTx::upsert(Self, table~ : String, columns~ : Array[String], rows~ : Array[Array[@unmbt/ciallo-orm/schema.SqlValue]], conflict_cols~ : Array[String], update_cols? : Array[String], batch_size? : Int32, tenant_col? : String, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
 pub fn DbTx::with_context(Self, QueryContext) -> Self
 pub impl @driver.SqlExecutor for DbTx
 

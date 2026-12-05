@@ -62,6 +62,34 @@ fn as_exact_safe_int64(n : Double) -> Int64? {
 }
 
 ///|
+fn unwrap_schema_ref(node : SchemaNode) -> SchemaNode {
+  match node {
+    Ref(r) => unwrap_schema_ref(r.resolve())
+    other => other
+  }
+}
+
+///|
+fn extract_variant_discriminator_value(
+  variant : SchemaNode,
+  tag_prop : String,
+) -> String? {
+  match unwrap_schema_ref(variant) {
+    Object(fields~, ..) =>
+      for f in fields {
+        if f.name == tag_prop {
+          match unwrap_schema_ref(f.schema) {
+            Enum(values~, ..) if values.length() == 1 => return Some(values[0])
+            _ => return None
+          }
+        }
+      }
+    _ => ()
+  }
+  None
+}
+
+///|
 fn validate_rec(
   value : Json,
   schema : SchemaNode,
@@ -428,7 +456,61 @@ fn validate_rec(
             expected: values.join(" | "),
           })
       }
-    Union(variants~, ..) => {
+    Union(variants~, discriminator~, ..) => {
+      match discriminator {
+        Some(tag_prop) => {
+          let tag_map : Map[String, SchemaNode] = Map([])
+          let known_tags : Array[String] = []
+          for variant in variants {
+            match extract_variant_discriminator_value(variant, tag_prop) {
+              Some(tag_val) => {
+                tag_map[tag_val] = variant
+                known_tags.push(tag_val)
+              }
+              None => ()
+            }
+          }
+          if !tag_map.is_empty() {
+            match value {
+              Object(map) =>
+                match map.get(tag_prop) {
+                  Some(String(tag_val)) =>
+                    match tag_map.get(tag_val) {
+                      Some(selected) => {
+                        validate_rec(value, selected, path, issues)
+                        return
+                      }
+                      None => {
+                        issues.push({
+                          path: append_pointer(path, tag_prop),
+                          message: "unknown discriminator value '\{tag_val}'",
+                          expected: known_tags.join(" | "),
+                        })
+                        return
+                      }
+                    }
+                  _ => {
+                    issues.push({
+                      path: append_pointer(path, tag_prop),
+                      message: "missing or invalid discriminator field '\{tag_prop}'",
+                      expected: known_tags.join(" | "),
+                    })
+                    return
+                  }
+                }
+              _ => {
+                issues.push({
+                  path,
+                  message: "expected object for discriminated union",
+                  expected: "object",
+                })
+                return
+              }
+            }
+          }
+        }
+        None => ()
+      }
       let mut matched = false
       for variant in variants {
         let trial : Array[ValidationIssue] = []
@@ -716,7 +798,21 @@ pub fn normalize_json(value : Json, schema : SchemaNode) -> Json {
         }
         other => other
       }
-    Union(variants~, ..) => {
+    Union(variants~, discriminator~, ..) => {
+      match (discriminator, value) {
+        (Some(tag_prop), Object(map)) =>
+          match map.get(tag_prop) {
+            Some(String(tag_val)) =>
+              for variant in variants {
+                if extract_variant_discriminator_value(variant, tag_prop) ==
+                  Some(tag_val) {
+                  return normalize_json(value, variant)
+                }
+              }
+            _ => ()
+          }
+        _ => ()
+      }
       for variant in variants {
         if validate_json(value, variant).is_empty() {
           return normalize_json(value, variant)

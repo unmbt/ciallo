@@ -19,7 +19,7 @@ keywords = [
   "ciallo",
 ]
 
-description = "Pure MoonBit CORS, CSRF, Helmet, JWT (HS256), PASETO v4.local, Argon2id/PBKDF2 password hashing, and RBAC/ABAC guards for unmbt/ciallo"
+description = "Pure MoonBit CORS, Fetch Metadata + Signed CSRF, Helmet, JWT (HS256/EdDSA/ES256/RS256 + JWKS SingleFlight), PASETO v4.local, ChaCha20-Poly1305 SessionCookie, Argon2id/PBKDF2, and RBAC/ABAC guards for unmbt/ciallo"
 
 preferred_target = "native"
 
@@ -28,4 +28,6 @@ supported_targets = "-all+native+js+wasm"
 import {
   "unmbt/webstd@0.2.0",
   "unmbt/ciallo@0.3.0",
+  "unmbt/ciallo-config@0.3.0",
+  "unmbt/ciallo-data@0.2.0",
 }

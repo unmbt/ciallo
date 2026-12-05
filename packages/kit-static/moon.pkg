@@ -1,0 +1,41 @@
+import {
+  "unmbt/webstd/http",
+  "unmbt/ciallo/core",
+  "unmbt/ciallo-static/vfs",
+}
+
+#cfg(target = "native")
+import {
+  "moonbitlang/core/async/fs",
+}
+
+#cfg(target = "js")
+import {
+  "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/json",
+}
+
+import {
+  "moonbitlang/core/async",
+  "unmbt/ciallo-static" @ciallo_static,
+} for "test"
+
+#cfg(target = "native")
+import {
+  "moonbitlang/core/async/fs",
+} for "test"
+
+supported_targets = "-all+native+js+wasm"
+
+options(
+  "allow-experimental-packages": [
+    "moonbitlang/core/async",
+    "moonbitlang/core/async/fs",
+  ],
+  targets: {
+    "fs_native.mbt": [ "native" ],
+    "fs_native_test.mbt": [ "native" ],
+    "fs_js.mbt": [ "js" ],
+    "fs_wasm.mbt": [ "wasm" ],
+  },
+)

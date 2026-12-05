@@ -21,6 +21,8 @@ fn ts_ident(raw : String) -> String {
   let res = sb.to_string()
   if res.is_empty() {
     "Unnamed"
+  } else if starts_with_ascii_digit(res) {
+    "T\{res}"
   } else {
     res
   }
@@ -85,12 +87,30 @@ fn oa_schema_to_ts(schema : Json) -> String {
           }
         _ => ()
       }
-      match map.get("anyOf") {
+      match map.get("oneOf") {
         Some(Array(variants)) => {
+          if variants.is_empty() {
+            return "never"
+          }
           let parts = variants.map(v => oa_schema_to_ts(v))
           let joined = parts.join(" | ")
           return "(\{joined})"
         }
+        _ => ()
+      }
+      match map.get("anyOf") {
+        Some(Array(variants)) => {
+          if variants.is_empty() {
+            return "never"
+          }
+          let parts = variants.map(v => oa_schema_to_ts(v))
+          let joined = parts.join(" | ")
+          return "(\{joined})"
+        }
+        _ => ()
+      }
+      match map.get("const") {
+        Some(String(s)) => return "\"\{escape_mbt_string(s)}\""
         _ => ()
       }
       match map.get("enum") {

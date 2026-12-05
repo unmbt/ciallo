@@ -1,0 +1,80 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-static"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/ciallo-static/vfs",
+  "unmbt/ciallo/core",
+  "unmbt/webstd/http",
+}
+
+// Values
+pub fn choose_precompressed_encoding(StringView, has_br~ : Bool, has_gzip~ : Bool) -> String?
+
+pub fn compute_strong_etag(BytesView) -> String
+
+pub fn format_http_date(Int64) -> String
+
+pub fn if_none_match_matches(StringView, StringView) -> Bool
+
+pub fn if_range_matches(StringView, StringView, Int64?) -> Bool
+
+pub fn is_immutable_asset_path(StringView, Array[String]) -> Bool
+
+pub fn mime_for_path(StringView) -> String
+
+pub fn parse_http_date(StringView) -> Int64?
+
+pub fn parse_single_byte_range(StringView, Int64) -> @vfs.RangeParseResult
+
+pub fn safe_normalize_path(StringView) -> String?
+
+pub fn serve_embedded_asset(@http.Request, @vfs.EmbeddedAsset, default_cache_control? : String?, immutable_prefixes? : Array[String], precompressed? : Bool) -> @http.Response
+
+pub async fn serve_static_request(@http.Request, &AssetSource, options? : StaticOptions) -> @http.Response?
+
+pub fn validate_normalized_path(StringView, strict_fs? : Bool) -> String?
+
+// Errors
+
+// Types and methods
+pub struct FsAssetSource {
+  root : String
+  precompressed : Bool
+  max_file_bytes : Int64
+}
+pub fn FsAssetSource::FsAssetSource(root~ : String, precompressed? : Bool, max_file_bytes? : Int64) -> Self
+pub impl AssetSource for FsAssetSource
+
+pub struct StaticBundle {
+  source : &AssetSource
+  options : StaticOptions
+}
+pub fn StaticBundle::StaticBundle(source~ : &AssetSource, options? : StaticOptions) -> Self
+pub impl @core.CapabilityBundle for StaticBundle
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StaticOptions {
+  prefix : String
+  index_file : String?
+  fallback_file : String?
+  cache_control : String?
+  immutable_prefixes : Array[String]
+  precompressed : Bool
+}
+pub fn StaticOptions::StaticOptions(prefix? : String, index_file? : String?, fallback_file? : String, cache_control? : String?, immutable_prefixes? : Array[String], precompressed? : Bool) -> Self
+
+// Type aliases
+pub using @vfs {type ByteRange}
+
+pub using @vfs {type EmbeddedAsset}
+
+pub using @vfs {type MemoryAssetSource}
+
+pub using @vfs {type RangeParseResult}
+
+// Traits
+pub(open) trait AssetSource {
+  async fn load_asset(Self, String) -> @vfs.EmbeddedAsset?
+}
+pub impl AssetSource for @vfs.MemoryAssetSource

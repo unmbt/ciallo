@@ -58,7 +58,7 @@ fn apply_cors_headers(
       let headers = resp.headers.clone()
       headers.set("access-control-allow-origin", allowed_origin)
       if allowed_origin != "*" {
-        headers.append("vary", "Origin")
+        headers.append_vary("Origin")
       }
       if opts.allow_credentials {
         headers.set("access-control-allow-credentials", "true")
@@ -107,7 +107,7 @@ pub fn mount_cors(
                 let h = @http.Headers::Headers()
                 h.set("access-control-allow-origin", allowed_origin)
                 if allowed_origin != "*" {
-                  h.append("vary", "Origin")
+                  h.append_vary("Origin")
                 }
                 h.set(
                   "access-control-allow-methods",
@@ -227,20 +227,161 @@ pub impl @core.CapabilityBundle for HelmetBundle with fn install(self, app) -> U
 pub(all) struct CsrfOptions {
   cookie_name : String
   header_name : String
+  form_field_name : String
   allowed_origins : Array[String]
+  /// Optional HMAC-SHA256 signing secret for stateless signed CSRF tokens (`nonce.mac`).
+  secret : Bytes?
+  /// Optional session cookie name bound into the HMAC-SHA256 CSRF signature to defeat subdomain cookie tossing.
+  session_cookie_name : String?
+  /// Enable Layer-1 browser Fetch Metadata (`Sec-Fetch-Site`) guard (default `true`).
+  use_fetch_metadata : Bool
 }
 
 ///|
 pub fn CsrfOptions::CsrfOptions(
   cookie_name~ : String = "csrf_token",
   header_name~ : String = "x-csrf-token",
+  form_field_name~ : String = "_csrf",
   allowed_origins~ : Array[String] = [],
+  secret? : Bytes,
+  session_cookie_name? : String,
+  use_fetch_metadata~ : Bool = true,
 ) -> CsrfOptions {
-  { cookie_name, header_name, allowed_origins, }
+  {
+    cookie_name,
+    header_name,
+    form_field_name,
+    allowed_origins,
+    secret,
+    session_cookie_name,
+    use_fetch_metadata,
+  }
 }
 
 ///|
-/// Double-submit cookie + header CSRF protection bundle.
+/// Issues an HMAC-SHA256 signed CSRF token (`<nonce>.<b64url_hmac>`) bound to `session_id`
+/// using length-prefixed framing to eliminate delimiter collisions.
+pub fn issue_csrf_token(
+  secret~ : BytesView,
+  nonce~ : String,
+  session_id~ : String = "",
+) -> String {
+  let payload = "\{session_id.length()}:\{session_id}:\{nonce}"
+  let mac = @crypto.hmac_sha256(key=secret, data=@utf8.encode(payload)[:])
+  let mac_b64 = @crypto.base64url_encode(mac[:])
+  "\{nonce}.\{mac_b64}"
+}
+
+///|
+/// Verifies an HMAC-SHA256 signed CSRF token produced by `issue_csrf_token`.
+pub fn verify_signed_csrf_token(
+  token : StringView,
+  secret~ : BytesView,
+  session_id~ : String = "",
+) -> Bool {
+  let tok = token.to_owned()
+  match tok.rev_find(".") {
+    None => false
+    Some(dot) => {
+      let nonce = tok[:dot].to_owned()
+      let sig_b64 = tok[dot + 1:]
+      if nonce.is_empty() || sig_b64.is_empty() {
+        return false
+      }
+      let expected = issue_csrf_token(secret~, nonce~, session_id~)
+      @crypto.constant_time_equal(
+        @utf8.encode(tok)[:],
+        @utf8.encode(expected)[:],
+      )
+    }
+  }
+}
+
+///|
+/// Builds a secure `__Host-csrf` `Set-Cookie` carrying an HMAC-signed CSRF token.
+pub fn issue_csrf_cookie(
+  secret~ : BytesView,
+  nonce~ : String,
+  session_id~ : String = "",
+  cookie_name~ : String = "__Host-csrf",
+  secure~ : Bool = true,
+  same_site~ : @http.SameSite = @http.SameSite::Lax,
+) -> @http.Cookie {
+  let token = issue_csrf_token(secret~, nonce~, session_id~)
+  @http.Cookie::Cookie(
+    cookie_name,
+    token,
+    options=@http.CookieOptions::CookieOptions(
+      path="/",
+      http_only=false,
+      secure~,
+      same_site~,
+    ),
+  )
+}
+
+///|
+fn origin_is_allowed(
+  origin : String,
+  req_origin : String,
+  allowed_origins : Array[String],
+) -> Bool {
+  if !allowed_origins.is_empty() {
+    for allowed in allowed_origins {
+      if allowed == origin {
+        return true
+      }
+    }
+    return false
+  }
+  !req_origin.is_empty() && origin == req_origin
+}
+
+///|
+fn request_origin(req : @http.Request) -> String {
+  if req.url.scheme.is_empty() || req.url.host.is_empty() {
+    ""
+  } else {
+    "\{req.url.scheme}://\{req.url.host}"
+  }
+}
+
+///|
+async fn extract_csrf_form_field(
+  ctx : @core.Context,
+  field_name : String,
+) -> String? {
+  if field_name.is_empty() {
+    return None
+  }
+  let ct = match ctx.header("content-type") {
+    Some(v) => v
+    None => return None
+  }
+  let lower = ct.to_lower()
+  if lower.has_prefix("application/x-www-form-urlencoded") {
+    let text = ctx.text() catch { _ => return None }
+    let fd = @http.FormData::parse_urlencoded(text[:]) catch {
+      _ => return None
+    }
+    return fd.get_text(field_name[:])
+  }
+  if lower.has_prefix("multipart/form-data") {
+    let raw = ctx.bytes() catch { _ => return None }
+    let fd = @http.FormData::parse_multipart(ct[:], raw[:]) catch {
+      _ => return None
+    }
+    return fd.get_text(field_name[:])
+  }
+  None
+}
+
+///|
+/// Modern two-layer CSRF protection bundle:
+/// 1. Fetch Metadata (`Sec-Fetch-Site` + `Origin`) guard for SSR-friendly progressive `<form method="POST">`
+///    with deduplicated `Vary: Sec-Fetch-Site`.
+/// 2. Double-submit (or HMAC-SHA256 signed `__Host-csrf`) token check reading from either
+///    `X-CSRF-Token` header or `application/x-www-form-urlencoded` / `multipart/form-data` `_csrf` field.
 pub struct CsrfBundle {
   options : CsrfOptions
 }
@@ -268,42 +409,110 @@ pub impl @core.CapabilityBundle for CsrfBundle with fn install(self, app) -> Uni
         meth == @http.Method::Options {
         return None
       }
-      if !opts.allowed_origins.is_empty() {
-        match ctx.header("origin") {
-          Some(origin) => {
-            let mut ok = false
-            for allowed in opts.allowed_origins {
-              if allowed == origin {
-                ok = true
-                break
+      let req_org = request_origin(ctx.request())
+      let origin_hdr = ctx.header("origin")
+
+      // Layer 1: Browser Fetch Metadata (`Sec-Fetch-Site`)
+      if opts.use_fetch_metadata {
+        match ctx.header("sec-fetch-site") {
+          Some(raw_sfs) => {
+            let sfs = raw_sfs.trim().to_lower()
+            if sfs == "cross-site" {
+              let explicitly_allowed = match origin_hdr {
+                Some(org) =>
+                  !opts.allowed_origins.is_empty() &&
+                  opts.allowed_origins.contains(org)
+                None => false
+              }
+              if !explicitly_allowed {
+                return Some(
+                  @core.HttpError::forbidden("CSRF cross-site request rejected").to_response(
+                    trace_id=ctx.trace_id(),
+                  ),
+                )
+              }
+            } else if sfs == "same-origin" {
+              // Fast-pass same-origin browser submissions ONLY when Origin is present and verified
+              // against allowed_origins (or request origin when allowlist is empty).
+              match origin_hdr {
+                Some(org) =>
+                  if origin_is_allowed(org, req_org, opts.allowed_origins) {
+                    return None
+                  } else {
+                    return Some(
+                      @core.HttpError::forbidden("CSRF origin rejected").to_response(
+                        trace_id=ctx.trace_id(),
+                      ),
+                    )
+                  }
+                None => () // Missing Origin falls through to strict allowlist + Layer 2 token check
               }
             }
-            if !ok {
+          }
+          None => ()
+        }
+      }
+
+      // Enforce allowed_origins strictly (also closes missing-Origin bypass when allowed_origins is set)
+      if !opts.allowed_origins.is_empty() {
+        match origin_hdr {
+          Some(origin) =>
+            if !opts.allowed_origins.contains(origin) {
               return Some(
                 @core.HttpError::forbidden("CSRF origin rejected").to_response(
                   trace_id=ctx.trace_id(),
                 ),
               )
             }
-          }
-          None => ()
+          None =>
+            return Some(
+              @core.HttpError::forbidden("missing Origin header for CSRF check").to_response(
+                trace_id=ctx.trace_id(),
+              ),
+            )
         }
       }
-      match (ctx.cookie(opts.cookie_name), ctx.header(opts.header_name)) {
-        (Some(c_tok), Some(h_tok)) =>
-          if !c_tok.is_empty() &&
-            @crypto.constant_time_equal(
+
+      // Layer 2: Double-submit / HMAC-signed cookie vs header OR form `_csrf` field
+      let submitted_tok : String? = match ctx.header(opts.header_name) {
+        Some(h) if !h.is_empty() => Some(h)
+        _ => extract_csrf_form_field(ctx, opts.form_field_name)
+      }
+      match (ctx.cookie(opts.cookie_name), submitted_tok) {
+        (Some(c_tok), Some(s_tok)) => {
+          if c_tok.is_empty() ||
+            !@crypto.constant_time_equal(
               @utf8.encode(c_tok)[:],
-              @utf8.encode(h_tok)[:],
+              @utf8.encode(s_tok)[:],
             ) {
-            None
-          } else {
-            Some(
+            return Some(
               @core.HttpError::forbidden("CSRF token mismatch").to_response(
                 trace_id=ctx.trace_id(),
               ),
             )
           }
+          match opts.secret {
+            Some(sec) => {
+              let sid = match opts.session_cookie_name {
+                Some(sc) => ctx.cookie(sc).unwrap_or("")
+                None => ""
+              }
+              if !verify_signed_csrf_token(
+                  c_tok[:],
+                  secret=sec[:],
+                  session_id=sid,
+                ) {
+                return Some(
+                  @core.HttpError::forbidden("invalid signed CSRF token").to_response(
+                    trace_id=ctx.trace_id(),
+                  ),
+                )
+              }
+            }
+            None => ()
+          }
+          None
+        }
         _ =>
           Some(
             @core.HttpError::forbidden("missing CSRF token").to_response(
@@ -313,6 +522,21 @@ pub impl @core.CapabilityBundle for CsrfBundle with fn install(self, app) -> Uni
       }
     }),
   )
+  if opts.use_fetch_metadata {
+    ignore(
+      app.on_map_response(scope=@core.Scope::Global, (_ctx, resp) => {
+        let headers = resp.headers.clone()
+        headers.append_vary("Sec-Fetch-Site")
+        @http.Response::Response(
+          status=resp.status,
+          headers~,
+          cookies=resp.cookies.copy(),
+          body=resp.body,
+          normalized=resp.normalized,
+        )
+      }),
+    )
+  }
 }
 
 ///|
@@ -329,6 +553,23 @@ pub let principal_key : @runtime.ContextKey[AuthPrincipal] = @runtime.ContextKey
   missing_status=401,
   missing_detail="authentication required",
 )
+
+///|
+/// RFC 9110 §11.1 case-insensitive `Bearer` authorization scheme extractor.
+fn extract_bearer_token(auth_header : String) -> StringView? {
+  if auth_header.length() < 7 {
+    return None
+  }
+  if auth_header[:7].to_lower() != "bearer " {
+    return None
+  }
+  let tok = auth_header[7:].trim()
+  if tok.is_empty() {
+    None
+  } else {
+    Some(tok)
+  }
+}
 
 ///|
 /// Creates an EarlyHook that verifies `Authorization: Bearer <jwt>` and sets `principal_key`.
@@ -350,14 +591,15 @@ pub fn jwt_auth_guard(
           ),
         )
     }
-    if !auth.has_prefix("Bearer ") {
-      return Some(
-        @core.HttpError::unauthorized("expected Bearer token").to_response(
-          trace_id=ctx.trace_id(),
-        ),
-      )
+    let token = match extract_bearer_token(auth) {
+      Some(t) => t
+      None =>
+        return Some(
+          @core.HttpError::unauthorized("expected Bearer token").to_response(
+            trace_id=ctx.trace_id(),
+          ),
+        )
     }
-    let token = auth[7:].trim()
     let now_secs = clock.now_ms() / 1000L
     let claims = verify_jwt_hs256(
       token,

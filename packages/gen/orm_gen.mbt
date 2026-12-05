@@ -1021,7 +1021,8 @@ pub fn generate_orm_source(
       "///|\npub fn[E] \{sname}Queries::of(exec : E) -> \{sname}Queries[E] {\n  { exec, }\n}\n\n",
     )
 
-    // 1. insert_*
+    // 1. insert_*, New<Entity>, insert_many_*, upsert_*, upsert_many_*
+    let ins_fields : Array[OrmFieldMeta] = []
     let ins_params : Array[String] = []
     let ins_cols : Array[String] = []
     let ins_vals : Array[String] = []
@@ -1029,6 +1030,7 @@ pub fn generate_orm_source(
       if f.auto_increment {
         continue
       }
+      ins_fields.push(f)
       if f.ty.has_suffix("?") {
         let inner = f.ty[:f.ty.length() - 1].to_owned()
         ins_params.push("\{f.field_name}? : \{inner}")
@@ -1051,6 +1053,11 @@ pub fn generate_orm_source(
     } else {
       "\n        " + ins_vals.join(",\n        ") + ",\n      "
     }
+    sb.write_string("///|\n#derive(Debug, Eq)\npub(all) struct New\{sname} {\n")
+    for f in ins_fields {
+      sb.write_string("  \{f.field_name} : \{f.ty}\n")
+    }
+    sb.write_string("}\n\n")
     sb.write_string(
       "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::insert_\{snake}(\n  self : \{sname}Queries[E],\n\{ins_param_block}  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
     )
@@ -1062,6 +1069,47 @@ pub fn generate_orm_source(
       "  let ast = @ast.InsertAst::InsertAst(\n    table=\"\{t.table_name}\",\{tenant_line}\n    columns=[\{cols_lit}],\n    values=[\n      [\{vals_block}],\n    ],\n  )\n",
     )
     sb.write_string("  self.exec.exec_insert_ast(ast, loc)\n}\n\n")
+
+    if !ins_fields.is_empty() {
+      let item_row_vals = ins_fields.map(f => {
+        "@orm_schema.ToSqlValue::to_sql_value(item.\{f.field_name})"
+      })
+      let item_row_block = "\n        " +
+        item_row_vals.join(",\n        ") +
+        ",\n      "
+      let map_row_block = "{\n    [\n      " +
+        item_row_vals.join(",\n      ") +
+        ",\n    ]\n  }"
+      sb.write_string(
+        "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::insert_many_\{snake}(\n  self : \{sname}Queries[E],\n  items : Array[New\{sname}],\n  batch_size~ : Int32 = 500,\n  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
+      )
+      sb.write_string("  let rows = items.map(item => \{map_row_block})\n")
+      sb.write_string(
+        "  @query.insert_many_exec(\n    self.exec,\n    table=\"\{t.table_name}\",\{tenant_line}\n    columns=[\{cols_lit}],\n    rows~,\n    batch_size~,\n    loc~,\n  )\n}\n\n",
+      )
+
+      sb.write_string(
+        "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::upsert_\{snake}(\n  self : \{sname}Queries[E],\n  item : New\{sname},\n  conflict_cols~ : Array[String],\n  update_cols~ : Array[String] = [],\n  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
+      )
+      sb.write_string(
+        "  let on_conflict = @query.build_on_conflict(conflict_cols, update_cols~)\n",
+      )
+      sb.write_string(
+        "  let ast = @ast.InsertAst::InsertAst(\n    table=\"\{t.table_name}\",\{tenant_line}\n    columns=[\{cols_lit}],\n    values=[\n      [\{item_row_block}],\n    ],\n    on_conflict~,\n  )\n",
+      )
+      sb.write_string("  self.exec.exec_insert_ast(ast, loc)\n}\n\n")
+
+      sb.write_string(
+        "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::upsert_many_\{snake}(\n  self : \{sname}Queries[E],\n  items : Array[New\{sname}],\n  conflict_cols~ : Array[String],\n  update_cols~ : Array[String] = [],\n  batch_size~ : Int32 = 500,\n  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
+      )
+      sb.write_string(
+        "  let on_conflict = @query.build_on_conflict(conflict_cols, update_cols~)\n",
+      )
+      sb.write_string("  let rows = items.map(item => \{map_row_block})\n")
+      sb.write_string(
+        "  @query.insert_many_exec(\n    self.exec,\n    table=\"\{t.table_name}\",\{tenant_line}\n    columns=[\{cols_lit}],\n    rows~,\n    batch_size~,\n    on_conflict~,\n    loc~,\n  )\n}\n\n",
+      )
+    }
 
     // 2. PK-based methods: find_*_by_id, update_*_by_id, delete_*_by_id (+ hard_delete_*_by_id)
     let pk_field = find_pk_field(t)
@@ -1194,6 +1242,23 @@ pub fn generate_orm_source(
     )
     sb.write_string(
       "  let rows = self.exec.exec_select_ast(list_ast, loc)\n  let has_more = rows.length() > eff_limit\n  let take = if has_more { eff_limit } else { rows.length() }\n  let items : Array[\{sname}] = []\n  for i in 0..<take {\n    items.push(@orm_schema.FromRow::from_row(rows[i]))\n  }\n  let next_cursor : String? = if has_more && !items.is_empty() {\n    Some(extract_cursor(items[items.length() - 1]))\n  } else {\n    None\n  }\n  { items, next_cursor, has_more, }\n}\n\n",
+    )
+
+    sb.write_string(
+      "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::list_\{snake}_composite_cursor(\n  self : \{sname}Queries[E],\n  where_? : @ast.Expr,\n  keys~ : Array[@query.CursorKeySpec],\n  after_cursor? : String,\n  limit~ : Int32 = 20,\n  extract_cursor_values~ : (\{sname}) -> Array[@orm_schema.SqlValue],\n  loc~ : SourceLoc,\n) -> @ciallo_schema.CursorPage[\{sname}] raise @codec.DataError {\n",
+    )
+    let comp_single = "  let ast = @ast.SelectAst::SelectAst(from_table=\"\{t.table_name}\", where_clause?=where_)"
+    if page_tenant_line.is_empty() &&
+      page_sd_line.is_empty() &&
+      comp_single.length() <= 80 {
+      sb.write_string("\{comp_single}\n")
+    } else {
+      sb.write_string(
+        "  let ast = @ast.SelectAst::SelectAst(\n    from_table=\"\{t.table_name}\",\{page_tenant_line}\{page_sd_line}\n    where_clause?=where_,\n  )\n",
+      )
+    }
+    sb.write_string(
+      "  @query.find_composite_cursor_page_exec(\n    self.exec,\n    ast,\n    keys~,\n    after_cursor?,\n    limit~,\n    extract_cursor_values~,\n    loc~,\n  )\n}\n\n",
     )
 
     // 4. Anti-N+1 batch IN preloaders for both has_many and belongs_to (respecting custom table & arbitrary PK/FK types!)

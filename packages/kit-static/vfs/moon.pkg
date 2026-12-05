@@ -1,0 +1,13 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/string",
+  "unmbt/webstd/crypto",
+  "unmbt/webstd/http",
+  "unmbt/webstd/url",
+}
+
+import {
+  "unmbt/ciallo-static/vfs",
+} for "test"
+
+supported_targets = "+native+js+wasm+wasm-gc"

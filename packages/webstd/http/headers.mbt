@@ -320,3 +320,52 @@ pub fn Headers::entries(self : Headers) -> Array[(String, String)] {
 pub fn Headers::clone(self : Headers) -> Headers {
   { entries: self.entries.copy(), }
 }
+
+///|
+/// RFC 9110 §12.5.5 deduplicated `Vary` header merge (case-insensitive token match, `*` absorbs all).
+pub fn Headers::append_vary(self : Headers, field_name : StringView) -> Unit {
+  let clean_input = sanitize_header_value(field_name)
+  let incoming : Array[String] = []
+  for part in clean_input.split(",") {
+    let tok = part.trim().to_owned()
+    if !tok.is_empty() && (tok == "*" || is_valid_header_name(tok[:])) {
+      incoming.push(tok)
+    }
+  }
+  if incoming.is_empty() {
+    return
+  }
+  let existing : Array[String] = []
+  let seen_lower : Map[String, Bool] = Map([])
+  for raw in self.get_all("vary") {
+    for part in raw.split(",") {
+      let tok = part.trim().to_owned()
+      if tok.is_empty() {
+        continue
+      }
+      if tok == "*" {
+        self.set_in_place("vary", "*")
+        return
+      }
+      let low = ascii_lower_string(tok)
+      if !seen_lower.contains(low) {
+        seen_lower[low] = true
+        existing.push(tok)
+      }
+    }
+  }
+  for tok in incoming {
+    if tok == "*" {
+      self.set_in_place("vary", "*")
+      return
+    }
+    let low = ascii_lower_string(tok)
+    if !seen_lower.contains(low) {
+      seen_lower[low] = true
+      existing.push(tok)
+    }
+  }
+  if !existing.is_empty() {
+    self.set_in_place("vary", existing.join(", "))
+  }
+}

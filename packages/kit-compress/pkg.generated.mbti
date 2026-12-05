@@ -1,0 +1,71 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-compress"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/ciallo-compress/codec",
+  "unmbt/ciallo/core",
+  "unmbt/webstd/http",
+}
+
+// Values
+pub fn adler32(BytesView) -> UInt32
+
+pub fn adler32_update(UInt32, BytesView) -> UInt32
+
+pub fn compress_response(@http.Request, @http.Response, options? : CompressOptions) -> @http.Response
+
+pub fn crc32(BytesView) -> UInt32
+
+pub fn crc32_update(UInt32, BytesView) -> UInt32
+
+pub fn deflate_raw(BytesView) -> Bytes
+
+pub fn gzip_compress(BytesView) -> Bytes
+
+pub fn gzip_decompress(BytesView, max_output_bytes? : Int32) -> Bytes raise @codec.CompressError
+
+pub fn inflate_raw(BytesView, max_output_bytes? : Int32) -> Bytes raise @codec.CompressError
+
+pub fn negotiate_encoding(StringView, supported? : Array[ContentEncoding]) -> ContentEncoding?
+
+pub fn zlib_compress(BytesView) -> Bytes
+
+pub fn zlib_decompress(BytesView, max_output_bytes? : Int32) -> Bytes raise @codec.CompressError
+
+// Errors
+
+// Types and methods
+pub struct CompressBundle {
+  options : CompressOptions
+}
+pub fn CompressBundle::CompressBundle(options? : CompressOptions) -> Self
+pub impl @core.CapabilityBundle for CompressBundle
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CompressOptions {
+  min_bytes : Int32
+  encodings : Array[ContentEncoding]
+  compress_streams : Bool
+  compress_sse : Bool
+  breach_protection : Bool
+}
+pub fn CompressOptions::CompressOptions(min_bytes? : Int32, encodings? : Array[ContentEncoding], compress_streams? : Bool, compress_sse? : Bool, breach_protection? : Bool) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ContentEncoding {
+  Br
+  Gzip
+  Deflate
+  Identity
+}
+pub fn ContentEncoding::as_header_value(Self) -> String
+
+// Type aliases
+pub using @codec {type CompressError}
+
+pub using @codec {type GzipStreamEncoder}
+
+pub using @codec {type ZlibStreamEncoder}
+
+// Traits

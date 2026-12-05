@@ -187,3 +187,55 @@ test "scalar_html preserves valid CSS syntax in style tag while blocking style b
   assert_false(html.contains("}</style><script>"))
   assert_true(html.contains("<\\/style><script>alert(1)<\\/script>"))
 }
+
+///|
+test "SchemaNode::union with discriminator exports OpenAPI 3.1 oneOf + discriminator.propertyName" {
+  let ev_schema = @schema.SchemaNode::union(
+    [
+      @schema.SchemaNode::object(
+        [
+          @schema.ObjectField::ObjectField(
+            "type",
+            @schema.SchemaNode::str_enum(["created"]),
+          ),
+          @schema.ObjectField::ObjectField("id", @schema.SchemaNode::string()),
+        ],
+        schema_id="Event.Created",
+      ),
+      @schema.SchemaNode::object(
+        [
+          @schema.ObjectField::ObjectField(
+            "type",
+            @schema.SchemaNode::str_enum(["deleted"]),
+          ),
+          @schema.ObjectField::ObjectField("id", @schema.SchemaNode::string()),
+        ],
+        schema_id="Event.Deleted",
+      ),
+    ],
+    discriminator="type",
+  )
+  let ev_ref = @schema.SchemaNode::schema_ref(id="Event", build=() => ev_schema)
+  let doc = @openapi.build_document(
+    @openapi.OpenApiInfo::OpenApiInfo(title="Union API", version="1.0.0"),
+    [
+      @openapi.OperationSpec::OperationSpec(
+        meth=@http.Method::Post,
+        path="/events",
+        body_schema=ev_ref,
+        responses=[
+          @openapi.ResponseSpec::ResponseSpec(
+            status=200,
+            description="OK",
+            kind=@openapi.ResponseKind::Json(ev_ref),
+          ),
+        ],
+      ),
+    ],
+  )
+  let rendered = doc.to_json().stringify()
+  assert_true(rendered.contains("\"oneOf\":["))
+  assert_true(
+    rendered.contains("\"discriminator\":{\"propertyName\":\"type\"}"),
+  )
+}

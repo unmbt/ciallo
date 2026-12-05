@@ -80,4 +80,13 @@ pub using @query {
   type AuditHook,
   preload_has_many,
   preload_belongs_to,
+  dialect_max_params,
+  effective_insert_batch_size,
+  insert_many_exec,
+  build_on_conflict,
+  type CursorKeySpec,
+  encode_composite_cursor,
+  decode_composite_cursor,
+  composite_keyset_where,
+  find_composite_cursor_page_exec,
 }

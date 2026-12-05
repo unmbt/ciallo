@@ -36,3 +36,19 @@ test "Headers in-place set, multi-value replacement, remove, and case-insensitiv
     ("x-new", "added"),
   ])
 }
+
+///|
+test "Headers::append_vary deduplicates case-insensitively and collapses wildcard" {
+  let h = @http.Headers::Headers()
+  h.append_vary("Origin")
+  h.append_vary("origin")
+  h.append_vary("Accept-Encoding")
+  h.append_vary("accept-encoding, Sec-Fetch-Site")
+  assert_eq(h.get("vary"), Some("Origin, Accept-Encoding, Sec-Fetch-Site"))
+  assert_eq(h.get_all("vary").length(), 1)
+
+  h.append_vary("*")
+  assert_eq(h.get("vary"), Some("*"))
+  h.append_vary("Origin")
+  assert_eq(h.get("vary"), Some("*"))
+}

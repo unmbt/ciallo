@@ -15,10 +15,10 @@
 - [x] **P0-7** 在 `webstd/http` 补齐 [RFC 6265bis Cookie 前缀规范](https://digital-supporter.net/security/guide/cookie-prefix.php)（`__Host-` / `__Secure-` 大小写不敏感强校验与 RFC Token 字符集检查）
 
 ### Sprint 2：P1 全栈核心功能补全（现代 Web 必备基础设施）
-- [ ] **P1-1** 新增静态资源与内嵌虚拟文件系统能力（`unmbt/ciallo-static`：防穿越安全路径解析、MIME 表、[RFC 9110](https://httpwg.org/specs/rfc9110.html) `ETag`/`If-None-Match` `304`、`Range`/[`If-Range`](https://http.dev/if-range) `206 Partial Content`、预压缩 `.br`/`.gz` 静态直出）
-- [ ] **P1-2** 新增流式 HTTP 响应压缩微包（`unmbt/ciallo-compress`：`Accept-Encoding` 权重协商、`Vary` 去重合并、最小字节阈值与敏感流防 BREACH 策略）
-- [ ] **P1-3** 升级 `kit-security` 现代鉴权体系：支持 `EdDSA`（Ed25519）/ `ES256` / `RS256` 非对称 JWT + `SingleFlight` 远程 `JWKS` 自动轮换、`aud` 字符串数组兼容、[Fetch Metadata `Sec-Fetch-Site`](https://developer.mozilla.org/ja/docs/Glossary/Fetch_metadata_request_header) + 表单字段 CSRF 守卫，以及 ChaCha20-Poly1305 加密 `SessionCookie`
-- [ ] **P1-4** 扩展 `ciallo-gen` 支持带载荷代数数据类型（Tagged Union `enum` 导出 OpenAPI 3.1 `oneOf` + `discriminator`），并在 `ciallo-orm` 补齐批量 `insert_many` / `upsert`（`ON CONFLICT`）执行器与复合键游标分页
+- [x] **P1-1** 新增静态资源与内嵌虚拟文件系统能力（`unmbt/ciallo-static`：防穿越安全路径解析、MIME 表、[RFC 9110](https://httpwg.org/specs/rfc9110.html) `ETag`/`If-None-Match` `304`、`Range`/[`If-Range`](https://http.dev/if-range) `206 Partial Content`、预压缩 `.br`/`.gz` 静态直出）
+- [x] **P1-2** 新增流式 HTTP 响应压缩微包（`unmbt/ciallo-compress`：`Accept-Encoding` 权重协商、`Vary` 去重合并、最小字节阈值与敏感流防 BREACH 策略）
+- [x] **P1-3** 升级 `kit-security` 现代鉴权体系：支持 `EdDSA`（Ed25519）/ `ES256` / `RS256` 非对称 JWT + `SingleFlight` 远程 `JWKS` 自动轮换、`aud` 字符串数组兼容、[Fetch Metadata `Sec-Fetch-Site`](https://developer.mozilla.org/ja/docs/Glossary/Fetch_metadata_request_header) + 表单字段 CSRF 守卫，以及 ChaCha20-Poly1305 加密 `SessionCookie`
+- [x] **P1-4** 扩展 `ciallo-gen` 支持带载荷代数数据类型（Tagged Union `enum` 导出 OpenAPI 3.1 `oneOf` + `discriminator`），并在 `ciallo-orm` 补齐批量 `insert_many` / `upsert`（`ON CONFLICT`）执行器与复合键游标分页
 
 ### Sprint 3：P2 全链路高并发性能跃升（I/O 复用与热路径减负）
 - [ ] **P2-1** 根治 `driver-sqlite` 写事务性能瓶颈：复用 `writer_pool` 消除每事务 `open_sqlite_conn` 重开文件与重跑 PRAGMA、在 C Stub 增加 `sqlite3_reset` LRU 预编译缓存、将阻塞式 `busy_timeout` 改造为非阻塞步进 + `@async.sleep` 退避

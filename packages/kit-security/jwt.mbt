@@ -9,6 +9,8 @@ pub(all) suberror SecurityError {
   InvalidClaim(claim~ : String, message~ : String)
   InvalidPasswordHash(String)
   CryptoFailure(String)
+  JwksFetchFailed(String)
+  UnknownKeyId(String)
 }
 
 ///|
@@ -17,6 +19,7 @@ pub(all) struct JwtClaims {
   sub : String?
   iss : String?
   aud : String?
+  audiences : Array[String]
   exp : Int64?
   nbf : Int64?
   iat : Int64?
@@ -30,6 +33,7 @@ pub fn JwtClaims::JwtClaims(
   sub? : String,
   iss? : String,
   aud? : String,
+  audiences~ : Array[String] = [],
   exp? : Int64,
   nbf? : Int64,
   iat? : Int64,
@@ -37,7 +41,44 @@ pub fn JwtClaims::JwtClaims(
   roles~ : Array[String] = [],
   extra~ : Map[String, Json] = Map([]),
 ) -> JwtClaims {
-  { sub, iss, aud, exp, nbf, iat, jti, roles, extra, }
+  let eff_audiences = if !audiences.is_empty() {
+    audiences.copy()
+  } else {
+    match aud {
+      Some(a) => [a]
+      None => []
+    }
+  }
+  let eff_aud = match aud {
+    Some(a) => Some(a)
+    None => if eff_audiences.is_empty() { None } else { Some(eff_audiences[0]) }
+  }
+  {
+    sub,
+    iss,
+    aud: eff_aud,
+    audiences: eff_audiences,
+    exp,
+    nbf,
+    iat,
+    jti,
+    roles,
+    extra,
+  }
+}
+
+///|
+/// Checks whether `expected` matches `aud` or any entry in the `audiences` array (RFC 7519 §4.1.3).
+pub fn JwtClaims::has_audience(self : JwtClaims, expected : String) -> Bool {
+  if self.aud == Some(expected) {
+    return true
+  }
+  for a in self.audiences {
+    if a == expected {
+      return true
+    }
+  }
+  false
 }
 
 ///|
@@ -52,9 +93,16 @@ pub fn JwtClaims::to_json(self : JwtClaims) -> Json {
     Some(v) => obj["iss"] = Json::string(v)
     None => ()
   }
-  match self.aud {
-    Some(v) => obj["aud"] = Json::string(v)
-    None => ()
+  if self.audiences.length() > 1 {
+    obj["aud"] = Json::array(self.audiences.map(a => Json::string(a)))
+  } else {
+    match self.aud {
+      Some(v) => obj["aud"] = Json::string(v)
+      None =>
+        if self.audiences.length() == 1 {
+          obj["aud"] = Json::string(self.audiences[0])
+        }
+    }
   }
   match self.exp {
     Some(v) => obj["exp"] = Json::number(v.to_double())
@@ -79,6 +127,38 @@ pub fn JwtClaims::to_json(self : JwtClaims) -> Json {
 }
 
 ///|
+fn extract_safe_jwt_i64(
+  map : Map[String, Json],
+  key : String,
+) -> Int64? raise SecurityError {
+  match map.get(key) {
+    None | Some(Null) => None
+    Some(Number(n, ..)) => {
+      if n.is_nan() ||
+        n.is_inf() ||
+        n >= 9223372036854775808.0 ||
+        n < -9223372036854775808.0 ||
+        n.abs() > 9007199254740991.0 {
+        raise SecurityError::MalformedToken(
+          "JWT numeric date claim '\{key}' out of safe integer range",
+        )
+      }
+      let i = n.to_int64()
+      if i.to_double() != n {
+        raise SecurityError::MalformedToken(
+          "JWT numeric date claim '\{key}' must be an integer",
+        )
+      }
+      Some(i)
+    }
+    Some(_) =>
+      raise SecurityError::MalformedToken(
+        "JWT numeric date claim '\{key}' must be a number",
+      )
+  }
+}
+
+///|
 pub fn JwtClaims::from_json_value(json : Json) -> JwtClaims raise SecurityError {
   match json {
     Object(map) => {
@@ -88,12 +168,37 @@ pub fn JwtClaims::from_json_value(json : Json) -> JwtClaims raise SecurityError 
           _ => None
         }
       }
-      let get_i64 = (k : String) => {
-        match map.get(k) {
-          Some(Number(n, ..)) => Some(n.to_int64())
-          _ => None
+      let audiences : Array[String] = []
+      let aud : String? = match map.get("aud") {
+        None | Some(Null) => None
+        Some(String(s)) => {
+          audiences.push(s)
+          Some(s)
         }
+        Some(Array(arr)) => {
+          for item in arr {
+            match item {
+              String(a) => audiences.push(a)
+              _ =>
+                raise SecurityError::MalformedToken(
+                  "JWT 'aud' array must contain only strings",
+                )
+            }
+          }
+          if audiences.is_empty() {
+            None
+          } else {
+            Some(audiences[0])
+          }
+        }
+        Some(_) =>
+          raise SecurityError::MalformedToken(
+            "JWT 'aud' claim must be a string or array of strings",
+          )
       }
+      let exp = extract_safe_jwt_i64(map, "exp")
+      let nbf = extract_safe_jwt_i64(map, "nbf")
+      let iat = extract_safe_jwt_i64(map, "iat")
       let roles : Array[String] = []
       match map.get("roles") {
         Some(Array(arr)) =>
@@ -121,10 +226,11 @@ pub fn JwtClaims::from_json_value(json : Json) -> JwtClaims raise SecurityError 
       {
         sub: get_str("sub"),
         iss: get_str("iss"),
-        aud: get_str("aud"),
-        exp: get_i64("exp"),
-        nbf: get_i64("nbf"),
-        iat: get_i64("iat"),
+        aud,
+        audiences,
+        exp,
+        nbf,
+        iat,
         jti: get_str("jti"),
         roles,
         extra,
@@ -135,87 +241,27 @@ pub fn JwtClaims::from_json_value(json : Json) -> JwtClaims raise SecurityError 
 }
 
 ///|
-/// Signs a JWT using RFC 7519 HS256 (HMAC-SHA256).
-pub fn sign_jwt_hs256(claims : JwtClaims, secret~ : BytesView) -> String {
-  let header_json = Json::object(
-    Map([("alg", Json::string("HS256")), ("typ", Json::string("JWT"))]),
-  ).stringify()
-  let payload_json = claims.to_json().stringify()
-  let h_b64 = @crypto.base64url_encode(@utf8.encode(header_json)[:])
-  let p_b64 = @crypto.base64url_encode(@utf8.encode(payload_json)[:])
-  let signing_input = "\{h_b64}.\{p_b64}"
-  let sig = @crypto.hmac_sha256(key=secret, data=@utf8.encode(signing_input)[:])
-  let s_b64 = @crypto.base64url_encode(sig[:])
-  "\{signing_input}.\{s_b64}"
-}
-
-///|
-/// Verifies an HS256 JWT signature and standard temporal/issuer/audience claims.
-pub fn verify_jwt_hs256(
-  token : StringView,
-  secret~ : BytesView,
-  now_secs? : Int64,
-  issuer? : String,
-  audience? : String,
-  leeway_secs~ : Int64 = 0L,
+fn validate_jwt_claims(
+  claims : JwtClaims,
+  now_secs : Int64?,
+  issuer : String?,
+  audience : String?,
+  leeway_secs : Int64,
 ) -> JwtClaims raise SecurityError {
-  let parts : Array[String] = []
-  for part in token.split(".") {
-    parts.push(part.to_owned())
-  }
-  if parts.length() != 3 {
-    raise SecurityError::MalformedToken("JWT must have 3 dot-separated parts")
-  }
-  let header_bytes = @crypto.base64url_decode(parts[0]) catch {
-    _ => raise SecurityError::MalformedToken("invalid JWT header encoding")
-  }
-  let header_str = @utf8.decode(header_bytes[:]) catch {
-    _ => raise SecurityError::MalformedToken("invalid JWT header UTF-8")
-  }
-  let header_json = @json.parse(header_str) catch {
-    _ => raise SecurityError::MalformedToken("invalid JWT header JSON")
-  }
-  match header_json {
-    Object(m) =>
-      match m.get("alg") {
-        Some(String("HS256")) => ()
-        _ => raise SecurityError::MalformedToken("unsupported JWT alg")
-      }
-    _ => raise SecurityError::MalformedToken("JWT header must be an object")
-  }
-  let sig_bytes = @crypto.base64url_decode(parts[2]) catch {
-    _ => raise SecurityError::MalformedToken("invalid JWT signature encoding")
-  }
-  let signing_input = "\{parts[0]}.\{parts[1]}"
-  let expected_sig = @crypto.hmac_sha256(
-    key=secret,
-    data=@utf8.encode(signing_input)[:],
-  )
-  if !@crypto.constant_time_equal(sig_bytes[:], expected_sig[:]) {
-    raise SecurityError::InvalidSignature
-  }
-  let payload_bytes = @crypto.base64url_decode(parts[1]) catch {
-    _ => raise SecurityError::MalformedToken("invalid JWT payload encoding")
-  }
-  let payload_str = @utf8.decode(payload_bytes[:]) catch {
-    _ => raise SecurityError::MalformedToken("invalid JWT payload UTF-8")
-  }
-  let payload_json = @json.parse(payload_str) catch {
-    _ => raise SecurityError::MalformedToken("invalid JWT payload JSON")
-  }
-  let claims = JwtClaims::from_json_value(payload_json)
+  let eff_leeway = if leeway_secs < 0L { 0L } else { leeway_secs }
   match now_secs {
     Some(now) => {
       match claims.exp {
         Some(exp) =>
-          if now > exp + leeway_secs {
+          // RFC 7519 §4.1.4: current time MUST be strictly before exp (overflow-safe)
+          if now >= exp && now - exp >= eff_leeway {
             raise SecurityError::TokenExpired(exp~, now~)
           }
         None => ()
       }
       match claims.nbf {
         Some(nbf) =>
-          if now + leeway_secs < nbf {
+          if now < nbf && nbf - now > eff_leeway {
             raise SecurityError::TokenNotYetValid(nbf~, now~)
           }
         None => ()
@@ -235,7 +281,7 @@ pub fn verify_jwt_hs256(
   }
   match audience {
     Some(expected_aud) =>
-      if claims.aud != Some(expected_aud) {
+      if !claims.has_audience(expected_aud) {
         raise SecurityError::InvalidClaim(
           claim="aud",
           message="audience mismatch",
@@ -244,4 +290,100 @@ pub fn verify_jwt_hs256(
     None => ()
   }
   claims
+}
+
+///|
+fn parse_jwt_parts(
+  token : StringView,
+) -> (Map[String, Json], String, String, Bytes) raise SecurityError {
+  let parts : Array[String] = []
+  for part in token.split(".") {
+    parts.push(part.to_owned())
+  }
+  if parts.length() != 3 {
+    raise SecurityError::MalformedToken("JWT must have 3 dot-separated parts")
+  }
+  let header_bytes = @crypto.base64url_decode(parts[0]) catch {
+    _ => raise SecurityError::MalformedToken("invalid JWT header encoding")
+  }
+  let header_str = @utf8.decode(header_bytes[:]) catch {
+    _ => raise SecurityError::MalformedToken("invalid JWT header UTF-8")
+  }
+  let header_json = @json.parse(header_str) catch {
+    _ => raise SecurityError::MalformedToken("invalid JWT header JSON")
+  }
+  let header_map = match header_json {
+    Object(m) => m
+    _ => raise SecurityError::MalformedToken("JWT header must be an object")
+  }
+  let sig_bytes = @crypto.base64url_decode(parts[2]) catch {
+    _ => raise SecurityError::MalformedToken("invalid JWT signature encoding")
+  }
+  (header_map, parts[0], parts[1], sig_bytes)
+}
+
+///|
+fn decode_jwt_payload(payload_b64 : String) -> JwtClaims raise SecurityError {
+  let payload_bytes = @crypto.base64url_decode(payload_b64) catch {
+    _ => raise SecurityError::MalformedToken("invalid JWT payload encoding")
+  }
+  let payload_str = @utf8.decode(payload_bytes[:]) catch {
+    _ => raise SecurityError::MalformedToken("invalid JWT payload UTF-8")
+  }
+  let payload_json = @json.parse(payload_str) catch {
+    _ => raise SecurityError::MalformedToken("invalid JWT payload JSON")
+  }
+  JwtClaims::from_json_value(payload_json)
+}
+
+///|
+/// Signs a JWT using RFC 7519 HS256 (HMAC-SHA256).
+pub fn sign_jwt_hs256(
+  claims : JwtClaims,
+  secret~ : BytesView,
+  kid? : String,
+) -> String {
+  let hdr_map : Map[String, Json] = Map([
+    ("alg", Json::string("HS256")),
+    ("typ", Json::string("JWT")),
+  ])
+  match kid {
+    Some(k) => hdr_map["kid"] = Json::string(k)
+    None => ()
+  }
+  let header_json = Json::object(hdr_map).stringify()
+  let payload_json = claims.to_json().stringify()
+  let h_b64 = @crypto.base64url_encode(@utf8.encode(header_json)[:])
+  let p_b64 = @crypto.base64url_encode(@utf8.encode(payload_json)[:])
+  let signing_input = "\{h_b64}.\{p_b64}"
+  let sig = @crypto.hmac_sha256(key=secret, data=@utf8.encode(signing_input)[:])
+  let s_b64 = @crypto.base64url_encode(sig[:])
+  "\{signing_input}.\{s_b64}"
+}
+
+///|
+/// Verifies an HS256 JWT signature and standard temporal/issuer/audience claims.
+pub fn verify_jwt_hs256(
+  token : StringView,
+  secret~ : BytesView,
+  now_secs? : Int64,
+  issuer? : String,
+  audience? : String,
+  leeway_secs~ : Int64 = 0L,
+) -> JwtClaims raise SecurityError {
+  let (header_map, h_b64, p_b64, sig_bytes) = parse_jwt_parts(token)
+  match header_map.get("alg") {
+    Some(String("HS256")) => ()
+    _ => raise SecurityError::MalformedToken("unsupported JWT alg")
+  }
+  let signing_input = "\{h_b64}.\{p_b64}"
+  let expected_sig = @crypto.hmac_sha256(
+    key=secret,
+    data=@utf8.encode(signing_input)[:],
+  )
+  if !@crypto.constant_time_equal(sig_bytes[:], expected_sig[:]) {
+    raise SecurityError::InvalidSignature
+  }
+  let claims = decode_jwt_payload(p_b64)
+  validate_jwt_claims(claims, now_secs, issuer, audience, leeway_secs)
 }

@@ -1,5 +1,9 @@
 import {
   "moonbitlang/core/async",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/json",
+  "moonbitlang/core/string",
+  "unmbt/webstd/crypto",
   "unmbt/ciallo-data/codec",
   "unmbt/ciallo-data/telemetry",
   "unmbt/ciallo/schema" @ciallo_schema,

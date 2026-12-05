@@ -381,15 +381,20 @@ fn convert_schema(
       apply_meta(obj, meta)
       Json::object(obj)
     }
-    Union(variants~, meta~) => {
-      let obj : Map[String, Json] = Map([
-        (
-          "anyOf",
-          Json::array(
-            variants.map(v => convert_schema(v, components, visiting)),
-          ),
-        ),
-      ])
+    Union(variants~, discriminator~, meta~) => {
+      let converted = variants.map(v => convert_schema(v, components, visiting))
+      let obj : Map[String, Json] = match discriminator {
+        Some(prop) => {
+          let disc_obj : Map[String, Json] = Map([
+            ("propertyName", Json::string(prop)),
+          ])
+          Map([
+            ("oneOf", Json::array(converted)),
+            ("discriminator", Json::object(disc_obj)),
+          ])
+        }
+        None => Map([("anyOf", Json::array(converted))])
+      }
       apply_meta(obj, meta)
       Json::object(obj)
     }

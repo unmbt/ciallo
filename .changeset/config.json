@@ -32,6 +32,8 @@
       "unmbt/ciallo-actuator",
       "unmbt/ciallo-otel",
       "unmbt/ciallo-queue",
+      "unmbt/ciallo-static",
+      "unmbt/ciallo-compress",
       "unmbt/ciallo-mcp",
       "unmbt/ciallo-wasi"
     ]

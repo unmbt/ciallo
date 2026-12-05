@@ -22,6 +22,8 @@ members = [
   "./packages/kit-actuator",
   "./packages/kit-otel",
   "./packages/kit-queue",
+  "./packages/kit-static",
+  "./packages/kit-compress",
   "./packages/mcp",
   "./packages/adapter-wasi",
   "./examples/shared-api",
