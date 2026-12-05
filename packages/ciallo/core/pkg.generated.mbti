@@ -24,6 +24,7 @@ pub(all) suberror AppBuildError {
   InvalidPattern(pattern~ : String, reason~ : String, loc~ : SourceLoc?)
   DuplicateProvider(key_name~ : String, loc~ : SourceLoc?)
   DuplicateOperationId(operation_id~ : String, routes~ : (String, String))
+  DuplicateFallback(loc~ : SourceLoc?)
   InvalidGuardConfig(reason~ : String, loc~ : SourceLoc?)
   AlreadyFrozen(loc~ : SourceLoc?)
 }
@@ -75,6 +76,8 @@ pub struct App {
 pub fn App::App(prefix? : String, options? : AppOptions, clock? : &@runtime.Clock) -> Self
 pub fn App::delete(Self, StringView, options? : RouteOptions, async (Context) -> @http.Response) -> Self raise AppBuildError
 pub fn[Resp : @json.ToJson + @schema.Schema] App::delete_typed(Self, StringView, status? : Int32, options? : RouteOptions, async (Context) -> Resp) -> Self raise AppBuildError
+#callsite(autofill(loc))
+pub fn App::fallback(Self, allow_override? : Bool, async (Context) -> @http.Response, loc~ : SourceLoc) -> Self raise AppBuildError
 pub async fn App::fetch(Self, @http.Request, env? : @runtime.Env, exec_ctx? : @runtime.ExecutionContext) -> @http.Response
 pub fn App::freeze(Self) -> Self
 pub fn App::get(Self, StringView, options? : RouteOptions, async (Context) -> @http.Response) -> Self raise AppBuildError

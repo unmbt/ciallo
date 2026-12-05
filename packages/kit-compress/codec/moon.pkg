@@ -2,7 +2,7 @@ import {
   "unmbt/ciallo-compress/codec",
 } for "test"
 
-supported_targets = "+native+js+wasm+wasm-gc"
+supported_targets = "-all+native+js+wasm+wasm-gc"
 
 options(
   targets: { "interop_js_test.mbt": [ "js" ] },

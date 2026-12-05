@@ -308,3 +308,58 @@ test "Cookie enforces RFC 6265bis __Host- / __Secure- prefixes (case-insensitive
     }
   }
 }
+
+///|
+test "ByteStream::with_cleanup and Body::stream_with_cleanup cancel idempotency" {
+  let events : Array[String] = []
+  let base = @http.ByteStream::ByteStream(next_chunk=() => None, cancel=reason => {
+    events.push("inner_cancel:\{reason}")
+  })
+  let wrapped = base.with_cleanup(() => events.push("cleanup"))
+  (wrapped.cancel)("client_disconnect")
+  (wrapped.cancel)("duplicate_cancel")
+  debug_inspect(
+    events,
+    content="[\"inner_cancel:client_disconnect\", \"cleanup\"]",
+  )
+
+  let body_events : Array[String] = []
+  let body = @http.Body::stream_with_cleanup(
+    @http.ByteStream::ByteStream(next_chunk=() => None, cancel=reason => {
+      body_events.push("inner:\{reason}")
+    }),
+    () => body_events.push("body_cleanup"),
+  )
+  assert_false(body.is_empty())
+  match body {
+    @http.Body::Stream(s) => {
+      (s.cancel)("body_stripped")
+      (s.cancel)("again")
+    }
+    _ => fail("expected Body::Stream")
+  }
+  debug_inspect(
+    body_events,
+    content="[\"inner:body_stripped\", \"body_cleanup\"]",
+  )
+
+  // Re-entrant cancel from both inner cancel and on_cleanup must execute each once
+  let reentrant_events : Array[String] = []
+  let cancel_ref : Ref[((String) -> Unit)?] = { val: None, }
+  let reentrant = @http.ByteStream::ByteStream(next_chunk=() => None, cancel=reason => {
+    reentrant_events.push("inner:\{reason}")
+    match cancel_ref.val {
+      Some(f) => f("from_inner")
+      None => ()
+    }
+  }).with_cleanup(() => {
+    reentrant_events.push("cleanup")
+    match cancel_ref.val {
+      Some(f) => f("from_cleanup")
+      None => ()
+    }
+  })
+  cancel_ref.val = Some(reentrant.cancel)
+  (reentrant.cancel)("outer")
+  debug_inspect(reentrant_events, content="[\"inner:outer\", \"cleanup\"]")
+}

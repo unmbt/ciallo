@@ -77,18 +77,21 @@ async fn run_on_error(
   err : Error,
   mappers : Array[ErrorMapper],
   debug : Bool,
-) -> @http.Response {
+) -> (@http.Response, Bool) {
   for mapper in mappers {
     match mapper(ctx, err) {
-      Some(resp) => return resp
+      Some(resp) => return (resp, true)
       None => ()
     }
   }
   let http_err = error_to_http_error(err)
-  http_err.to_response(
-    trace_id=ctx.trace_id(),
-    instance=ctx.req.url.path,
-    debug~,
+  (
+    http_err.to_response(
+      trace_id=ctx.trace_id(),
+      instance=ctx.req.url.path,
+      debug~,
+    ),
+    false,
   )
 }
 
@@ -261,6 +264,13 @@ pub async fn App::fetch(
   let mut failed_err : Error? = None
   let mut early_returned = false
 
+  let cancel_if_stream = (b : @http.Body, reason : String) => {
+    match b {
+      @http.Body::Stream(s) => (s.cancel)(reason)
+      _ => ()
+    }
+  }
+
   // --- Stage 1: Request (Root App global only, before routing) ---
   if self.has_request_hooks || trace_active {
     let s1 = if trace_active { clock.now_micros() } else { 0L }
@@ -333,21 +343,47 @@ pub async fn App::fetch(
             trace_active = (route_stage_mask & STAGE_TRACE) != 0U
           }
           None => {
-            trace_active = !trace_listeners.is_empty()
             let allowed = router.allowed_methods(req.url.path)
             if allowed.is_empty() {
-              failed_err = Some(
-                HttpError::NotFound(
-                  "route not found: \{req.meth.as_str()} \{req.url.path}",
-                  loc=None,
-                ),
-              )
+              match self.compiled_fallback {
+                Some(plan) => {
+                  let entry = plan.entry
+                  matched_plan = Some(plan)
+                  matched_pattern = Some("<fallback>")
+                  route_stage_mask = plan.stage_mask
+                  ctx.matched_route_pattern = Some("<fallback>")
+                  ctx.params = None
+                  ctx.route_max_body_bytes = entry.options.max_body_bytes
+                  ctx.route_response_schema = entry.options.response_schema
+                  ctx.route_compiled_response_schema = plan.response_compiled
+                  ctx.route_status_default = entry.options.status
+                  ctx.effective_sse_heartbeat_ms = plan.effective_sse_heartbeat_ms
+                  map_hooks = entry.map_response_hooks
+                  after_resp_hooks = entry.after_response_hooks
+                  error_mappers = entry.error_mappers
+                  trace_listeners = entry.trace_listeners
+                  route_resp_schema = entry.options.response_schema
+                  route_resp_compiled = plan.response_compiled
+                  trace_active = (route_stage_mask & STAGE_TRACE) != 0U
+                }
+                None => {
+                  trace_active = !trace_listeners.is_empty()
+                  failed_err = Some(
+                    HttpError::NotFound(
+                      "route not found: \{req.meth.as_str()} \{req.url.path}",
+                      loc=None,
+                    ),
+                  )
+                }
+              }
             } else if req.meth == @http.Method::Options {
+              trace_active = !trace_listeners.is_empty()
               let h = @http.Headers::Headers()
               h.set("allow", allowed.map(m => m.as_str()).join(", "))
               response_opt = Some(@http.Response::empty(status=204, headers=h))
               early_returned = true
             } else {
+              trace_active = !trace_listeners.is_empty()
               failed_err = Some(HttpError::MethodNotAllowed(allowed, loc=None))
             }
           }
@@ -495,17 +531,21 @@ pub async fn App::fetch(
       ((mask & STAGE_AFTER_HANDLE) != 0U || trace_active) {
       let s6 = if trace_active { clock.now_micros() } else { 0L }
       if (mask & STAGE_AFTER_HANDLE) != 0U {
+        let mut cur = match response_opt {
+          Some(r) => r
+          None => @http.Response::empty(status=500)
+        }
         try {
-          let mut cur = match response_opt {
-            Some(r) => r
-            None => @http.Response::empty(status=500)
-          }
           for hook in entry.after_handle_hooks {
             cur = hook(ctx, cur)
           }
           response_opt = Some(cur)
         } catch {
-          err => failed_err = Some(err)
+          err => {
+            cancel_if_stream(cur.body, "after_handle_error")
+            response_opt = None
+            failed_err = Some(err)
+          }
         }
       }
       if trace_active {
@@ -515,10 +555,27 @@ pub async fn App::fetch(
   }
 
   // --- Stage 9: OnError (if any error raised in Stages 1..6) ---
+  let mut recovered_by_mapper = false
+  let mut pre_err_header_ops_len : Int32 = 0
+  let mut pre_err_cookies_len : Int32 = 0
   let mut response = match failed_err {
     Some(err) => {
+      match response_opt {
+        Some(abandoned) => cancel_if_stream(abandoned.body, "pipeline_error")
+        None => ()
+      }
       let s9 = if trace_active { clock.now_micros() } else { 0L }
-      let err_resp = run_on_error(ctx, err, error_mappers, self.options.debug)
+      ctx.status_override = None
+      let (h_len, c_len) = ctx.metadata_snapshot_lens()
+      pre_err_header_ops_len = h_len
+      pre_err_cookies_len = c_len
+      let (err_resp, recovered) = run_on_error(
+        ctx,
+        err,
+        error_mappers,
+        self.options.debug,
+      )
+      recovered_by_mapper = recovered
       if trace_active {
         push_phase(OnError, s9, clock.now_micros())
       }
@@ -535,6 +592,12 @@ pub async fn App::fetch(
   let s7 = if trace_active { clock.now_micros() } else { 0L }
   if failed_err is None {
     response = ctx.apply_response_metadata(response)
+  } else if recovered_by_mapper {
+    response = ctx.apply_recovered_error_metadata(
+      response, pre_err_header_ops_len, pre_err_cookies_len,
+    )
+  }
+  if failed_err is None {
     if (route_stage_mask & STAGE_SPARSE_FIELDS) != 0U {
       match ctx.parsed_field_mask {
         Some(parsed_mask) => {
@@ -576,8 +639,21 @@ pub async fn App::fetch(
       }
     } catch {
       err => {
+        cancel_if_stream(response.body, "map_response_error")
         let s9 = if trace_active { clock.now_micros() } else { 0L }
-        response = run_on_error(ctx, err, error_mappers, self.options.debug)
+        ctx.status_override = None
+        let (h_len, c_len) = ctx.metadata_snapshot_lens()
+        let (err_resp, map_recovered) = run_on_error(
+          ctx,
+          err,
+          error_mappers,
+          self.options.debug,
+        )
+        response = if map_recovered {
+          ctx.apply_recovered_error_metadata(err_resp, h_len, c_len)
+        } else {
+          err_resp
+        }
         if trace_active {
           push_phase(OnError, s9, clock.now_micros())
         }
@@ -585,26 +661,20 @@ pub async fn App::fetch(
     }
   }
   // Ensure 204/304/1xx have empty body & no content-length; HEAD strips body while preserving exact UTF-8 Content-Length
-  let cancel_if_stream = (b : @http.Body) => {
-    match b {
-      @http.Body::Stream(s) => (s.cancel)("body_stripped")
-      _ => ()
-    }
-  }
   if response.status == 204 {
-    cancel_if_stream(response.body)
+    cancel_if_stream(response.body, "body_stripped")
     let h = response.headers.clone()
     h.remove("content-type")
     h.remove("content-length")
     response = { ..response, headers: h, body: @http.Body::Empty, }
   } else if response.status == 304 ||
     (response.status >= 100 && response.status < 200) {
-    cancel_if_stream(response.body)
+    cancel_if_stream(response.body, "body_stripped")
     let h = response.headers.clone()
     h.remove("content-length")
     response = { ..response, headers: h, body: @http.Body::Empty, }
   } else if req.meth == @http.Method::Head {
-    cancel_if_stream(response.body)
+    cancel_if_stream(response.body, "body_stripped")
     let h = response.headers.clone()
     if !h.has("content-length") {
       match response.body {

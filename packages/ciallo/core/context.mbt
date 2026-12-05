@@ -876,3 +876,111 @@ fn Context::apply_response_metadata(
   }
   { ..resp, status, headers, cookies, }
 }
+
+///|
+fn Context::metadata_snapshot_lens(self : Context) -> (Int32, Int32) {
+  let h_len = match self.header_ops {
+    Some(ops) => ops.length()
+    None => 0
+  }
+  let c_len = match self.pending_cookies {
+    Some(cookies) => cookies.length()
+    None => 0
+  }
+  (h_len, c_len)
+}
+
+///|
+fn apply_header_ops(headers : @http.Headers, ops : ArrayView[HeaderOp]) -> Unit {
+  for op in ops {
+    match op {
+      Set(k, v) => headers.set(k, v)
+      Append(k, v) => headers.append(k, v)
+      Remove(k) => headers.remove(k)
+    }
+  }
+}
+
+///|
+/// Applies response metadata to a response recovered by a user `ErrorMapper` with
+/// 3-layer chronological precedence:
+/// 1. Pre-error `ctx` headers & cookies (base defaults, e.g. `X-Request-Id`, Session cookie)
+/// 2. `ErrorMapper`'s returned `resp` headers & cookies (overrides stale pre-error values
+///    such as `Content-Type`, `Cache-Control`, or cleared session cookies)
+/// 3. Post-error `ctx` mutations made *inside* `ErrorMapper` (highest priority)
+fn Context::apply_recovered_error_metadata(
+  self : Context,
+  resp : @http.Response,
+  pre_header_ops_len : Int32,
+  pre_cookies_len : Int32,
+) -> @http.Response {
+  if self.status_override is None &&
+    self.header_ops is None &&
+    self.pending_cookies is None {
+    return resp
+  }
+  let status = match self.status_override {
+    Some(code) => code
+    None => resp.status
+  }
+  let headers = match self.header_ops {
+    None => resp.headers
+    Some(ops) if ops.is_empty() => resp.headers
+    Some(ops) => {
+      let merged = @http.Headers::Headers()
+      if pre_header_ops_len > 0 {
+        let pre_end = if pre_header_ops_len <= ops.length() {
+          pre_header_ops_len
+        } else {
+          ops.length()
+        }
+        apply_header_ops(merged, ops[:pre_end])
+      }
+      // Layer 2: ErrorMapper's explicit response headers override stale pre-error values
+      let resp_entries = resp.headers.entries()
+      let seen_keys : Map[String, Bool] = Map([])
+      for pair in resp_entries {
+        let low = pair.0.to_lower()
+        if !seen_keys.contains(low) {
+          seen_keys[low] = true
+          merged.remove(pair.0)
+        }
+      }
+      for pair in resp_entries {
+        merged.append(pair.0, pair.1)
+      }
+      // Layer 3: Header mutations performed inside ErrorMapper take highest priority
+      if pre_header_ops_len < ops.length() {
+        apply_header_ops(merged, ops[pre_header_ops_len:])
+      }
+      merged
+    }
+  }
+  let cookies = match self.pending_cookies {
+    None => resp.cookies
+    Some(pending) if pending.is_empty() => resp.cookies
+    Some(pending) => {
+      let pre_end = if pre_cookies_len <= pending.length() {
+        pre_cookies_len
+      } else {
+        pending.length()
+      }
+      let pre_list : Array[@http.Cookie] = []
+      for i in 0..<pre_end {
+        pre_list.push(pending[i])
+      }
+      let post_list : Array[@http.Cookie] = []
+      for i in pre_end..<pending.length() {
+        post_list.push(pending[i])
+      }
+      let base = merge_cookies([], pre_list)
+      let with_resp = merge_cookies(base, resp.cookies)
+      if post_list.is_empty() {
+        with_resp
+      } else {
+        merge_cookies(with_resp, post_list)
+      }
+    }
+  }
+  { ..resp, status, headers, cookies, }
+}

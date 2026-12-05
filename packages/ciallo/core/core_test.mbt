@@ -583,3 +583,390 @@ async test "Context lazy containers preserve remote_addr fallback, overrides, he
   )
   assert_eq(seen_before, [0, 0])
 }
+
+///|
+struct FallbackOnlyBundle {
+  label : String
+}
+
+///|
+impl @core.CapabilityBundle for FallbackOnlyBundle with fn meta(_self) -> @core.PluginMeta {
+  @core.PluginMeta::PluginMeta(name="ssr-fallback-only", seed="v1")
+}
+
+///|
+impl @core.CapabilityBundle for FallbackOnlyBundle with fn install(self, app) -> Unit raise @core.AppBuildError {
+  let label = self.label
+  ignore(
+    app.fallback(ctx => {
+      let pat = ctx.route_pattern().unwrap_or("none")
+      @http.Response::text("\{label}:\{ctx.request().url.path}:\{pat}")
+    }),
+  )
+}
+
+///|
+async test "App::fallback handles root/unmatched routes while preserving 405, 204 OPTIONS, lexical hooks, and OpenAPI" {
+  let trace_patterns : Array[String?] = []
+  let hook_order : Array[String] = []
+  let fb_plugin = @core.App::App()
+    .on_before_handle(scope=@core.Scope::Local, _ctx => {
+      hook_order.push("plugin_before")
+      None
+    })
+    .fallback(ctx => {
+      hook_order.push("fallback_handle")
+      let pat = ctx.route_pattern().unwrap_or("none")
+      if ctx.request().url.path == "/boom" {
+        raise @core.HttpError::not_found("fallback boom")
+      }
+      @http.Response::text("fb:\{ctx.request().url.path}:\{pat}")
+    })
+
+  let app = @core.App::App()
+    .on_before_handle(scope=@core.Scope::Global, _ctx => {
+      hook_order.push("parent_before")
+      None
+    })
+    .on_map_response(scope=@core.Scope::Global, (_ctx, resp) => {
+      let h = resp.headers.clone()
+      h.set("x-mapped", "1")
+      { ..resp, headers: h, }
+    })
+    .on_trace(scope=@core.Scope::Global, summary => {
+      trace_patterns.push(summary.pattern)
+    })
+    .post("/api/users", _ctx => @http.Response::text("created", status=201))
+    .use_plugin(fb_plugin)
+
+  // 1. Root path "/" hits fallback with inherited parent + plugin hooks
+  let r_root = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/"),
+  )
+  assert_eq(r_root.status, 200)
+  assert_eq(r_root.body.read_all_text(), "fb:/:<fallback>")
+  assert_eq(r_root.headers.get("x-mapped"), Some("1"))
+  debug_inspect(
+    hook_order,
+    content="[\"parent_before\", \"plugin_before\", \"fallback_handle\"]",
+  )
+
+  // 2. Deep unmatched path hits fallback
+  let r_deep = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/posts/42"),
+  )
+  assert_eq(r_deep.status, 200)
+  assert_eq(r_deep.body.read_all_text(), "fb:/posts/42:<fallback>")
+
+  // 3. HEAD on unmatched path hits fallback and strips body while preserving UTF-8 Content-Length
+  let r_head = app.fetch(
+    @http.Request::Request(meth=@http.Method::Head, url="/"),
+  )
+  assert_eq(r_head.status, 200)
+  assert_true(r_head.body.is_empty())
+  assert_eq(r_head.headers.get("content-length"), Some("15"))
+
+  // 4. GET on POST-only /api/users MUST return 405 (NOT enter fallback)
+  let r_405 = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/api/users"),
+  )
+  assert_eq(r_405.status, 405)
+  assert_true(r_405.headers.get("allow").unwrap_or("").contains("POST"))
+
+  // 5. OPTIONS on /api/users MUST return 204 with Allow header (NOT enter fallback)
+  let r_opt = app.fetch(
+    @http.Request::Request(meth=@http.Method::Options, url="/api/users"),
+  )
+  assert_eq(r_opt.status, 204)
+  assert_true(r_opt.headers.get("allow").unwrap_or("").contains("POST"))
+
+  // 6. Error raised inside fallback flows to RFC 9457 / OnError
+  let r_boom = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/boom"),
+  )
+  assert_eq(r_boom.status, 404)
+
+  // 7. Trace recorded "<fallback>" for fallback hits and None for 405/OPTIONS
+  assert_eq(trace_patterns[0], Some("<fallback>"))
+  assert_eq(trace_patterns[3], None)
+  assert_eq(trace_patterns[4], None)
+
+  // 8. Fallback MUST NOT pollute OpenAPI document
+  let doc = app.openapi_document(
+    @openapi.OpenApiInfo::OpenApiInfo(title="Fallback Test", version="1.0.0"),
+  )
+  assert_eq(doc.operations.length(), 1)
+  assert_eq(doc.operations[0].path, "/api/users")
+
+  // 9. DuplicateFallback & allow_override & frozen guard & bundle dedup
+  let dup_app = @core.App::App().fallback(_ctx => @http.Response::text("v1"))
+  try dup_app.fallback(_ctx => @http.Response::text("v2")) catch {
+    @core.AppBuildError::DuplicateFallback(loc~) => assert_true(loc is Some(_))
+    other => fail("expected DuplicateFallback, got \{Repr(other)}")
+  } noraise {
+    _ => fail("expected DuplicateFallback")
+  }
+  ignore(
+    dup_app.fallback(allow_override=true, _ctx => @http.Response::text("v2")),
+  )
+  let r_v2 = dup_app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/any"),
+  )
+  assert_eq(r_v2.body.read_all_text(), "v2")
+  // AlreadyFrozen after fetch
+  try
+    dup_app.fallback(allow_override=true, _ctx => @http.Response::text("v3"))
+  catch {
+    @core.AppBuildError::AlreadyFrozen(..) => ()
+    other => fail("expected AlreadyFrozen, got \{Repr(other)}")
+  } noraise {
+    _ => fail("expected AlreadyFrozen")
+  }
+
+  // Plugin conflict rolls back cleanly without mutating parent routes
+  let parent = @core.App::App()
+    .get("/keep", _ctx => @http.Response::text("ok"))
+    .fallback(_ctx => @http.Response::text("parent-fb"))
+  let conflict_plugin = @core.App::App()
+    .get("/should-rollback", _ctx => @http.Response::text("no"))
+    .fallback(_ctx => @http.Response::text("child-fb"))
+  try parent.use_plugin(conflict_plugin) catch {
+    @core.AppBuildError::DuplicateFallback(..) => ()
+    other => fail("expected DuplicateFallback, got \{Repr(other)}")
+  } noraise {
+    _ => fail("expected DuplicateFallback")
+  }
+  let r_rb = parent.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/should-rollback"),
+  )
+  assert_eq(r_rb.body.read_all_text(), "parent-fb")
+
+  // Plugin with allow_override=true cleanly replaces parent fallback
+  let override_parent = @core.App::App().fallback(_ctx => {
+    @http.Response::text("old-fb")
+  })
+  let override_plugin = @core.App::App().fallback(allow_override=true, _ctx => {
+    @http.Response::text("new-plugin-fb")
+  })
+  ignore(override_parent.use_plugin(override_plugin))
+  let r_ov = override_parent.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/any-page"),
+  )
+  assert_eq(r_ov.body.read_all_text(), "new-plugin-fb")
+
+  // Fallback-only CapabilityBundle deduplicates cleanly via PluginMeta
+  let bundle_app = @core.App::App()
+    .use_bundle(FallbackOnlyBundle::{ label: "ssr", })
+    .use_bundle(FallbackOnlyBundle::{ label: "ssr-dup", })
+  let r_b = bundle_app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/page"),
+  )
+  assert_eq(r_b.body.read_all_text(), "ssr:/page:<fallback>")
+}
+
+///|
+async test "Custom ErrorMapper preserves pre-error headers and cookies without clobbering status or applying route schema" {
+  let sess_cookie = @http.Cookie::Cookie(
+    "ciallo_sid",
+    "renewed-xyz",
+    options=@http.CookieOptions::CookieOptions(path="/", http_only=true),
+  )
+  let app = @core.App::App()
+    .on_request(ctx => {
+      ctx.set_header("x-request-id", "req-err-99")
+      ctx.set_cookie(sess_cookie)
+      None
+    })
+    .on_error((_ctx, err) => {
+      match err {
+        @core.HttpError::NotFound(_, ..) => {
+          let h = @http.Headers::Headers()
+          h.set("content-type", "text/html; charset=utf-8")
+          Some(
+            @http.Response::text("<h1>Custom 404</h1>", status=404, headers=h),
+          )
+        }
+        @core.HttpError::InternalError(_, ..) => {
+          let h = @http.Headers::Headers()
+          h.set("content-type", "text/html; charset=utf-8")
+          Some(
+            @http.Response::text("<h1>Custom 500</h1>", status=500, headers=h),
+          )
+        }
+        _ => None
+      }
+    })
+    .get_typed(
+      "/fail-500",
+      options=@core.RouteOptions::RouteOptions(allow_sparse_fields=true),
+      ctx => {
+        // Stale status override set before raising MUST NOT overwrite ErrorMapper's 500
+        ctx.status(201)
+        raise @core.HttpError::internal("db down")
+        UserPublic::{ id: 1L, name: "never", }
+      },
+    )
+    .get("/unrecovered-400", ctx => {
+      ctx.status(201)
+      raise @core.HttpError::bad_request("bad input")
+      @http.Response::text("never")
+    })
+
+  // 1. Custom 404 HTML page retains X-Request-Id and Session Cookie
+  let r404 = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/no-such-page"),
+  )
+  assert_eq(r404.status, 404)
+  assert_eq(r404.headers.get("content-type"), Some("text/html; charset=utf-8"))
+  assert_eq(r404.headers.get("x-request-id"), Some("req-err-99"))
+  assert_eq(r404.cookies.length(), 1)
+  assert_eq(r404.cookies[0].name, "ciallo_sid")
+  assert_eq(r404.cookies[0].value, "renewed-xyz")
+  assert_eq(r404.body.read_all_text(), "<h1>Custom 404</h1>")
+
+  // 2. Custom 500 HTML page retains metadata, keeps status=500, and skips FieldMask/response_schema
+  let r500 = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/fail-500?fields=name"),
+  )
+  assert_eq(r500.status, 500)
+  assert_eq(r500.headers.get("content-type"), Some("text/html; charset=utf-8"))
+  assert_eq(r500.headers.get("x-request-id"), Some("req-err-99"))
+  assert_eq(r500.cookies.length(), 1)
+  assert_eq(r500.cookies[0].value, "renewed-xyz")
+  assert_eq(r500.body.read_all_text(), "<h1>Custom 500</h1>")
+
+  // 3. Unrecovered error falls back to RFC 9457 without applying ctx metadata/status
+  let r400 = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/unrecovered-400"),
+  )
+  assert_eq(r400.status, 400)
+  assert_eq(r400.headers.get("x-request-id"), None)
+  assert_eq(r400.cookies.length(), 0)
+
+  // 4. Error raised during Stage 7 map_response recovered by ErrorMapper also preserves metadata
+  let map_err_app = @core.App::App()
+    .on_request(ctx => {
+      ctx.set_header("x-request-id", "req-map-err")
+      ctx.set_cookie(sess_cookie)
+      None
+    })
+    .on_map_response((_ctx, _resp) => {
+      raise @core.HttpError::internal("map hook exploded")
+    })
+    .on_error((_ctx, _err) => {
+      let h = @http.Headers::Headers()
+      h.set("content-type", "text/html; charset=utf-8")
+      Some(@http.Response::text("<h1>Map 500</h1>", status=500, headers=h))
+    })
+    .get("/ok", ctx => {
+      ctx.status(201)
+      @http.Response::text("ok")
+    })
+  let r_map = map_err_app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/ok"),
+  )
+  assert_eq(r_map.status, 500)
+  assert_eq(r_map.headers.get("x-request-id"), Some("req-map-err"))
+  assert_eq(r_map.cookies.length(), 1)
+  assert_eq(r_map.cookies[0].value, "renewed-xyz")
+  assert_eq(r_map.body.read_all_text(), "<h1>Map 500</h1>")
+
+  // 5. 3-layer chronological precedence: pre-error ctx < ErrorMapper resp < in-mapper ctx
+  let csrf_cookie = @http.Cookie::Cookie(
+    "csrf_tok",
+    "tok-1",
+    options=@http.CookieOptions::CookieOptions(path="/"),
+  )
+  let clear_sid = @http.Cookie::Cookie(
+    "ciallo_sid",
+    "",
+    options=@http.CookieOptions::CookieOptions(path="/", max_age=0L),
+  )
+  let prec_app = @core.App::App()
+    .on_request(ctx => {
+      ctx.set_header("x-request-id", "req-prec")
+      ctx.set_header("cache-control", "public, max-age=3600")
+      ctx.set_header("content-type", "application/json")
+      ctx.set_cookie(sess_cookie)
+      ctx.set_cookie(csrf_cookie)
+      None
+    })
+    .on_error((ctx, _err) => {
+      ctx.status(503)
+      ctx.set_header("x-mapper-ctx", "from-mapper")
+      ctx.set_cookie(@http.Cookie::Cookie("err_flag", "1"))
+      let h = @http.Headers::Headers()
+      h.set("content-type", "text/html; charset=utf-8")
+      h.set("cache-control", "no-store")
+      Some(
+        @http.Response::text("<h1>503</h1>", status=500, headers=h).set_cookie(
+          clear_sid,
+        ),
+      )
+    })
+    .get("/prec", ctx => {
+      ctx.remove_header("content-type")
+      raise @core.HttpError::internal("boom")
+      @http.Response::text("never")
+    })
+  let r_prec = prec_app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/prec"),
+  )
+  assert_eq(r_prec.status, 503)
+  assert_eq(
+    r_prec.headers.get("content-type"),
+    Some("text/html; charset=utf-8"),
+  )
+  assert_eq(r_prec.headers.get("cache-control"), Some("no-store"))
+  assert_eq(r_prec.headers.get("x-request-id"), Some("req-prec"))
+  assert_eq(r_prec.headers.get("x-mapper-ctx"), Some("from-mapper"))
+  assert_eq(r_prec.cookies.length(), 3)
+  assert_eq(r_prec.cookies[0].name, "ciallo_sid")
+  assert_eq(r_prec.cookies[0].value, "")
+  assert_eq(r_prec.cookies[0].max_age, Some(0L))
+  assert_eq(r_prec.cookies[1].name, "csrf_tok")
+  assert_eq(r_prec.cookies[1].value, "tok-1")
+  assert_eq(r_prec.cookies[2].name, "err_flag")
+  assert_eq(r_prec.cookies[2].value, "1")
+}
+
+///|
+async test "Abandoned Body::stream_with_cleanup is cancelled when AfterHandle or MapResponse hooks raise" {
+  // 1. AfterHandle error cancels abandoned stream from fallback/handler
+  let after_cleanups : Ref[Int32] = { val: 0, }
+  let after_app = @core.App::App()
+    .on_after_handle((_ctx, _resp) => {
+      raise @core.HttpError::internal("after_handle failed")
+    })
+    .fallback(_ctx => {
+      let body = @http.Body::stream_with_cleanup(
+        @http.ByteStream::from_chunks([b"chunk1", b"chunk2"]),
+        () => after_cleanups.val = after_cleanups.val + 1,
+      )
+      @http.Response::Response(status=200, body~)
+    })
+  let r1 = after_app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/stream-after"),
+  )
+  assert_eq(r1.status, 500)
+  assert_eq(after_cleanups.val, 1)
+
+  // 2. MapResponse error cancels abandoned stream from route
+  let map_cleanups : Ref[Int32] = { val: 0, }
+  let map_app = @core.App::App()
+    .on_map_response((_ctx, _resp) => {
+      raise @core.HttpError::internal("map_response failed")
+    })
+    .get("/stream-map", _ctx => {
+      let body = @http.Body::stream_with_cleanup(
+        @http.ByteStream::from_chunks([b"chunk1"]),
+        () => map_cleanups.val = map_cleanups.val + 1,
+      )
+      @http.Response::Response(status=200, body~)
+    })
+  let r2 = map_app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/stream-map"),
+  )
+  assert_eq(r2.status, 500)
+  assert_eq(map_cleanups.val, 1)
+}

@@ -44,11 +44,65 @@ pub fn ByteStream::from_chunks(chunks : Array[Bytes]) -> ByteStream {
 }
 
 ///|
+/// Wraps `self` so that `on_cleanup` is guaranteed to execute exactly once on whichever
+/// termination path happens first:
+/// 1. `next_chunk()` returns `None` (normal EOF);
+/// 2. `next_chunk()` raises an error or is cancelled (cleanup runs before propagation);
+/// 3. `cancel(reason)` is invoked by an adapter or pipeline (underlying `cancel` runs before `on_cleanup`).
+pub fn ByteStream::with_cleanup(
+  self : ByteStream,
+  on_cleanup : () -> Unit,
+) -> ByteStream {
+  let cleaned : Ref[Bool] = { val: false, }
+  let run_cleanup = () => {
+    if !cleaned.val {
+      cleaned.val = true
+      on_cleanup()
+    }
+  }
+  {
+    next_chunk: () => {
+      if cleaned.val {
+        return None
+      }
+      let mut got_chunk = false
+      defer (if !got_chunk { run_cleanup() })
+      match (self.next_chunk)() {
+        Some(chunk) =>
+          if cleaned.val {
+            None
+          } else {
+            got_chunk = true
+            Some(chunk)
+          }
+        None => None
+      }
+    },
+    cancel: reason => {
+      if !cleaned.val {
+        cleaned.val = true
+        defer on_cleanup()
+        (self.cancel)(reason)
+      }
+    },
+  }
+}
+
+///|
 pub(all) enum Body {
   Empty
   Bytes(Bytes)
   Text(String)
   Stream(ByteStream)
+}
+
+///|
+/// Convenience constructor wrapping `stream` with an idempotent single-shot `on_cleanup` callback.
+pub fn Body::stream_with_cleanup(
+  stream : ByteStream,
+  on_cleanup : () -> Unit,
+) -> Body {
+  Body::Stream(stream.with_cleanup(on_cleanup))
 }
 
 ///|

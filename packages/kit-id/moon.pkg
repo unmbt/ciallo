@@ -10,7 +10,7 @@ import {
   "unmbt/ciallo-id" @ciallo_id,
 } for "test"
 
-supported_targets = "+native+js+wasm+wasm-gc"
+supported_targets = "-all+native+js+wasm+wasm-gc"
 
 options(
   "native-stub": [ "entropy_stub.c" ],

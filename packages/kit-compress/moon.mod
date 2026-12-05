@@ -14,7 +14,7 @@ description = "Streaming HTTP response compression (gzip/deflate, Accept-Encodin
 
 preferred_target = "native"
 
-supported_targets = "+native+js+wasm+wasm-gc"
+supported_targets = "-all+native+js+wasm+wasm-gc"
 
 import {
   "unmbt/webstd@0.2.0",

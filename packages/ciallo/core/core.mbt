@@ -13,6 +13,7 @@ pub(all) suberror AppBuildError {
   InvalidPattern(pattern~ : String, reason~ : String, loc~ : SourceLoc?)
   DuplicateProvider(key_name~ : String, loc~ : SourceLoc?)
   DuplicateOperationId(operation_id~ : String, routes~ : (String, String))
+  DuplicateFallback(loc~ : SourceLoc?)
   InvalidGuardConfig(reason~ : String, loc~ : SourceLoc?)
   AlreadyFrozen(loc~ : SourceLoc?)
 }
@@ -49,6 +50,7 @@ pub impl Eq for AppBuildError with fn equal(self, other) -> Bool {
       DuplicateOperationId(operation_id=o1, routes=r1),
       DuplicateOperationId(operation_id=o2, routes=r2),
     ) => o1 == o2 && r1 == r2
+    (DuplicateFallback(loc=l1), DuplicateFallback(loc=l2)) => opt_loc_eq(l1, l2)
     (
       InvalidGuardConfig(reason=r1, loc=l1),
       InvalidGuardConfig(reason=r2, loc=l2),

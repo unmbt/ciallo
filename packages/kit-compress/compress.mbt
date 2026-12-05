@@ -17,6 +17,9 @@ pub using @codec {
 
 ///|
 /// Supported HTTP `Content-Encoding` algorithms ordered by priority (`Br > Gzip > Deflate > Identity`).
+/// Note: `ContentEncoding::Br` is included for `Accept-Encoding` negotiation parity (`negotiate_encoding`)
+/// and build-time precompressed `.br` static serving via `unmbt/ciallo-static`. Runtime dynamic
+/// `compress_response` encodes `Gzip` and `Deflate` only.
 #derive(Debug, Eq)
 pub(all) enum ContentEncoding {
   Br
@@ -133,11 +136,15 @@ pub fn negotiate_encoding(
 
 ///|
 /// Response compression policy options.
+///
+/// Dynamic compression encodes `Gzip` and `Deflate` at runtime (including streaming `Z_SYNC_FLUSH`).
+/// Brotli (`ContentEncoding::Br`) is not dynamically encoded at runtime; precompressed `.br` assets
+/// are served with zero CPU overhead via `unmbt/ciallo-static`.
 #derive(Debug, Eq)
 pub(all) struct CompressOptions {
   /// Minimum payload byte threshold for buffered responses (default `1024`).
   min_bytes : Int32
-  /// Enabled server-side encodings (default `[Gzip, Deflate]`).
+  /// Enabled server-side dynamic encodings (default `[Gzip, Deflate]`; `Br` is ignored by runtime encoders).
   encodings : Array[ContentEncoding]
   /// Whether to compress `Body::Stream` incrementally with `Z_SYNC_FLUSH` (default `true`).
   compress_streams : Bool

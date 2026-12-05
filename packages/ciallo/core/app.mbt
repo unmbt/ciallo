@@ -215,6 +215,9 @@ pub struct App {
   priv mut frozen : Bool
   priv mut validate_router : @router.Router[Unit]
   priv mut compiled_router : @router.Router[CompiledRoutePlan]?
+  priv mut fallback_entry : RouteEntry?
+  priv mut fallback_allow_override : Bool
+  priv mut compiled_fallback : CompiledRoutePlan?
   priv mut frozen_map_hooks : Array[ResponseHook]
   priv mut frozen_after_resp_hooks : Array[
     async (Context, @http.Response) -> Unit,
@@ -264,6 +267,9 @@ pub fn App::App(
     frozen: false,
     validate_router: @router.Router::Router(),
     compiled_router: None,
+    fallback_entry: None,
+    fallback_allow_override: false,
+    compiled_fallback: None,
     frozen_map_hooks: [],
     frozen_after_resp_hooks: [],
     frozen_error_mappers: [],
@@ -335,6 +341,19 @@ pub fn App::freeze(self : App) -> App {
       r.add(entry.meth, entry.path, plan) catch {
         _ => ()
       }
+    }
+    match self.fallback_entry {
+      Some(fb_entry) => {
+        let fb_plan = compile_route_plan(
+          fb_entry,
+          self.options.default_sse_heartbeat_ms,
+        )
+        if (fb_plan.stage_mask & STAGE_TRACE) != 0U {
+          any_trace = true
+        }
+        self.compiled_fallback = Some(fb_plan)
+      }
+      None => self.compiled_fallback = None
     }
     self.has_any_trace_listeners = any_trace
     self.compiled_router = Some(r)
@@ -527,6 +546,7 @@ pub fn App::use_plugin(
       }
       if plugin_has_propagating_hooks(plugin) ||
         !plugin.routes.is_empty() ||
+        plugin.fallback_entry is Some(_) ||
         !plugin.lifecycles.is_empty() ||
         !plugin.health_checks.is_empty() {
         pending_dedup_key = Some(key)
@@ -542,6 +562,11 @@ pub fn App::use_plugin(
     Some(conflict_key) =>
       raise AppBuildError::DuplicateProvider(key_name=conflict_key, loc=None)
     None => ()
+  }
+  if self.fallback_entry is Some(_) &&
+    plugin.fallback_entry is Some(_) &&
+    !plugin.fallback_allow_override {
+    raise AppBuildError::DuplicateFallback(loc=None)
   }
 
   // Deep-copy snapshots of parent's current active hooks
@@ -590,6 +615,39 @@ pub fn App::use_plugin(
       trace_listeners: prepend_hooks(parent_trace, entry.trace_listeners.copy()),
     })
   }
+  let merged_fallback : RouteEntry? = match plugin.fallback_entry {
+    Some(fb) =>
+      Some({
+        meth: fb.meth,
+        path: fb.path,
+        options: fb.options,
+        handler: fb.handler,
+        parse_hooks: prepend_hooks(parent_parse, fb.parse_hooks.copy()),
+        transform_hooks: prepend_hooks(
+          parent_transform,
+          fb.transform_hooks.copy(),
+        ),
+        before_handle_hooks: prepend_hooks(
+          parent_before,
+          fb.before_handle_hooks.copy(),
+        ),
+        after_handle_hooks: prepend_hooks(
+          parent_after,
+          fb.after_handle_hooks.copy(),
+        ),
+        map_response_hooks: prepend_hooks(
+          parent_map,
+          fb.map_response_hooks.copy(),
+        ),
+        after_response_hooks: prepend_hooks(
+          parent_after_resp,
+          fb.after_response_hooks.copy(),
+        ),
+        error_mappers: prepend_hooks(parent_err, fb.error_mappers.copy()),
+        trace_listeners: prepend_hooks(parent_trace, fb.trace_listeners.copy()),
+      })
+    None => None
+  }
   for merged_entry in merged_entries {
     self.validate_router.add(merged_entry.meth, merged_entry.path, ()) catch {
       err => {
@@ -607,6 +665,13 @@ pub fn App::use_plugin(
   plugin.seen_plugins.each((k, v) => if v { self.seen_plugins[k] = true })
   for merged_entry in merged_entries {
     self.routes.push(merged_entry)
+  }
+  match merged_fallback {
+    Some(fb) => {
+      self.fallback_entry = Some(fb)
+      self.fallback_allow_override = plugin.fallback_allow_override
+    }
+    None => ()
   }
 
   // Promote root-level Stage 1 request hooks and Scoped/Global hooks from deep-copied snapshot
@@ -797,6 +862,42 @@ pub fn App::guard_group(
     sub.routes[i] = { ..entry, options: merged_opt, }
   }
   self.use_plugin(sub)
+}
+
+///|
+/// Registers an app-wide (not prefix-scoped) first-class fallback handler executed strictly
+/// when `Router::match_route` returns `None` AND `Router::allowed_methods` is empty
+/// (preserving `405 Method Not Allowed` and `204 OPTIONS`).
+/// Inherits the current `App` lexical hooks (Stages 2..8 and `on_error`) and merges parent hooks via
+/// `use_plugin`, without entering `self.routes` or `openapi_document`.
+#callsite(autofill(loc))
+pub fn App::fallback(
+  self : App,
+  allow_override~ : Bool = false,
+  handler : Handler,
+  loc~ : SourceLoc,
+) -> App raise AppBuildError {
+  self.ensure_mutable()
+  if !allow_override && self.fallback_entry is Some(_) {
+    raise AppBuildError::DuplicateFallback(loc=Some(loc))
+  }
+  let entry : RouteEntry = {
+    meth: @http.Method::Get,
+    path: "<fallback>",
+    options: RouteOptions::RouteOptions(),
+    handler,
+    parse_hooks: extract_hooks(self.parse_hooks),
+    transform_hooks: extract_hooks(self.transform_hooks),
+    before_handle_hooks: extract_hooks(self.before_handle_hooks),
+    after_handle_hooks: extract_hooks(self.after_handle_hooks),
+    map_response_hooks: extract_hooks(self.map_response_hooks),
+    after_response_hooks: extract_hooks(self.after_response_hooks),
+    error_mappers: extract_hooks(self.error_mappers),
+    trace_listeners: extract_hooks(self.trace_listeners),
+  }
+  self.fallback_entry = Some(entry)
+  self.fallback_allow_override = allow_override
+  self
 }
 
 ///|

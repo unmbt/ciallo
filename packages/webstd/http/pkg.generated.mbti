@@ -49,6 +49,7 @@ pub(all) enum Body {
 pub fn Body::is_empty(Self) -> Bool
 pub async fn Body::read_all_bytes(Self, max_bytes? : Int64) -> Bytes
 pub async fn Body::read_all_text(Self, max_bytes? : Int64) -> String
+pub fn Body::stream_with_cleanup(ByteStream, () -> Unit) -> Self
 
 pub struct ByteStream {
   next_chunk : async () -> Bytes?
@@ -56,6 +57,7 @@ pub struct ByteStream {
 }
 pub fn ByteStream::ByteStream(next_chunk~ : async () -> Bytes?, cancel? : (String) -> Unit) -> Self
 pub fn ByteStream::from_chunks(Array[Bytes]) -> Self
+pub fn ByteStream::with_cleanup(Self, () -> Unit) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct Cookie {

@@ -2,7 +2,7 @@
 
 > **文档类型**：SDD 实施计划与 AI 编码智能体执行规约（AI-Readable Specification & Task Checklist）  
 > **目标里程碑**：`v0.4` 全栈同构闭环（Phase 11：前置底座收敛 + 双轨三端 SSR）  
-> **状态**：`Proposed`（待落盘 [ADR-017](./decisions/README.md) 后切换为 `Accepted`）  
+> **状态**：`Accepted`（已落盘 [ADR-017](./decisions/017-dual-track-ssr-rabbita-and-quickjs.md)）  
 > **基线规模**：27 个公开模块 + 3 个私有示例（新增后为 **30 个公开模块 + 5 个私有示例**）  
 > **工具链红线**：`moonc v1.0.0-rc1+`、`moon 0.1.20261126+`、根 `moon.work` + `unmbt/moonset` 联动发版治理  
 > **`unmbt/quickjs` 上游联调仓**：`E:\project\moonbit\justjavac\moonbit-quickjs`（分支 `unmbt/release`，基线 `v0.4.0`；遇绑定调整直接改此分支发测试包继续推进）  
@@ -51,7 +51,7 @@ AI 智能体在推进本文档中的任一阶段（`PHASE-1` ~ `PHASE-6`）时�
 
 > AI 智能体在完成对应阶段所有子任务并通过阶段门禁后，同步勾选此处里程碑选框：
 
-- [ ] **`PHASE-1`**：前置底座收敛与 `ADR-017` 落盘（修复 `GAP-01` ~ `GAP-05` 全部 5 处深水区隐患）
+- [x] **`PHASE-1`**：前置底座收敛与 `ADR-017` 落盘（修复 `GAP-01` ~ `GAP-05` 全部 5 处深水区隐患）
 - [ ] **`PHASE-2`**：跨三端 SSR 编排核 `packages/ssr`（`unmbt/ciallo-ssr`，Tier 1，`native+js+wasm`）
 - [ ] **`PHASE-3`**：纯 MoonBit 原生 SSR 引擎 `packages/ssr-rabbita`（`unmbt/ciallo-ssr-rabbita`，Tier 2，零 QuickJS 三端直出与水合）
 - [ ] **`PHASE-4`**：QuickJS 现代框架 SSR 引擎 `packages/ssr-qjs`（`unmbt/ciallo-ssr-qjs`，Tier 2，`native` 独占租约池与异步微任务泵）
@@ -595,11 +595,11 @@ pub fn worker_fetch(
   * [`packages/ciallo/core/app.mbt`](../packages/ciallo/core/app.mbt)、[`packages/ciallo/core/pipeline.mbt`](../packages/ciallo/core/pipeline.mbt)、[`packages/ciallo/exports.mbt`](../packages/ciallo/exports.mbt)
   * [`packages/kit-static/fs_wasm.mbt`](../packages/kit-static/fs_wasm.mbt)、[`packages/kit-compress/compress.mbt`](../packages/kit-compress/compress.mbt)
 * **原子任务清单**：
-  - [ ] `TASK-1.1`：**落盘 `ADR-017` 与 `REQ-*` 契约** — 新建 `docs/decisions/017-dual-track-ssr-rabbita-and-quickjs.md` 并在 `docs/decisions/README.md` 登记索引；在 `docs/spec/requirements.md` 新增 `REQ-LIFE-06` 与 `REQ-SSR-01` ~ `REQ-SSR-07`（初始状态 `Accepted`）。
-  - [ ] `TASK-1.2`：**实现 `GAP-02` 流式幂等清理原语** — 在 `packages/webstd/http/body.mbt` 实现 `ByteStream::with_cleanup` 与 `Body::stream_with_cleanup`（零 `core/async` 依赖），在 `packages/webstd/http/http_test.mbt` 与 `stream_async_test.mbt` 增加正常 `EOF`、`next_chunk` 抛错、`cancel` 主动中断及重复调用幂等性单测。
-  - [ ] `TASK-1.3`：**实现 `GAP-01` `App::fallback` 一等公民兜底路由** — 在 `packages/ciallo/core` 新增 `AppBuildError::DuplicateFallback` 与 `App::fallback`（支持词法钩子快照、`use_plugin` 父级钩子合并、`App::freeze` 预编译为 `compiled_fallback`、不进入 `openapi_document`），在 `pipeline.mbt:338` 仅当 `match_res is None && allowed.is_empty()` 时调度 `compiled_fallback`；在 `core_test.mbt` 验证：根路径 `/` 命中 fallback、`POST /api/users` 误发 `GET` 仍返回 `405`（不误入 fallback）、`OPTIONS` 仍返回 `204`、重复注册抛 `DuplicateFallback`。
-  - [ ] `TASK-1.4`：**实现 `GAP-03` 自定义 `ErrorMapper` 元数据保留** — 修改 `packages/ciallo/core/pipeline.mbt` 中 `run_on_error` 返回 `(@http.Response, Bool)`，当用户 `on_error` 返回 `Some(resp)` 恢复响应时仍执行 `ctx.apply_response_metadata(response)`（保留前置写入的 `Header` 与 `Cookie`，跳过正常态 `FieldMask` 与 `response_schema` 脱敏），在 `core_test.mbt` 补充 HTML 404/500 错误页携带 Session Cookie 与 `X-Request-Id` 回归测试。
-  - [ ] `TASK-1.5`：**收敛 `GAP-04` & `GAP-05` 元数据与跨端文档** — 完善 `FsAssetSource` 与 `CompressOptions` 跨目标文档说明；将工作区内剩余 11 处 `supported_targets = "+native+js+wasm+wasm-gc"` 统一改为 `"-all+native+js+wasm+wasm-gc"`；校准 `AGENTS.md` 与 `docs/README.md` 模块计数说明。
+  - [x] `TASK-1.1`：**落盘 `ADR-017` 与 `REQ-*` 契约** — 新建 `docs/decisions/017-dual-track-ssr-rabbita-and-quickjs.md` 并在 `docs/decisions/README.md` 登记索引；在 `docs/spec/requirements.md` 新增 `REQ-LIFE-06` 与 `REQ-SSR-01` ~ `REQ-SSR-07`（初始状态 `Accepted`）。
+  - [x] `TASK-1.2`：**实现 `GAP-02` 流式幂等清理原语** — 在 `packages/webstd/http/body.mbt` 实现 `ByteStream::with_cleanup` 与 `Body::stream_with_cleanup`（零 `core/async` 依赖），在 `packages/webstd/http/http_test.mbt` 与 `stream_async_test.mbt` 增加正常 `EOF`、`next_chunk` 抛错、`cancel` 主动中断及重复调用幂等性单测。
+  - [x] `TASK-1.3`：**实现 `GAP-01` `App::fallback` 一等公民兜底路由** — 在 `packages/ciallo/core` 新增 `AppBuildError::DuplicateFallback` 与 `App::fallback`（支持词法钩子快照、`use_plugin` 父级钩子合并、`App::freeze` 预编译为 `compiled_fallback`、不进入 `openapi_document`），在 `pipeline.mbt:338` 仅当 `match_res is None && allowed.is_empty()` 时调度 `compiled_fallback`；在 `core_test.mbt` 验证：根路径 `/` 命中 fallback、`POST /api/users` 误发 `GET` 仍返回 `405`（不误入 fallback）、`OPTIONS` 仍返回 `204`、重复注册抛 `DuplicateFallback`。
+  - [x] `TASK-1.4`：**实现 `GAP-03` 自定义 `ErrorMapper` 元数据保留** — 修改 `packages/ciallo/core/pipeline.mbt` 中 `run_on_error` 返回 `(@http.Response, Bool)`，当用户 `on_error` 返回 `Some(resp)` 恢复响应时仍执行 `ctx.apply_response_metadata(response)`（保留前置写入的 `Header` 与 `Cookie`，跳过正常态 `FieldMask` 与 `response_schema` 脱敏），在 `core_test.mbt` 补充 HTML 404/500 错误页携带 Session Cookie 与 `X-Request-Id` 回归测试。
+  - [x] `TASK-1.5`：**收敛 `GAP-04` & `GAP-05` 元数据与跨端文档** — 完善 `FsAssetSource` 与 `CompressOptions` 跨目标文档说明；将工作区内剩余 11 处 `supported_targets = "+native+js+wasm+wasm-gc"` 统一改为 `"-all+native+js+wasm+wasm-gc"`；校准 `AGENTS.md` 与 `docs/README.md` 模块计数说明。
 * **阶段验收门禁（Gate 1）**：
   * `moon -C packages/webstd test --target native`、`--target js`、`--target wasm`、`--target wasm-gc` 全绿且 `moon -C packages/webstd check --deny-warn` 零警告；
   * `moon -C packages/ciallo test --target native`、`--target js`、`--target wasm` 全绿且 `moon -C packages/ciallo check --deny-warn` 零警告；

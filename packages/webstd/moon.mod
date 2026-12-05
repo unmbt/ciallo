@@ -14,4 +14,4 @@ description = "Pure, zero-dependency WinterTC (ECMA-429) Web Standards primitive
 
 preferred_target = "native"
 
-supported_targets = "+native+js+wasm+wasm-gc"
+supported_targets = "-all+native+js+wasm+wasm-gc"

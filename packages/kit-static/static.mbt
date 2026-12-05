@@ -36,6 +36,12 @@ pub impl AssetSource for @vfs.MemoryAssetSource with fn load_asset(
 ///|
 /// Filesystem-backed `AssetSource` with symlink-escape containment checks
 /// and optional precompressed `.br`/`.gz` sibling lookup.
+///
+/// Target semantics:
+/// - Supported on `--target native` and `--target js` (Node.js / Bun host filesystems).
+/// - On `--target wasm` (where host filesystem access is not available), `load_asset`
+///   intentionally returns `None`. Wasm / Edge production deployments MUST use
+///   `MemoryAssetSource` with embedded precompressed assets instead.
 pub struct FsAssetSource {
   root : String
   precompressed : Bool
