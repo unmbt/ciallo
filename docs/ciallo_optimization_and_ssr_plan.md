@@ -14,7 +14,7 @@
 
 ### 0.1 标准单步执行循环（Strict SDD Loop）
 
-AI 智能体在推进本文档中的任一阶段（`PHASE-1` ~ `PHASE-6`）时，必须严格按以下 6 步闭环执行，**严禁跨阶段跳跃或带警告推进**：
+AI 智能体在推进本文档中的任一阶段（`PHASE-1` ~ `PHASE-7`）时，必须严格按以下 6 步闭环执行，**严禁跨阶段跳跃或带警告推进**：
 
 1. **加载最小上下文（Read Context）**：仅按当前 Phase 标注的「必读上下文文件」精确读取源码，优先使用 `moon ide doc` / `moon ide outline` / `moon ide peek-def` 核实符号签名。
 2. **契约先行（Phase 0 `declare` Stubs）**：对新增包先落盘 `moon.mod`、`moon.pkg`（仅导入公开签名实际引用的包，严守 `[0029] unused_package` 零容忍）与 `declare` 桩代码，通过多目标编译预检。
@@ -56,7 +56,8 @@ AI 智能体在推进本文档中的任一阶段（`PHASE-1` ~ `PHASE-6`）时�
 - [x] **`PHASE-3`**：纯 MoonBit 原生 SSR 引擎 `packages/ssr-rabbita`（`unmbt/ciallo-ssr-rabbita`，Tier 2，零 QuickJS 三端直出与水合）
 - [x] **`PHASE-4`**：QuickJS 现代框架 SSR 引擎 `packages/ssr-qjs`（`unmbt/ciallo-ssr-qjs`，Tier 2，`native` 独占租约池与异步微任务泵）
 - [x] **`PHASE-5`**：单二进制 `.rodata` 字节码与预压缩资产打包 CLI `packages/ssr-qjs/cmd/ciallo-qjs-pack`
-- [x] **`PHASE-6`**：双轨全栈同源示例（`examples/fullstack-rabbita` + `examples/fullstack-ssr`）、三平台 CI 验收与 `moonset` 变更集登记
+- [x] **`PHASE-6`**：双轨全栈同源示例（`examples/fullstack-rabbita` + `examples/fullstack-ssr`）、三平台 CI 验收与 `moonset` 变更集登记（已通过 Linux / macOS / Windows 3 OS 矩阵 CI）
+- [ ] **`PHASE-7`**：真实框架生态实测 — **Nuxt 4（Vue 3.5 / Nitro）+ Vinext（React 19 Streaming Suspense）** SSR 演示、QuickJS / JS 同源实测与 `wintertc_bootstrap.js` 真实框架兼容加固
 
 ---
 
@@ -584,7 +585,7 @@ pub fn worker_fetch(
 
 ---
 
-## 5. 分阶段实施路线与可勾选原子任务清单（`PHASE-1` ~ `PHASE-6`）
+## 5. 分阶段实施路线与可勾选原子任务清单（`PHASE-1` ~ `PHASE-7`）
 
 ### `PHASE-1`：前置底座收敛与 `ADR-017` 落盘（修复 `GAP-01` ~ `GAP-05`）
 
@@ -687,11 +688,30 @@ pub fn worker_fetch(
   * [`.github/workflows/`](../.github/workflows/)
 * **原子任务清单**：
   - [x] `TASK-6.1`：**构建 `examples/fullstack-rabbita`（`private = true`）** — 验证 Rabbita 纯 MoonBit 全栈应用在 `native` 单二进制、`js`（CF Workers / Bun）与 `wasm`（WASI P2）三端共享 `#ciallo.schema` API、SWR 缓存与客户端水合。
-  - [x] `TASK-6.2`：**构建 `examples/fullstack-ssr`（`private = true`）** — 验证现代前端 WinterTC 产物（含 Streaming Suspense 与 `eden --target ts` `http://ciallo.internal` 内调）在 Native QuickJS 字节码池与 JS 原生 `JsNativeModuleEngine` 同源运行。
+  - [x] `TASK-6.2`：**构建 `examples/fullstack-ssr`（`private = true`）** — 验证零 npm 依赖的现代前端 WinterTC 产物（含 Streaming Suspense `<template id="B:0">`、`AsyncLocalStorage` 与 `eden --target ts` `http://ciallo.internal` 内调）在 Native QuickJS 字节码池与 JS 原生 `JsNativeModuleEngine` 同源运行（真实 Nuxt 4 / Vinext 框架构建演示与兼容实测安排在 `PHASE-7`）。
   - [x] `TASK-6.3`：**基准测试与全仓门禁闭环** — 新增 `moon bench` 基准用例验证冷启动与直出延迟；运行全仓四目标 `moon check --deny-warn`、`moon fmt --check`、`moon info`、全量 `moon test`（Native + Node + Bun + Wasm）。
   - [x] `TASK-6.4`：**`moonset` 变更集与发布拓扑预演** — 生成 `.changeset/*.md` 记录 `webstd`、`ciallo` 及 3 个新增 SSR 公开模块变更，执行 `moonset doctor`、`moonset status --verbose` 与 `moonset publish --dry-run` 确保 30 个公开模块 DAG 拓扑顺序无误。
 * **阶段验收门禁（Gate 6）**：
-  * 全仓 30 个公开模块 + 5 个私有示例在各自目标后端零警告、零测试失败通过，`moonset doctor` 全绿。
+  * 全仓 30 个公开模块 + 5 个私有示例在各自目标后端零警告、零测试失败通过，`moonset doctor` 全绿，且 GitHub Actions 3 OS（Ubuntu / macOS / Windows）矩阵 CI 全绿。
+
+---
+
+### `PHASE-7`：真实 Nuxt 4 + Vinext（React 19）SSR 演示、QuickJS / JS 同源实测与兼容加固
+
+* **前置依赖**：`PHASE-6` 全部勾选且 3 OS 矩阵 CI 全绿
+* **目标定位**：用**真实生产框架构建产物**（而非零依赖手写 ESM 桩）端到端压测 `unmbt/ciallo-ssr-qjs`（QuickJS-NG `wintertc_bootstrap.js` + `ciallo-qjs-pack`）与 `unmbt/ciallo-ssr`（`JsNativeModuleEngine`），补齐真实框架依赖的 WinterTC 边角语义并固化双端同源演示。
+* **必读上下文**：
+  * [`packages/ssr-qjs/bootstrap.mbt`](../packages/ssr-qjs/bootstrap.mbt)、[`packages/ssr-qjs/host_bindings.mbt`](../packages/ssr-qjs/host_bindings.mbt)、[`packages/ssr-qjs/worker.mbt`](../packages/ssr-qjs/worker.mbt)
+  * [`packages/ssr-qjs/pack/`](../packages/ssr-qjs/pack/)、[`packages/ssr/js_engine.mbt`](../packages/ssr/js_engine.mbt)
+  * [`examples/fullstack-ssr/`](../examples/fullstack-ssr/)、[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
+* **原子任务清单**：
+  - [ ] `TASK-7.1`：**Nuxt 4（Vue 3.5 + Nitro `cloudflare-module` / `base-worker`）真实 SSR 演示与同源实测** — 搭建最小可复现 Nuxt 4 前端工程（使用 `ciallo-gen eden --target ts` 经 `http://ciallo.internal` 调用 Ciallo API，覆盖 `useAsyncData` / `unctx` `AsyncLocalStorage` 与 `/_nuxt/*` 预压缩静态资产），使用 `bun` 构建 WinterTC Server Bundle → `ciallo-qjs-pack` 编译为 `rom_data=true` 字节码（或 `--c-out` `.rodata`）→ 在 Native `QjsSsrEngine::from_embedded` 与 JS/Bun `JsNativeModuleEngine` 上双端同源跑通首屏 SSR + 水合载荷校验。
+  - [ ] `TASK-7.2`：**Vinext（React 19 `renderToReadableStream` + `<Suspense>`）真实 SSR 演示与流式同源实测** — 搭建最小可复现 Vinext / React 19 前端工程（包含真实 `<Suspense>` 异步数据边界、`headers()`/`cookies()` `AsyncLocalStorage` 与 `Promise.all` 内调 Ciallo API），构建 WinterTC Server Bundle → `ciallo-qjs-pack` 打包 → 在 Native `QjsSsrEngine::from_embedded` 与 JS/Bun `JsNativeModuleEngine` 上双端同源验证流式分块输出、客户端中途断连 `cancel` 后 `PoolStats.in_use == 0` 以及 SWR/Cookie 防串号。
+  - [ ] `TASK-7.3`：**`wintertc_bootstrap.js` 真实框架兼容补齐与回归单测** — 针对 Nuxt 4（Nitro）与 Vinext（React 19）在 QuickJS-NG 中实测暴露出的 Web API 缺口（例如 `MessageChannel` / `MessagePort`、`TextEncoder.prototype.encodeInto`、`ReadableStream` `byob` / `pipeThrough` 细节、`Response.prototype.clone`、`Headers` 完整迭代协议、`AbortSignal.any` / `AbortSignal.timeout`、只读 `process.env` / `queueMicrotask` 等），在 `packages/ssr-qjs` 补齐宿主加速实现并沉淀为 `packages/ssr-qjs/ssr_qjs_test.mbt` 确定性回归用例（绝不引入重量级 `node:fs`/`node:http` 模拟）。
+  - [ ] `TASK-7.4`：**独立框架 E2E CI Job、性能基线实测与变更集记录** — 在 `.github/workflows/` 增加独立 E2E Job（与主仓纯 MoonBit 3-OS `verify` 解耦，避免拖慢常规 Rust/MoonBit CI），自动执行 `bun install` + Nuxt 4 / Vinext 构建 → `ciallo-qjs-pack` 打包 → Native QuickJS 与 Bun `JsNativeModuleEngine` 端到端断言；记录真实 Nuxt 4 / Vinext 产物的 QuickJS Worker 冷启动与 TTFB 实测数据，并补充 `.changeset/*.md` 与文档更新。
+* **阶段验收门禁（Gate 7）**：
+  * 真实 Nuxt 4 产物与真实 Vinext（React 19 `<Suspense>`）产物均在 Native `QjsSsrEngine::from_embedded`（`rom_data=true`）与 JS/Bun `JsNativeModuleEngine` 双端同源通过端到端渲染、内调 API 与流式取消测试；
+  * `packages/ssr-qjs` 全量单测与 `--deny-warn` 全绿，主仓 3 OS 矩阵 CI 零回归。
 
 ---
 
@@ -705,3 +725,4 @@ pub fn worker_fetch(
 - [x] **`DOD-4` 防串号与防 XSS 安全铁律**：页面 Props 含 `"</script><script>alert(1)</script>"` 时输出 JSON 100% 转义为 `\u003c/script\u003e`；携带 `Cookie`/`Authorization` 或响应含 `Set-Cookie`/`Cache-Control: private` 的请求命中 `Swr` 规则时，共享 `KvStore` 写入次数严格为 `0`。
 - [x] **`DOD-5` 性能基线达标**：`moon bench --target native --release` 实测 `RabbitaPageEngine` 同步直出 `25.51µs < 50µs`、`SsrBundle` SWR 内存 `KvStore` 命中（含路径归一化/`is_api_path`/`match_route_rule`/TTL 新鲜度校验）`16.75µs < 50µs`、`QjsSsrEngine::from_embedded`（`rom_data=true`）单 Worker 冷启动初始化 `926.33µs < 2ms`。
 - [x] **`DOD-6` SDD 与发版治理闭环**：`ADR-017`、`docs/spec/requirements.md`（`REQ-LIFE-06` + `REQ-SSR-01..07`）、各新增公开包 `SKILL.md` 及 `.changeset/*.md` 全部就位，`moonset doctor` 与 `moonset status --verbose` 零异常。
+- [ ] **`DOD-7` 真实框架双端实测闭环（`PHASE-7`）**：真实 **Nuxt 4（Vue 3.5 / Nitro）** 与 **Vinext（React 19 Streaming `<Suspense>`）** 构建产物经 `ciallo-qjs-pack` 打包后，在 Native QuickJS 字节码池与 JS/Bun `JsNativeModuleEngine` 双端同源通过渲染、内调 `http://ciallo.internal` API、流式断连租约归零（`in_use == 0`）及独立 E2E CI 验证。
