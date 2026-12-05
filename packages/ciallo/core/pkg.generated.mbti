@@ -128,8 +128,10 @@ pub fn AppOptions::AppOptions(prefix? : String, debug? : Bool, default_max_body_
 pub struct Context {
   // private fields
 }
+pub fn Context::app(Self) -> App
 pub fn Context::append_header(Self, StringView, StringView) -> Unit
 pub async fn Context::bytes(Self, max_bytes? : Int64) -> Bytes
+pub fn Context::clock(Self) -> &@runtime.Clock
 pub fn Context::cookie(Self, StringView) -> String?
 pub fn Context::cookies(Self) -> Map[String, String]
 pub fn[T : @json.ToJson + @schema.Schema] Context::created(Self, T) -> @http.Response

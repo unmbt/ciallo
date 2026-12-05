@@ -35,7 +35,8 @@
       "unmbt/ciallo-static",
       "unmbt/ciallo-compress",
       "unmbt/ciallo-mcp",
-      "unmbt/ciallo-wasi"
+      "unmbt/ciallo-wasi",
+      "unmbt/ciallo-ssr"
     ]
   ],
   "privatePackages": {

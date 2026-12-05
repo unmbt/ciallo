@@ -52,7 +52,7 @@ AI 智能体在推进本文档中的任一阶段（`PHASE-1` ~ `PHASE-6`）时�
 > AI 智能体在完成对应阶段所有子任务并通过阶段门禁后，同步勾选此处里程碑选框：
 
 - [x] **`PHASE-1`**：前置底座收敛与 `ADR-017` 落盘（修复 `GAP-01` ~ `GAP-05` 全部 5 处深水区隐患）
-- [ ] **`PHASE-2`**：跨三端 SSR 编排核 `packages/ssr`（`unmbt/ciallo-ssr`，Tier 1，`native+js+wasm`）
+- [x] **`PHASE-2`**：跨三端 SSR 编排核 `packages/ssr`（`unmbt/ciallo-ssr`，Tier 1，`native+js+wasm`）
 - [ ] **`PHASE-3`**：纯 MoonBit 原生 SSR 引擎 `packages/ssr-rabbita`（`unmbt/ciallo-ssr-rabbita`，Tier 2，零 QuickJS 三端直出与水合）
 - [ ] **`PHASE-4`**：QuickJS 现代框架 SSR 引擎 `packages/ssr-qjs`（`unmbt/ciallo-ssr-qjs`，Tier 2，`native` 独占租约池与异步微任务泵）
 - [ ] **`PHASE-5`**：单二进制 `.rodata` 字节码与预压缩资产打包 CLI `packages/ssr-qjs/cmd/ciallo-qjs-pack`
@@ -615,11 +615,11 @@ pub fn worker_fetch(
   * [`packages/kit-static/pkg.generated.mbti`](../packages/kit-static/pkg.generated.mbti)、[`packages/data-core/pkg.generated.mbti`](../packages/data-core/pkg.generated.mbti)、[`packages/ciallo/runtime/pkg.generated.mbti`](../packages/ciallo/runtime/pkg.generated.mbti)
   * [`packages/adapter-wasi/component_bridge.mbt`](../packages/adapter-wasi/component_bridge.mbt)
 * **原子任务清单**：
-  - [ ] `TASK-2.1`：**注册模块与落盘 Phase 0 `declare` 契约桩** — 在 `moon.work` 与 `.changeset/config.json` 注册 `packages/ssr`（`unmbt/ciallo-ssr`），创建 `moon.mod`、`moon.pkg` 与 `ssr.mbt` 全部 `declare` 签名，通过 `native`/`js`/`wasm` 三目标桩检查。
-  - [ ] `TASK-2.2`：**实现三段式请求分流与 `SsrRouteRule` 匹配器** — 实现 Stage 1 静态资产短路（委托 `ciallo-static`）、`App::fallback` 挂载、`api_prefixes` 边界守卫（未匹配 API 路径抛 `HttpError::not_found` 产出 RFC 9457 JSON）以及 `Prerender` / `Swr` / `Dynamic` / `Spa` 规则匹配。
-  - [ ] `TASK-2.3`：**实现 `http://ciallo.internal` 零网络内调与递归熔断** — 实现 `loopback_fetch`：自动透传原请求 `Cookie`/`Authorization`、派生子 `traceparent`、递增 `x-ciallo-ssr-depth`，超 `max_loopback_depth` 立即抛 `SsrError::LoopbackDepthExceeded`。
-  - [ ] `TASK-2.4`：**实现带隐私防串号守卫的 SWR 缓存引擎** — 基于 `@runtime.KvStore` + `@ciallo_data.SingleFlight` 实现 SWR：严格执行请求侧（`Cookie`/`Authorization` 未列入 `cache_vary_headers` 旁路）与响应侧（`Set-Cookie`/`private`/`no-store`/非 `200` 旁路）防串号检查；`wait_until` 后台刷新强制包裹 `@async.with_timeout_opt(swr_revalidate_timeout_ms, ...)`。
-  - [ ] `TASK-2.5`：**实现 `DevProxyEngine`、`JsNativeModuleEngine`（`#cfg(target="js")`）与包级 `SKILL.md`** — 完成开发服代理转发、JS 宿主原生 ESM `fetch` 零拷贝桥接（FFI 严守 `FixedArray`/`Bytes` 边界）、黑盒单测 `ssr_test.mbt` 及 `packages/ssr/SKILL.md`。
+  - [x] `TASK-2.1`：**注册模块与落盘 Phase 0 `declare` 契约桩** — 在 `moon.work` 与 `.changeset/config.json` 注册 `packages/ssr`（`unmbt/ciallo-ssr`），创建 `moon.mod`、`moon.pkg` 与 `ssr.mbt` 全部 `declare` 签名，通过 `native`/`js`/`wasm` 三目标桩检查。
+  - [x] `TASK-2.2`：**实现三段式请求分流与 `SsrRouteRule` 匹配器** — 实现 Stage 1 静态资产短路（委托 `ciallo-static`）、`App::fallback` 挂载、`api_prefixes` 边界守卫（未匹配 API 路径抛 `HttpError::not_found` 产出 RFC 9457 JSON）以及 `Prerender` / `Swr` / `Dynamic` / `Spa` 规则匹配。
+  - [x] `TASK-2.3`：**实现 `http://ciallo.internal` 零网络内调与递归熔断** — 实现 `loopback_fetch`：自动透传原请求 `Cookie`/`Authorization`、派生子 `traceparent`、递增 `x-ciallo-ssr-depth`，超 `max_loopback_depth` 立即抛 `SsrError::LoopbackDepthExceeded`。
+  - [x] `TASK-2.4`：**实现带隐私防串号守卫的 SWR 缓存引擎** — 基于 `@runtime.KvStore` + `@ciallo_data.SingleFlight` 实现 SWR：严格执行请求侧（`Cookie`/`Authorization` 未列入 `cache_vary_headers` 旁路）与响应侧（`Set-Cookie`/`private`/`no-store`/非 `200` 旁路）防串号检查；`wait_until` 后台刷新强制包裹 `@async.with_timeout_opt(swr_revalidate_timeout_ms, ...)`。
+  - [x] `TASK-2.5`：**实现 `DevProxyEngine`、`JsNativeModuleEngine`（`#cfg(target="js")`）与包级 `SKILL.md`** — 完成开发服代理转发、JS 宿主原生 ESM `fetch` 零拷贝桥接（FFI 严守 `FixedArray`/`Bytes` 边界）、黑盒单测 `ssr_test.mbt` 及 `packages/ssr/SKILL.md`。
 * **阶段验收门禁（Gate 2）**：
   * `moon -C packages/ssr check --target native --deny-warn`、`--target js --deny-warn`、`--target wasm --deny-warn` 全绿；
   * `moon -C packages/ssr test --target native`、`--target js`、`--target wasm` 全部通过（覆盖防串号旁路、`SingleFlight` 并发合并、4 层递归熔断、API 前缀 404 JSON 保护）；

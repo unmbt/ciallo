@@ -227,6 +227,7 @@ pub async fn App::fetch(
   let mut trace_active = self.has_any_trace_listeners
   let req_start = if trace_active { clock.now_micros() } else { 0L }
   let ctx = Context::new(
+    self,
     req,
     clock,
     env,

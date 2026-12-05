@@ -1,0 +1,89 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-ssr"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/ciallo-static",
+  "unmbt/ciallo/core",
+  "unmbt/ciallo/runtime",
+  "unmbt/webstd/http",
+  "unmbt/webstd/url",
+}
+
+// Values
+
+// Errors
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) suberror SsrError {
+  EngineUnavailable(String)
+  RenderTimeout(timeout_ms~ : Int32)
+  MemoryLimitExceeded(limit_bytes~ : Int64)
+  ScriptException(message~ : String, stack~ : String?)
+  LoopbackDepthExceeded(max_depth~ : Int32)
+  UpstreamFailure(String)
+}
+
+// Types and methods
+pub struct DevProxyEngine {
+  upstream_origin : String
+  client : &@runtime.HttpClient
+}
+pub fn DevProxyEngine::DevProxyEngine(upstream_origin~ : String, client~ : &@runtime.HttpClient) -> Self
+pub impl SsrEngine for DevProxyEngine
+
+pub struct SsrBundle {
+  engine : &SsrEngine
+  assets : &@ciallo-static.AssetSource?
+  kv : &@runtime.KvStore?
+  options : SsrOptions
+  // private fields
+}
+pub fn SsrBundle::SsrBundle(engine~ : &SsrEngine, assets? : &@ciallo-static.AssetSource, kv? : &@runtime.KvStore, options? : SsrOptions) -> Self
+pub impl @core.CapabilityBundle for SsrBundle
+
+pub(all) struct SsrOptions {
+  api_prefixes : Array[String]
+  static_options : @ciallo-static.StaticOptions
+  route_rules : Array[SsrRouteRule]
+  default_mode : SsrRenderMode
+  max_loopback_depth : Int32
+  render_timeout_ms : Int32
+  swr_revalidate_timeout_ms : Int32
+  cache_key_prefix : String
+}
+pub fn SsrOptions::SsrOptions(api_prefixes? : Array[String], static_options? : @ciallo-static.StaticOptions, route_rules? : Array[SsrRouteRule], default_mode? : SsrRenderMode, max_loopback_depth? : Int32, render_timeout_ms? : Int32, swr_revalidate_timeout_ms? : Int32, cache_key_prefix? : String) -> Self
+
+pub struct SsrRenderContext {
+  app_ctx : @core.Context
+  loopback_fetch : async (@http.Request) -> @http.Response raise SsrError
+}
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum SsrRenderMode {
+  Prerender
+  Swr(ttl_secs~ : Int32, stale_while_revalidate_secs~ : Int32)
+  Dynamic
+  Spa(shell_asset~ : String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SsrRouteRule {
+  pattern : @url.UrlPattern
+  mode : SsrRenderMode
+  cache_vary_headers : Array[String]
+}
+pub fn SsrRouteRule::SsrRouteRule(pathname~ : String, mode~ : SsrRenderMode, cache_vary_headers? : Array[String]) -> Self
+pub fn SsrRouteRule::dynamic(String) -> Self
+pub fn SsrRouteRule::prerender(String) -> Self
+pub fn SsrRouteRule::spa(String, shell_asset? : String) -> Self
+pub fn SsrRouteRule::swr(String, ttl_secs~ : Int32, stale_while_revalidate_secs? : Int32, cache_vary_headers? : Array[String]) -> Self
+
+// Type aliases
+
+// Traits
+pub(open) trait SsrEngine {
+  fn engine_name(Self) -> String
+  async fn render(Self, @http.Request, SsrRenderContext) -> @http.Response raise SsrError
+}

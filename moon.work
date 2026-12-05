@@ -26,6 +26,7 @@ members = [
   "./packages/kit-compress",
   "./packages/mcp",
   "./packages/adapter-wasi",
+  "./packages/ssr",
   "./examples/shared-api",
   "./examples/native-server",
   "./examples/cf-worker",

@@ -1,0 +1,35 @@
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/buffer",
+  "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/json",
+  "moonbitlang/core/string",
+  "unmbt/webstd/url",
+  "unmbt/webstd/http",
+  "unmbt/webstd/crypto",
+  "unmbt/ciallo/core",
+  "unmbt/ciallo/runtime",
+  "unmbt/ciallo-static" @static,
+  "unmbt/ciallo-data" @data,
+}
+
+#cfg(target = "js")
+import {
+  "moonbitlang/core/async/js_async",
+}
+
+import {
+  "moonbitlang/core/async",
+  "unmbt/ciallo-ssr" @ssr,
+} for "test"
+
+supported_targets = "-all+native+js+wasm"
+
+options(
+  "allow-experimental-packages": [
+    "moonbitlang/core/async",
+    "moonbitlang/core/async/js_async",
+  ],
+  targets: { "js_engine.mbt": [ "js" ], "js_engine_test.mbt": [ "js" ] },
+)

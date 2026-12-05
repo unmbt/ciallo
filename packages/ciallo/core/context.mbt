@@ -22,6 +22,7 @@ priv enum SseQueueItem {
 ///|
 /// 请求级上下文（内部采用 Unread | Buffered(Bytes, Json?) | StreamConsumed 三态缓存与惰性冷门容器分配）
 pub struct Context {
+  priv app : App
   priv req : @http.Request
   priv mut params : @router.RouteParams?
   priv mut cached_trace_ctx : @runtime.TraceContext?
@@ -54,6 +55,7 @@ pub struct Context {
 
 ///|
 fn Context::new(
+  app : App,
   req : @http.Request,
   trace_clock : &@runtime.Clock,
   env : @runtime.Env,
@@ -63,6 +65,7 @@ fn Context::new(
   default_sse_heartbeat_ms : Int32?,
 ) -> Context {
   {
+    app,
     req,
     params: None,
     cached_trace_ctx: None,
@@ -562,6 +565,18 @@ pub fn Context::env(self : Context) -> @runtime.Env {
 ///|
 pub fn Context::exec_ctx(self : Context) -> @runtime.ExecutionContext {
   self.exec_ctx
+}
+
+///|
+/// Returns the frozen host `App` handling this request (for zero-network in-process loopback dispatch).
+pub fn Context::app(self : Context) -> App {
+  self.app
+}
+
+///|
+/// Returns the host `App` clock (enabling deterministic `FixedClock` in trace child spans and SWR TTL checks).
+pub fn Context::clock(self : Context) -> &@runtime.Clock {
+  self.trace_clock
 }
 
 ///|
