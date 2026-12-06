@@ -30,11 +30,53 @@ let wintertc_bootstrap_js : String =
   #|  });
   #|  delete globalThis.__ciallo_host;
   #|
-  #|  // --- AsyncLocalStorage (strict synchronous restore + per-fetch/timer/stream/Promise propagation) ---
+  #|  // --- AsyncLocalStorage (strict synchronous restore + async-run fallback + snapshot/bind) ---
+  #|  const ALS_EXIT = Symbol("ciallo.als.exit");
   #|  let __alsSnapshot = null;
+  #|  let __alsRunSeq = 1;
+  #|  const __alsWithActiveAsync = new Set();
+  #|
+  #|  function topArmedAsyncStore(als) {
+  #|    const stack = als._activeAsyncStack;
+  #|    for (let i = stack.length - 1; i >= 0; i--) {
+  #|      if (stack[i].armed) return stack[i];
+  #|    }
+  #|    return null;
+  #|  }
+  #|
+  #|  function effectiveAlsSnapshot() {
+  #|    if (__alsWithActiveAsync.size === 0) {
+  #|      return __alsSnapshot;
+  #|    }
+  #|    const merged = new Map();
+  #|    for (const als of __alsWithActiveAsync) {
+  #|      const top = topArmedAsyncStore(als);
+  #|      if (top !== null) {
+  #|        merged.set(als, top.store);
+  #|      }
+  #|    }
+  #|    if (__alsSnapshot) {
+  #|      for (const [k, v] of __alsSnapshot.entries()) {
+  #|        if (v === ALS_EXIT) {
+  #|          merged.delete(k);
+  #|        } else {
+  #|          merged.set(k, v);
+  #|        }
+  #|      }
+  #|    }
+  #|    return merged.size > 0 ? merged : null;
+  #|  }
+  #|
+  #|  function clearAllActiveAsyncAls() {
+  #|    for (const als of __alsWithActiveAsync) {
+  #|      als._activeAsyncStack.length = 0;
+  #|    }
+  #|    __alsWithActiveAsync.clear();
+  #|  }
+  #|
   #|  const _origThen = Promise.prototype.then;
   #|  Promise.prototype.then = function (onFulfilled, onRejected) {
-  #|    const captured = __alsSnapshot;
+  #|    const captured = effectiveAlsSnapshot();
   #|    const wrap = (fn) =>
   #|      typeof fn !== "function"
   #|        ? fn
@@ -51,24 +93,52 @@ let wintertc_bootstrap_js : String =
   #|  };
   #|
   #|  class AsyncLocalStorage {
+  #|    constructor() {
+  #|      this._activeAsyncStack = [];
+  #|    }
   #|    getStore() {
-  #|      return __alsSnapshot ? __alsSnapshot.get(this) : undefined;
+  #|      if (__alsSnapshot && __alsSnapshot.has(this)) {
+  #|        const v = __alsSnapshot.get(this);
+  #|        return v === ALS_EXIT ? undefined : v;
+  #|      }
+  #|      const top = topArmedAsyncStore(this);
+  #|      return top !== null ? top.store : undefined;
   #|    }
   #|    run(store, callback, ...args) {
   #|      const prev = __alsSnapshot;
   #|      const next = new Map(prev || undefined);
   #|      next.set(this, store);
   #|      __alsSnapshot = next;
+  #|      // Queue arming microtask BEFORE invoking callback so it runs strictly
+  #|      // AFTER the synchronous caller returns (preventing sync leak outside run())
+  #|      // and strictly BEFORE any `await` continuation queued inside callback.
+  #|      const token = { id: __alsRunSeq++, store, armed: false };
+  #|      _origThen.call(Promise.resolve(), () => {
+  #|        token.armed = true;
+  #|      });
+  #|      let res;
   #|      try {
-  #|        return callback(...args);
+  #|        res = callback(...args);
   #|      } finally {
   #|        __alsSnapshot = prev;
   #|      }
+  #|      if (res && typeof res.then === "function") {
+  #|        this._activeAsyncStack.push(token);
+  #|        __alsWithActiveAsync.add(this);
+  #|        const als = this;
+  #|        const release = () => {
+  #|          const idx = als._activeAsyncStack.lastIndexOf(token);
+  #|          if (idx !== -1) als._activeAsyncStack.splice(idx, 1);
+  #|          if (als._activeAsyncStack.length === 0) __alsWithActiveAsync.delete(als);
+  #|        };
+  #|        _origThen.call(res, release, release);
+  #|      }
+  #|      return res;
   #|    }
   #|    exit(callback, ...args) {
   #|      const prev = __alsSnapshot;
   #|      const next = new Map(prev || undefined);
-  #|      next.delete(this);
+  #|      next.set(this, ALS_EXIT);
   #|      __alsSnapshot = next;
   #|      try {
   #|        return callback(...args);
@@ -82,11 +152,40 @@ let wintertc_bootstrap_js : String =
   #|      __alsSnapshot = next;
   #|    }
   #|    disable() {
+  #|      this._activeAsyncStack.length = 0;
+  #|      __alsWithActiveAsync.delete(this);
   #|      if (__alsSnapshot) {
   #|        const next = new Map(__alsSnapshot);
-  #|        next.delete(this);
+  #|        next.set(this, ALS_EXIT);
   #|        __alsSnapshot = next;
   #|      }
+  #|    }
+  #|    static snapshot() {
+  #|      const captured = effectiveAlsSnapshot();
+  #|      return function runInSnapshot(fn, ...args) {
+  #|        const prev = __alsSnapshot;
+  #|        __alsSnapshot = captured;
+  #|        try {
+  #|          return fn(...args);
+  #|        } finally {
+  #|          __alsSnapshot = prev;
+  #|        }
+  #|      };
+  #|    }
+  #|    static bind(fn) {
+  #|      if (typeof fn !== "function") {
+  #|        throw new TypeError("AsyncLocalStorage.bind requires a function");
+  #|      }
+  #|      const captured = effectiveAlsSnapshot();
+  #|      return function (...args) {
+  #|        const prev = __alsSnapshot;
+  #|        __alsSnapshot = captured;
+  #|        try {
+  #|          return fn.apply(this, args);
+  #|        } finally {
+  #|          __alsSnapshot = prev;
+  #|        }
+  #|      };
   #|    }
   #|  }
   #|  Object.defineProperty(globalThis, "__ciallo_als_class", {
@@ -95,13 +194,88 @@ let wintertc_bootstrap_js : String =
   #|    configurable: false,
   #|    enumerable: false,
   #|  });
+  #|  globalThis.AsyncLocalStorage = AsyncLocalStorage;
+  #|
+  #|  // --- DOMException / Event / EventTarget ---
+  #|  class DOMException extends Error {
+  #|    constructor(message = "", name = "Error") {
+  #|      super(String(message));
+  #|      this.name = String(name);
+  #|    }
+  #|  }
+  #|  globalThis.DOMException = DOMException;
+  #|
+  #|  class Event {
+  #|    constructor(type, init = {}) {
+  #|      this.type = String(type);
+  #|      this.bubbles = Boolean(init && init.bubbles);
+  #|      this.cancelable = Boolean(init && init.cancelable);
+  #|      this.defaultPrevented = false;
+  #|      this.target = null;
+  #|      this.currentTarget = null;
+  #|      this.timeStamp = host.now_ms();
+  #|    }
+  #|    preventDefault() {
+  #|      if (this.cancelable) this.defaultPrevented = true;
+  #|    }
+  #|    stopPropagation() {}
+  #|    stopImmediatePropagation() {
+  #|      this._stoppedImmediate = true;
+  #|    }
+  #|  }
+  #|  globalThis.Event = Event;
+  #|
+  #|  class EventTarget {
+  #|    constructor() {
+  #|      this._etListeners = new Map();
+  #|    }
+  #|    addEventListener(type, listener, options) {
+  #|      if (typeof listener !== "function") return;
+  #|      const t = String(type);
+  #|      let list = this._etListeners.get(t);
+  #|      if (!list) {
+  #|        list = [];
+  #|        this._etListeners.set(t, list);
+  #|      }
+  #|      const once = Boolean(options && typeof options === "object" && options.once);
+  #|      for (const item of list) {
+  #|        if (item.listener === listener) return;
+  #|      }
+  #|      list.push({ listener, once });
+  #|    }
+  #|    removeEventListener(type, listener) {
+  #|      const t = String(type);
+  #|      const list = this._etListeners.get(t);
+  #|      if (!list) return;
+  #|      const next = list.filter((item) => item.listener !== listener);
+  #|      if (next.length === 0) this._etListeners.delete(t);
+  #|      else this._etListeners.set(t, next);
+  #|    }
+  #|    dispatchEvent(event) {
+  #|      if (!event || typeof event.type !== "string") {
+  #|        throw new TypeError("dispatchEvent requires an Event");
+  #|      }
+  #|      event.target = this;
+  #|      event.currentTarget = this;
+  #|      const list = this._etListeners.get(event.type);
+  #|      if (list) {
+  #|        for (const item of list.slice()) {
+  #|          if (item.once) this.removeEventListener(event.type, item.listener);
+  #|          item.listener.call(this, event);
+  #|          if (event._stoppedImmediate) break;
+  #|        }
+  #|      }
+  #|      return !event.defaultPrevented;
+  #|    }
+  #|  }
+  #|  globalThis.EventTarget = EventTarget;
   #|
   #|  // --- Microtask & Host-Pumped Timers (bounded to prevent timer-flood DoS) ---
   #|  globalThis.queueMicrotask = function queueMicrotask(fn) {
   #|    if (typeof fn !== "function") {
   #|      throw new TypeError("queueMicrotask requires a function");
   #|    }
-  #|    const captured = __alsSnapshot;
+  #|    const captured = effectiveAlsSnapshot();
   #|    Promise.resolve().then(() => {
   #|      const prev = __alsSnapshot;
   #|      __alsSnapshot = captured;
@@ -116,9 +290,9 @@ let wintertc_bootstrap_js : String =
   #|  const MAX_TIMERS = 1024;
   #|  let __nextTimerId = 1;
   #|  const __timers = new Map();
-  #|  globalThis.setTimeout = function setTimeout(fn, delay, ...args) {
+  #|  function scheduleTimer(fn, delay, args, repeat) {
   #|    if (typeof fn !== "function") {
-  #|      throw new TypeError("setTimeout callback must be a function");
+  #|      throw new TypeError("Timer callback must be a function");
   #|    }
   #|    if (__timers.size >= MAX_TIMERS) {
   #|      throw new RangeError("Too many active timers in SSR request");
@@ -126,11 +300,112 @@ let wintertc_bootstrap_js : String =
   #|    const id = __nextTimerId++;
   #|    const ms = Math.max(0, Number(delay) || 0);
   #|    const dueAt = host.now_ms() + ms;
-  #|    __timers.set(id, { id, fn, args, dueAt, als: __alsSnapshot });
+  #|    __timers.set(id, { id, fn, args, dueAt, intervalMs: repeat ? Math.max(1, ms) : 0, als: effectiveAlsSnapshot() });
   #|    return id;
+  #|  }
+  #|  globalThis.setTimeout = function setTimeout(fn, delay, ...args) {
+  #|    return scheduleTimer(fn, delay, args, false);
   #|  };
   #|  globalThis.clearTimeout = function clearTimeout(id) {
   #|    __timers.delete(id);
+  #|  };
+  #|  globalThis.setInterval = function setInterval(fn, delay, ...args) {
+  #|    return scheduleTimer(fn, delay, args, true);
+  #|  };
+  #|  globalThis.clearInterval = function clearInterval(id) {
+  #|    __timers.delete(id);
+  #|  };
+  #|  globalThis.setImmediate = function setImmediate(fn, ...args) {
+  #|    return scheduleTimer(fn, 0, args, false);
+  #|  };
+  #|  globalThis.clearImmediate = function clearImmediate(id) {
+  #|    __timers.delete(id);
+  #|  };
+  #|
+  #|  // --- MessageChannel / MessagePort (macrotask yielding for React 19 scheduler / RSC) ---
+  #|  class MessagePort extends EventTarget {
+  #|    constructor() {
+  #|      super();
+  #|      this._peer = null;
+  #|      this._closed = false;
+  #|      this._started = false;
+  #|      this._onmessage = null;
+  #|      this._pendingMessages = [];
+  #|    }
+  #|    get onmessage() {
+  #|      return this._onmessage;
+  #|    }
+  #|    set onmessage(fn) {
+  #|      this._onmessage = typeof fn === "function" ? fn : null;
+  #|      if (this._onmessage) this.start();
+  #|    }
+  #|    start() {
+  #|      if (this._started || this._closed) return;
+  #|      this._started = true;
+  #|      while (this._pendingMessages.length > 0 && !this._closed) {
+  #|        const item = this._pendingMessages.shift();
+  #|        this._scheduleDeliver(item.data, item.als);
+  #|      }
+  #|    }
+  #|    close() {
+  #|      this._closed = true;
+  #|      this._pendingMessages.length = 0;
+  #|      this._peer = null;
+  #|    }
+  #|    _scheduleDeliver(data, capturedAls) {
+  #|      const target = this;
+  #|      const prev = __alsSnapshot;
+  #|      __alsSnapshot = capturedAls;
+  #|      try {
+  #|        globalThis.setTimeout(() => {
+  #|          if (target._closed) return;
+  #|          const evt = new Event("message");
+  #|          evt.data = data;
+  #|          evt.ports = [];
+  #|          if (typeof target._onmessage === "function") {
+  #|            target._onmessage.call(target, evt);
+  #|          }
+  #|          target.dispatchEvent(evt);
+  #|        }, 0);
+  #|      } finally {
+  #|        __alsSnapshot = prev;
+  #|      }
+  #|    }
+  #|    postMessage(data) {
+  #|      if (this._closed || !this._peer || this._peer._closed) return;
+  #|      const peer = this._peer;
+  #|      const capturedAls = effectiveAlsSnapshot();
+  #|      if (peer._started || typeof peer._onmessage === "function" || peer._etListeners.has("message")) {
+  #|        peer._started = true;
+  #|        peer._scheduleDeliver(data, capturedAls);
+  #|      } else {
+  #|        peer._pendingMessages.push({ data, als: capturedAls });
+  #|      }
+  #|    }
+  #|  }
+  #|  class MessageChannel {
+  #|    constructor() {
+  #|      this.port1 = new MessagePort();
+  #|      this.port2 = new MessagePort();
+  #|      this.port1._peer = this.port2;
+  #|      this.port2._peer = this.port1;
+  #|    }
+  #|  }
+  #|  globalThis.MessagePort = MessagePort;
+  #|  globalThis.MessageChannel = MessageChannel;
+  #|
+  #|  // --- Minimal Read-Only process shim (for NODE_ENV / nextTick checks in React/Next/Nuxt) ---
+  #|  const readonlyEnv = Object.freeze({ NODE_ENV: "production" });
+  #|  globalThis.process = {
+  #|    env: readonlyEnv,
+  #|    versions: Object.freeze({}),
+  #|    platform: "wintertc",
+  #|    cwd() {
+  #|      return "/";
+  #|    },
+  #|    nextTick(fn, ...args) {
+  #|      globalThis.queueMicrotask(() => fn(...args));
+  #|    },
   #|  };
   #|
   #|  // --- TextEncoder / TextDecoder ---
@@ -153,11 +428,82 @@ let wintertc_bootstrap_js : String =
   #|      return host.utf8_encode(String(input));
   #|    }
   #|    encodeInto(source, destination) {
-  #|      const encoded = host.utf8_encode(String(source));
-  #|      const written = Math.min(encoded.byteLength, destination.byteLength);
-  #|      destination.set(encoded.subarray(0, written));
-  #|      return { read: source.length, written };
+  #|      if (!(destination instanceof Uint8Array)) {
+  #|        throw new TypeError("TextEncoder.encodeInto requires a Uint8Array destination");
+  #|      }
+  #|      const str = String(source);
+  #|      const maxBytes = destination.byteLength;
+  #|      let read = 0;
+  #|      let written = 0;
+  #|      const len = str.length;
+  #|      while (read < len) {
+  #|        let code = str.charCodeAt(read);
+  #|        let cp = code;
+  #|        let units = 1;
+  #|        if (code >= 0xd800 && code <= 0xdbff) {
+  #|          if (read + 1 < len) {
+  #|            const lo = str.charCodeAt(read + 1);
+  #|            if (lo >= 0xdc00 && lo <= 0xdfff) {
+  #|              cp = 0x10000 + ((code - 0xd800) << 10) + (lo - 0xdc00);
+  #|              units = 2;
+  #|            } else {
+  #|              cp = 0xfffd;
+  #|            }
+  #|          } else {
+  #|            cp = 0xfffd;
+  #|          }
+  #|        } else if (code >= 0xdc00 && code <= 0xdfff) {
+  #|          cp = 0xfffd;
+  #|        }
+  #|        let need = 1;
+  #|        if (cp <= 0x7f) need = 1;
+  #|        else if (cp <= 0x7ff) need = 2;
+  #|        else if (cp <= 0xffff) need = 3;
+  #|        else need = 4;
+  #|        if (written + need > maxBytes) break;
+  #|        if (need === 1) {
+  #|          destination[written++] = cp;
+  #|        } else if (need === 2) {
+  #|          destination[written++] = 0xc0 | (cp >> 6);
+  #|          destination[written++] = 0x80 | (cp & 0x3f);
+  #|        } else if (need === 3) {
+  #|          destination[written++] = 0xe0 | (cp >> 12);
+  #|          destination[written++] = 0x80 | ((cp >> 6) & 0x3f);
+  #|          destination[written++] = 0x80 | (cp & 0x3f);
+  #|        } else {
+  #|          destination[written++] = 0xf0 | (cp >> 18);
+  #|          destination[written++] = 0x80 | ((cp >> 12) & 0x3f);
+  #|          destination[written++] = 0x80 | ((cp >> 6) & 0x3f);
+  #|          destination[written++] = 0x80 | (cp & 0x3f);
+  #|        }
+  #|        read += units;
+  #|      }
+  #|      return { read, written };
   #|    }
+  #|  }
+  #|
+  #|  function splitIncompleteUtf8Tail(bytes) {
+  #|    const len = bytes.byteLength;
+  #|    if (len === 0) return [bytes, null];
+  #|    let i = len - 1;
+  #|    let cont = 0;
+  #|    while (i >= 0 && cont < 3 && (bytes[i] & 0xc0) === 0x80) {
+  #|      i--;
+  #|      cont++;
+  #|    }
+  #|    if (i < 0) return [bytes, null];
+  #|    const lead = bytes[i];
+  #|    let expected = 1;
+  #|    if ((lead & 0x80) === 0x00) expected = 1;
+  #|    else if ((lead & 0xe0) === 0xc0) expected = 2;
+  #|    else if ((lead & 0xf0) === 0xe0) expected = 3;
+  #|    else if ((lead & 0xf8) === 0xf0) expected = 4;
+  #|    else return [bytes, null];
+  #|    const available = len - i;
+  #|    if (available < expected) {
+  #|      return [bytes.subarray(0, i), bytes.slice(i)];
+  #|    }
+  #|    return [bytes, null];
   #|  }
   #|
   #|  class TextDecoder {
@@ -169,13 +515,34 @@ let wintertc_bootstrap_js : String =
   #|      this.encoding = "utf-8";
   #|      this.fatal = Boolean(options && options.fatal);
   #|      this.ignoreBOM = Boolean(options && options.ignoreBOM);
+  #|      this._pending = null;
+  #|      this._bomSeen = false;
   #|    }
-  #|    decode(input) {
-  #|      if (input == null) return "";
-  #|      const bytes = toUint8Array(input);
-  #|      let text = host.utf8_decode(bytes, this.fatal);
-  #|      if (!this.ignoreBOM && text.charCodeAt(0) === 0xfeff) {
-  #|        text = text.slice(1);
+  #|    decode(input, options) {
+  #|      const streaming = Boolean(options && options.stream);
+  #|      let bytes = input == null ? new Uint8Array(0) : toUint8Array(input);
+  #|      if (this._pending && this._pending.byteLength > 0) {
+  #|        const merged = new Uint8Array(this._pending.byteLength + bytes.byteLength);
+  #|        merged.set(this._pending, 0);
+  #|        merged.set(bytes, this._pending.byteLength);
+  #|        bytes = merged;
+  #|        this._pending = null;
+  #|      }
+  #|      if (streaming && bytes.byteLength > 0) {
+  #|        const [complete, tail] = splitIncompleteUtf8Tail(bytes);
+  #|        bytes = complete;
+  #|        this._pending = tail;
+  #|      }
+  #|      let text = bytes.byteLength > 0 ? host.utf8_decode(bytes, this.fatal) : "";
+  #|      if (!this._bomSeen && text.length > 0) {
+  #|        this._bomSeen = true;
+  #|        if (!this.ignoreBOM && text.charCodeAt(0) === 0xfeff) {
+  #|          text = text.slice(1);
+  #|        }
+  #|      }
+  #|      if (!streaming) {
+  #|        this._pending = null;
+  #|        this._bomSeen = false;
   #|      }
   #|      return text;
   #|    }
@@ -424,6 +791,20 @@ let wintertc_bootstrap_js : String =
   #|    toJSON() {
   #|      return this.href;
   #|    }
+  #|    get username() {
+  #|      return "";
+  #|    }
+  #|    get password() {
+  #|      return "";
+  #|    }
+  #|    static canParse(url, base) {
+  #|      try {
+  #|        new URL(url, base);
+  #|        return true;
+  #|      } catch (_) {
+  #|        return false;
+  #|      }
+  #|    }
   #|  }
   #|  globalThis.URLSearchParams = URLSearchParams;
   #|  globalThis.URL = URL;
@@ -438,6 +819,12 @@ let wintertc_bootstrap_js : String =
   #|      } else if (Array.isArray(init)) {
   #|        for (const pair of init) {
   #|          if (Array.isArray(pair) && pair.length >= 2) {
+  #|            this.append(pair[0], pair[1]);
+  #|          }
+  #|        }
+  #|      } else if (init && typeof init[Symbol.iterator] === "function") {
+  #|        for (const pair of init) {
+  #|          if (pair && pair.length >= 2) {
   #|            this.append(pair[0], pair[1]);
   #|          }
   #|        }
@@ -516,20 +903,12 @@ let wintertc_bootstrap_js : String =
   #|  globalThis.Headers = Headers;
   #|
   #|  // --- AbortSignal / AbortController ---
-  #|  class AbortSignal {
+  #|  class AbortSignal extends EventTarget {
   #|    constructor() {
+  #|      super();
   #|      this.aborted = false;
   #|      this.reason = undefined;
   #|      this.onabort = null;
-  #|      this._listeners = new Set();
-  #|    }
-  #|    addEventListener(type, listener) {
-  #|      if (type === "abort" && typeof listener === "function") {
-  #|        this._listeners.add(listener);
-  #|      }
-  #|    }
-  #|    removeEventListener(type, listener) {
-  #|      if (type === "abort") this._listeners.delete(listener);
   #|    }
   #|    throwIfAborted() {
   #|      if (this.aborted) throw this.reason;
@@ -538,24 +917,50 @@ let wintertc_bootstrap_js : String =
   #|      if (this.aborted) return;
   #|      this.aborted = true;
   #|      this.reason =
-  #|        reason !== undefined ? reason : new Error("AbortError: The operation was aborted");
-  #|      const evt = { type: "abort", target: this };
+  #|        reason !== undefined ? reason : new DOMException("The operation was aborted.", "AbortError");
+  #|      const evt = new Event("abort");
+  #|      evt.target = this;
   #|      if (typeof this.onabort === "function") {
   #|        try {
   #|          this.onabort(evt);
   #|        } catch (_) {}
   #|      }
-  #|      for (const fn of Array.from(this._listeners)) {
-  #|        try {
-  #|          fn.call(this, evt);
-  #|        } catch (_) {}
-  #|      }
-  #|      this._listeners.clear();
+  #|      try {
+  #|        this.dispatchEvent(evt);
+  #|      } catch (_) {}
+  #|      this._etListeners.delete("abort");
   #|    }
   #|    static abort(reason) {
   #|      const sig = new AbortSignal();
   #|      sig._triggerAbort(reason);
   #|      return sig;
+  #|    }
+  #|    static timeout(ms) {
+  #|      const sig = new AbortSignal();
+  #|      globalThis.setTimeout(() => {
+  #|        sig._triggerAbort(new DOMException("The operation timed out.", "TimeoutError"));
+  #|      }, Math.max(0, Number(ms) || 0));
+  #|      return sig;
+  #|    }
+  #|    static any(signals) {
+  #|      const out = new AbortSignal();
+  #|      const list = Array.from(signals || []);
+  #|      for (const s of list) {
+  #|        if (s && s.aborted) {
+  #|          out._triggerAbort(s.reason);
+  #|          return out;
+  #|        }
+  #|      }
+  #|      for (const s of list) {
+  #|        if (s && typeof s.addEventListener === "function") {
+  #|          s.addEventListener(
+  #|            "abort",
+  #|            () => out._triggerAbort(s.reason),
+  #|            { once: true }
+  #|          );
+  #|        }
+  #|      }
+  #|      return out;
   #|    }
   #|  }
   #|
@@ -607,29 +1012,104 @@ let wintertc_bootstrap_js : String =
   #|    }
   #|  }
   #|
+  #|  class ReadableStreamBYOBReader {
+  #|    constructor(stream) {
+  #|      if (stream.locked) {
+  #|        throw new TypeError("ReadableStream is already locked to a reader");
+  #|      }
+  #|      this._stream = stream;
+  #|      stream._reader = this;
+  #|      this.closed = new Promise((resolve, reject) => {
+  #|        this._resolveClosed = resolve;
+  #|        this._rejectClosed = reject;
+  #|      });
+  #|      this.closed.catch(() => {});
+  #|      if (stream._state === "closed") {
+  #|        this._resolveClosed();
+  #|      } else if (stream._state === "errored") {
+  #|        this._rejectClosed(stream._storedError);
+  #|      }
+  #|    }
+  #|    async read(view) {
+  #|      if (!this._stream) {
+  #|        throw new TypeError("Reader lock has been released");
+  #|      }
+  #|      if (!ArrayBuffer.isView(view) || view.byteLength === 0) {
+  #|        throw new TypeError("BYOB read requires a non-empty ArrayBufferView");
+  #|      }
+  #|      const res = await this._stream._read(view);
+  #|      if (res.done) {
+  #|        const Ctor = view.constructor;
+  #|        return { value: new Ctor(view.buffer, view.byteOffset, 0), done: true };
+  #|      }
+  #|      if (res.value === view || (res.value && res.value.buffer === view.buffer)) {
+  #|        return res;
+  #|      }
+  #|      const src = toUint8Array(res.value);
+  #|      const dst = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  #|      const n = Math.min(src.byteLength, dst.byteLength);
+  #|      dst.set(src.subarray(0, n));
+  #|      if (src.byteLength > n) {
+  #|        this._stream._queue.unshift(src.subarray(n));
+  #|      }
+  #|      const Ctor = view.constructor;
+  #|      const elemSize = Ctor.BYTES_PER_ELEMENT || 1;
+  #|      return { value: new Ctor(view.buffer, view.byteOffset, Math.floor(n / elemSize)), done: false };
+  #|    }
+  #|    cancel(reason) {
+  #|      if (!this._stream) return Promise.resolve();
+  #|      return this._stream._cancel(reason);
+  #|    }
+  #|    releaseLock() {
+  #|      if (this._stream) {
+  #|        this._stream._reader = null;
+  #|        this._stream = null;
+  #|      }
+  #|    }
+  #|  }
+  #|
   #|  class ReadableStream {
-  #|    constructor(underlyingSource = {}) {
+  #|    constructor(underlyingSource = {}, strategy = {}) {
   #|      this._source = underlyingSource || {};
-  #|      this._als = __alsSnapshot;
+  #|      this._isByteStream = this._source.type === "bytes";
+  #|      this._highWaterMark =
+  #|        strategy && typeof strategy.highWaterMark === "number"
+  #|          ? strategy.highWaterMark
+  #|          : this._isByteStream
+  #|            ? 0
+  #|            : 1;
+  #|      this._als = effectiveAlsSnapshot();
   #|      this._queue = [];
   #|      this._pendingReads = [];
   #|      this._state = "readable";
   #|      this._storedError = undefined;
   #|      this._reader = null;
+  #|      this._started = false;
   #|      this._pulling = false;
+  #|      this._pullAgain = false;
+  #|      this._byobRequest = null;
   #|      const self = this;
   #|      this._controller = {
+  #|        get byobRequest() {
+  #|          return self._byobRequest;
+  #|        },
   #|        get desiredSize() {
   #|          if (self._state === "errored") return null;
   #|          if (self._state === "closed") return 0;
-  #|          return Math.max(0, 1 - self._queue.length);
+  #|          return self._highWaterMark - self._queue.length;
   #|        },
   #|        enqueue(chunk) {
   #|          if (self._state !== "readable") return;
-  #|          const norm = chunk instanceof Uint8Array ? chunk : toUint8Array(chunk);
+  #|          const norm = self._isByteStream
+  #|            ? (chunk instanceof Uint8Array ? chunk : toUint8Array(chunk))
+  #|            : chunk;
   #|          if (self._pendingReads.length > 0) {
-  #|            const { resolve } = self._pendingReads.shift();
-  #|            resolve({ value: norm, done: false });
+  #|            const pending = self._pendingReads.shift();
+  #|            self._byobRequest = null;
+  #|            pending.resolve({ value: norm, done: false });
+  #|            if (self._pendingReads.length > 0) {
+  #|              self._callPullIfNeeded();
+  #|            }
   #|          } else {
   #|            self._queue.push(norm);
   #|          }
@@ -637,6 +1117,7 @@ let wintertc_bootstrap_js : String =
   #|        close() {
   #|          if (self._state !== "readable") return;
   #|          self._state = "closed";
+  #|          self._byobRequest = null;
   #|          while (self._pendingReads.length > 0) {
   #|            const { resolve } = self._pendingReads.shift();
   #|            resolve({ value: undefined, done: true });
@@ -647,6 +1128,7 @@ let wintertc_bootstrap_js : String =
   #|          if (self._state !== "readable") return;
   #|          self._state = "errored";
   #|          self._storedError = err;
+  #|          self._byobRequest = null;
   #|          self._queue = [];
   #|          while (self._pendingReads.length > 0) {
   #|            const { reject } = self._pendingReads.shift();
@@ -655,26 +1137,83 @@ let wintertc_bootstrap_js : String =
   #|          if (self._reader) self._reader._rejectClosed(err);
   #|        },
   #|      };
+  #|      const onStarted = () => {
+  #|        this._started = true;
+  #|        this._callPullIfNeeded();
+  #|      };
   #|      if (typeof this._source.start === "function") {
   #|        try {
   #|          const res = this._source.start(this._controller);
   #|          if (res && typeof res.then === "function") {
-  #|            res.catch((err) => this._controller.error(err));
+  #|            res.then(onStarted, (err) => this._controller.error(err));
+  #|          } else {
+  #|            onStarted();
   #|          }
   #|        } catch (err) {
   #|          this._controller.error(err);
   #|        }
+  #|      } else {
+  #|        onStarted();
   #|      }
+  #|    }
+  #|    _shouldCallPull() {
+  #|      if (this._state !== "readable") return false;
+  #|      if (!this._started) return false;
+  #|      if (typeof this._source.pull !== "function") return false;
+  #|      if (this._pendingReads.length > 0) return true;
+  #|      return this._controller.desiredSize > 0;
+  #|    }
+  #|    _callPullIfNeeded() {
+  #|      if (!this._shouldCallPull()) return;
+  #|      if (this._pulling) {
+  #|        this._pullAgain = true;
+  #|        return;
+  #|      }
+  #|      this._pulling = true;
+  #|      const capturedAls = this._als;
+  #|      Promise.resolve()
+  #|        .then(() => {
+  #|          if (this._state !== "readable") return;
+  #|          const prev = __alsSnapshot;
+  #|          __alsSnapshot = capturedAls;
+  #|          try {
+  #|            return this._source.pull(this._controller);
+  #|          } finally {
+  #|            __alsSnapshot = prev;
+  #|          }
+  #|        })
+  #|        .then(
+  #|          () => {
+  #|            this._pulling = false;
+  #|            if (this._pullAgain) {
+  #|              this._pullAgain = false;
+  #|              this._callPullIfNeeded();
+  #|            }
+  #|          },
+  #|          (err) => {
+  #|            this._pulling = false;
+  #|            this._pullAgain = false;
+  #|            this._controller.error(err);
+  #|          }
+  #|        );
   #|    }
   #|    get locked() {
   #|      return this._reader !== null;
   #|    }
-  #|    getReader() {
+  #|    getReader(options) {
+  #|      if (options && options.mode === "byob") {
+  #|        if (!this._isByteStream) {
+  #|          throw new TypeError("BYOB reader requires a byte ReadableStream");
+  #|        }
+  #|        return new ReadableStreamBYOBReader(this);
+  #|      }
   #|      return new ReadableStreamDefaultReader(this);
   #|    }
-  #|    _read() {
+  #|    _read(byobView) {
   #|      if (this._queue.length > 0) {
-  #|        return Promise.resolve({ value: this._queue.shift(), done: false });
+  #|        const value = this._queue.shift();
+  #|        this._callPullIfNeeded();
+  #|        return Promise.resolve({ value, done: false });
   #|      }
   #|      if (this._state === "closed") {
   #|        return Promise.resolve({ value: undefined, done: true });
@@ -685,29 +1224,41 @@ let wintertc_bootstrap_js : String =
   #|      const p = new Promise((resolve, reject) => {
   #|        this._pendingReads.push({ resolve, reject });
   #|      });
-  #|      if (typeof this._source.pull === "function" && !this._pulling) {
-  #|        this._pulling = true;
-  #|        const capturedAls = this._als;
-  #|        Promise.resolve()
-  #|          .then(() => {
-  #|            const prev = __alsSnapshot;
-  #|            __alsSnapshot = capturedAls;
-  #|            try {
-  #|              return this._source.pull(this._controller);
-  #|            } finally {
-  #|              __alsSnapshot = prev;
+  #|      if (this._isByteStream && byobView) {
+  #|        const self = this;
+  #|        this._byobRequest = {
+  #|          view: byobView,
+  #|          respond(bytesWritten) {
+  #|            const n = Number(bytesWritten) | 0;
+  #|            const Ctor = byobView.constructor;
+  #|            const elemSize = Ctor.BYTES_PER_ELEMENT || 1;
+  #|            const slice = new Ctor(byobView.buffer, byobView.byteOffset, Math.floor(n / elemSize));
+  #|            self._byobRequest = null;
+  #|            if (self._pendingReads.length > 0) {
+  #|              const pending = self._pendingReads.shift();
+  #|              pending.resolve({ value: slice, done: false });
+  #|            } else {
+  #|              self._queue.push(slice);
   #|            }
-  #|          })
-  #|          .catch((err) => this._controller.error(err))
-  #|          .finally(() => {
-  #|            this._pulling = false;
-  #|          });
+  #|          },
+  #|          respondWithNewView(newView) {
+  #|            self._byobRequest = null;
+  #|            if (self._pendingReads.length > 0) {
+  #|              const pending = self._pendingReads.shift();
+  #|              pending.resolve({ value: newView, done: false });
+  #|            } else {
+  #|              self._queue.push(newView);
+  #|            }
+  #|          },
+  #|        };
   #|      }
+  #|      this._callPullIfNeeded();
   #|      return p;
   #|    }
   #|    _cancel(reason) {
   #|      if (this._state !== "readable") return Promise.resolve();
   #|      this._state = "closed";
+  #|      this._byobRequest = null;
   #|      this._queue = [];
   #|      while (this._pendingReads.length > 0) {
   #|        const { resolve } = this._pendingReads.shift();
@@ -730,22 +1281,104 @@ let wintertc_bootstrap_js : String =
   #|    cancel(reason) {
   #|      return this._cancel(reason);
   #|    }
-  #|    pipeThrough(transform) {
-  #|      this.pipeTo(transform.writable).catch(() => {});
+  #|    tee() {
+  #|      const reader = this.getReader();
+  #|      let reading = false;
+  #|      let closed = false;
+  #|      let canceled1 = false;
+  #|      let canceled2 = false;
+  #|      let reason1;
+  #|      let reason2;
+  #|      let c1;
+  #|      let c2;
+  #|      let resolveCancel;
+  #|      let rejectCancel;
+  #|      const cancelPromise = new Promise((res, rej) => {
+  #|        resolveCancel = res;
+  #|        rejectCancel = rej;
+  #|      });
+  #|      cancelPromise.catch(() => {});
+  #|      function pullAlgorithm() {
+  #|        if (reading || closed) return Promise.resolve();
+  #|        reading = true;
+  #|        return reader.read().then(
+  #|          ({ value, done }) => {
+  #|            reading = false;
+  #|            if (done) {
+  #|              closed = true;
+  #|              if (!canceled1) c1.close();
+  #|              if (!canceled2) c2.close();
+  #|              resolveCancel();
+  #|              return;
+  #|            }
+  #|            const chunk1 = value instanceof Uint8Array ? value.slice() : value;
+  #|            const chunk2 = value instanceof Uint8Array ? value.slice() : value;
+  #|            if (!canceled1) c1.enqueue(chunk1);
+  #|            if (!canceled2) c2.enqueue(chunk2);
+  #|          },
+  #|          (err) => {
+  #|            reading = false;
+  #|            closed = true;
+  #|            if (!canceled1) c1.error(err);
+  #|            if (!canceled2) c2.error(err);
+  #|            rejectCancel(err);
+  #|          }
+  #|        );
+  #|      }
+  #|      const branch1 = new ReadableStream({
+  #|        start(c) { c1 = c; },
+  #|        pull() { return pullAlgorithm(); },
+  #|        cancel(reason) {
+  #|          canceled1 = true;
+  #|          reason1 = reason;
+  #|          if (canceled2) {
+  #|            reader.cancel([reason1, reason2]).then(resolveCancel, rejectCancel);
+  #|          }
+  #|          return cancelPromise;
+  #|        },
+  #|      });
+  #|      const branch2 = new ReadableStream({
+  #|        start(c) { c2 = c; },
+  #|        pull() { return pullAlgorithm(); },
+  #|        cancel(reason) {
+  #|          canceled2 = true;
+  #|          reason2 = reason;
+  #|          if (canceled1) {
+  #|            reader.cancel([reason1, reason2]).then(resolveCancel, rejectCancel);
+  #|          }
+  #|          return cancelPromise;
+  #|        },
+  #|      });
+  #|      return [branch1, branch2];
+  #|    }
+  #|    pipeThrough(transform, options) {
+  #|      this.pipeTo(transform.writable, options).catch(() => {});
   #|      return transform.readable;
   #|    }
-  #|    async pipeTo(writable) {
+  #|    async pipeTo(writable, options = {}) {
+  #|      const signal = options && options.signal;
+  #|      const preventClose = Boolean(options && options.preventClose);
+  #|      const preventAbort = Boolean(options && options.preventAbort);
+  #|      const preventCancel = Boolean(options && options.preventCancel);
+  #|      if (signal && signal.aborted) {
+  #|        const reason = signal.reason;
+  #|        if (!preventAbort) await writable.abort(reason).catch(() => {});
+  #|        if (!preventCancel) await this.cancel(reason).catch(() => {});
+  #|        throw reason;
+  #|      }
   #|      const reader = this.getReader();
   #|      const writer = writable.getWriter();
   #|      try {
   #|        while (true) {
+  #|          if (signal && signal.aborted) throw signal.reason;
   #|          const { done, value } = await reader.read();
   #|          if (done) break;
   #|          await writer.write(value);
   #|        }
-  #|        await writer.close();
+  #|        if (!preventClose) await writer.close();
   #|      } catch (err) {
-  #|        await writer.abort(err);
+  #|        if (!preventAbort) await writer.abort(err).catch(() => {});
+  #|        if (!preventCancel) await reader.cancel(err).catch(() => {});
   #|        throw err;
   #|      } finally {
   #|        reader.releaseLock();
@@ -774,11 +1407,18 @@ let wintertc_bootstrap_js : String =
   #|    get locked() {
   #|      return this._locked;
   #|    }
+  #|    abort(reason) {
+  #|      return typeof this._sink.abort === "function"
+  #|        ? Promise.resolve(this._sink.abort(reason))
+  #|        : Promise.resolve();
+  #|    }
   #|    getWriter() {
   #|      if (this._locked) throw new TypeError("WritableStream is locked");
   #|      this._locked = true;
   #|      const self = this;
   #|      return {
+  #|        ready: Promise.resolve(),
+  #|        desiredSize: 1,
   #|        write(chunk) {
   #|          return typeof self._sink.write === "function"
   #|            ? Promise.resolve(self._sink.write(chunk))
@@ -833,6 +1473,46 @@ let wintertc_bootstrap_js : String =
   #|  globalThis.ReadableStream = ReadableStream;
   #|  globalThis.WritableStream = WritableStream;
   #|  globalThis.TransformStream = TransformStream;
+  #|
+  #|  // --- Blob ---
+  #|  class Blob {
+  #|    constructor(parts = [], options = {}) {
+  #|      const chunks = [];
+  #|      let total = 0;
+  #|      for (const p of parts || []) {
+  #|        const u8 = p instanceof Blob ? p._bytes : toUint8Array(p);
+  #|        chunks.push(u8);
+  #|        total += u8.byteLength;
+  #|      }
+  #|      this._bytes = new Uint8Array(total);
+  #|      let off = 0;
+  #|      for (const c of chunks) {
+  #|        this._bytes.set(c, off);
+  #|        off += c.byteLength;
+  #|      }
+  #|      this.type = options && options.type ? String(options.type).toLowerCase() : "";
+  #|    }
+  #|    get size() {
+  #|      return this._bytes.byteLength;
+  #|    }
+  #|    async bytes() {
+  #|      return this._bytes.slice();
+  #|    }
+  #|    async arrayBuffer() {
+  #|      const b = this._bytes.slice();
+  #|      return b.buffer;
+  #|    }
+  #|    async text() {
+  #|      return host.utf8_decode(this._bytes, false);
+  #|    }
+  #|    stream() {
+  #|      return bytesToStream(this._bytes);
+  #|    }
+  #|    slice(start = 0, end = this._bytes.byteLength, contentType = "") {
+  #|      return new Blob([this._bytes.slice(start, end)], { type: contentType });
+  #|    }
+  #|  }
+  #|  globalThis.Blob = Blob;
   #|
   #|  // --- Body Helpers ---
   #|  async function readAllFromStream(stream) {
@@ -931,10 +1611,16 @@ let wintertc_bootstrap_js : String =
   #|    }
   #|    clone() {
   #|      if (this.bodyUsed) throw new TypeError("Cannot clone consumed Request");
+  #|      let clonedBody = this._rawBytes ? this._rawBytes.slice() : null;
+  #|      if (this._stream) {
+  #|        const [s1, s2] = this._stream.tee();
+  #|        this._stream = s1;
+  #|        clonedBody = s2;
+  #|      }
   #|      return new Request(this.url, {
   #|        method: this.method,
   #|        headers: this.headers,
-  #|        body: this._rawBytes ? this._rawBytes.slice() : this._stream,
+  #|        body: clonedBody,
   #|        signal: this.signal,
   #|      });
   #|    }
@@ -998,7 +1684,13 @@ let wintertc_bootstrap_js : String =
   #|    }
   #|    clone() {
   #|      if (this.bodyUsed) throw new TypeError("Cannot clone consumed Response");
-  #|      return new Response(this._rawBytes ? this._rawBytes.slice() : this._stream, {
+  #|      let clonedBody = this._rawBytes ? this._rawBytes.slice() : null;
+  #|      if (this._stream) {
+  #|        const [s1, s2] = this._stream.tee();
+  #|        this._stream = s1;
+  #|        clonedBody = s2;
+  #|      }
+  #|      return new Response(clonedBody, {
   #|        status: this.status,
   #|        statusText: this.statusText,
   #|        headers: this.headers,
@@ -1164,7 +1856,7 @@ let wintertc_bootstrap_js : String =
   #|      return Promise.reject(req.signal.reason || new Error("AbortError"));
   #|    }
   #|    const id = __nextFetchId++;
-  #|    const capturedAls = __alsSnapshot;
+  #|    const capturedAls = effectiveAlsSnapshot();
   #|    return new Promise((resolve, reject) => {
   #|      const onAbort = () => {
   #|        const entry = __inflightFetches.get(id);
@@ -1208,6 +1900,7 @@ let wintertc_bootstrap_js : String =
   #|  globalThis.__ciallo_runtime = {
   #|    invokeFetch(entryFetch, entryThis, method, url, headersJson, bodyBytes, reqId, envJson) {
   #|      __alsSnapshot = null;
+  #|      clearAllActiveAsyncAls();
   #|      const ac = new AbortController();
   #|      __requestAborts.set(reqId, ac);
   #|      const headers = new Headers(headersJson ? JSON.parse(headersJson) : []);
@@ -1339,7 +2032,11 @@ let wintertc_bootstrap_js : String =
   #|      const now = host.now_ms();
   #|      for (const [id, t] of __timers.entries()) {
   #|        if (t.dueAt <= now) {
-  #|          __timers.delete(id);
+  #|          if (t.intervalMs > 0) {
+  #|            t.dueAt = now + t.intervalMs;
+  #|          } else {
+  #|            __timers.delete(id);
+  #|          }
   #|          __alsSnapshot = t.als;
   #|          t.fn(...t.args);
   #|          return true;
@@ -1356,6 +2053,7 @@ let wintertc_bootstrap_js : String =
   #|        }
   #|      }
   #|      __alsSnapshot = null;
+  #|      clearAllActiveAsyncAls();
   #|      __timers.clear();
   #|      __pendingFetches.length = 0;
   #|      __inflightFetches.clear();

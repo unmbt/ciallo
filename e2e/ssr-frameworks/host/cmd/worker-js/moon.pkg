@@ -1,0 +1,18 @@
+import {
+  "moonbitlang/core/async/js_async",
+  "unmbt/ciallo-js" @ciallo_js,
+  "unmbt/ciallo-ssr" @ssr,
+  "unmbt/ciallo-e2e-ssr-host" @e2e_host,
+}
+
+supported_targets = "-all+js"
+
+pkgtype(kind: "foreign_library")
+
+options(
+  "allow-experimental-packages": [
+    "moonbitlang/core/async",
+    "moonbitlang/core/async/js_async",
+  ],
+  link: { "js": { "format": "esm" } },
+)

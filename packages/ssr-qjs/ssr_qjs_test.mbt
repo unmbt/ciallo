@@ -985,3 +985,262 @@ async test "REQ-SSR-06 / P1-1..P1-5: parallel ALS branches, embedded ALS, this b
   }
   assert_true(syntax_err)
 }
+
+///|
+async test "TASK-7.3: WinterTC real-framework hardening (MessageChannel, BYOB/pullAgain/tee ReadableStream, encodeInto/stream TextDecoder, ALS snapshot/bind/exit, AbortSignal.any/timeout, process.env)" {
+  let helper_js =
+    #|export const helperTag = "dynamic-import-ok";
+  let entry_js =
+    #|import { AsyncLocalStorage } from "node:async_hooks";
+    #|const als = new AsyncLocalStorage();
+    #|
+    #|export default {
+    #|  async fetch(req) {
+    #|    const url = new URL(req.url);
+    #|
+    #|    if (url.pathname === "/als-framework") {
+    #|      const hasGlobalAls = globalThis.AsyncLocalStorage === AsyncLocalStorage;
+    #|      let snapFn = null;
+    #|      let boundFn = null;
+    #|      const out = await als.run({ reqId: "nuxt-vinext-42" }, async () => {
+    #|        await Promise.resolve();
+    #|        const afterMicrotask = als.getStore()?.reqId;
+    #|        const mod = await import("./helper.mjs");
+    #|        const afterDynImport = als.getStore()?.reqId + ":" + mod.helperTag;
+    #|        const exited = als.exit(() => als.getStore() === undefined);
+    #|        snapFn = AsyncLocalStorage.snapshot();
+    #|        boundFn = AsyncLocalStorage.bind(function (suffix) {
+    #|          return (als.getStore()?.reqId ?? "none") + suffix;
+    #|        });
+    #|        return { afterMicrotask, afterDynImport, exited };
+    #|      });
+    #|      const outsideIsEmpty = als.getStore() === undefined;
+    #|      const fromSnapshot = snapFn(() => als.getStore()?.reqId);
+    #|      const fromBind = boundFn(":bound");
+    #|      return Response.json({
+    #|        hasGlobalAls,
+    #|        ...out,
+    #|        outsideIsEmpty,
+    #|        fromSnapshot,
+    #|        fromBind,
+    #|      });
+    #|    }
+    #|
+    #|    if (url.pathname === "/message-channel-and-shell") {
+    #|      // Verifies MessageChannel preserves ALS and 0ms macrotasks flush shell before slow fetch()
+    #|      const encoder = new TextEncoder();
+    #|      let slowFetchPromise = null;
+    #|      const stream = new ReadableStream({
+    #|        start(controller) {
+    #|          als.run({ ch: "mc-ok" }, () => {
+    #|            slowFetchPromise = fetch("http://ciallo.internal/api/slow");
+    #|            const mc = new MessageChannel();
+    #|            mc.port1.onmessage = async (evt) => {
+    #|              const tag = als.getStore()?.ch ?? "lost";
+    #|              controller.enqueue(encoder.encode(`SHELL:${evt.data}:${tag}|`));
+    #|              const resp = await slowFetchPromise;
+    #|              const body = await resp.text();
+    #|              controller.enqueue(encoder.encode(`RESOLVED:${body}`));
+    #|              controller.close();
+    #|            };
+    #|            mc.port2.postMessage("flush");
+    #|          });
+    #|        },
+    #|      });
+    #|      return new Response(stream, {
+    #|        status: 200,
+    #|        headers: { "content-type": "text/plain; charset=utf-8" },
+    #|      });
+    #|    }
+    #|
+    #|    if (url.pathname === "/streams-and-codecs") {
+    #|      // 1. WHATWG pullAgain: highWaterMark=0 + async pull while second reader.read() is queued
+    #|      const items = ["c1", "c2", "c3"];
+    #|      let idx = 0;
+    #|      const pullAgainStream = new ReadableStream(
+    #|        {
+    #|          async pull(controller) {
+    #|            if (idx >= items.length) {
+    #|              controller.close();
+    #|              return;
+    #|            }
+    #|            controller.enqueue(new TextEncoder().encode(items[idx++]));
+    #|            await Promise.resolve();
+    #|          },
+    #|        },
+    #|        { highWaterMark: 0 },
+    #|      );
+    #|      const paReader = pullAgainStream.getReader();
+    #|      const p1 = paReader.read();
+    #|      const p2 = paReader.read();
+    #|      const p3 = paReader.read();
+    #|      const p4 = paReader.read();
+    #|      const [r1, r2, r3, r4] = await Promise.all([p1, p2, p3, p4]);
+    #|      const dec = new TextDecoder();
+    #|      const pullAgainText = [r1, r2, r3].map((r) => dec.decode(r.value)).join(",") + ":" + r4.done;
+    #|
+    #|      // 2. BYOB byte stream
+    #|      const byteStream = new ReadableStream({
+    #|        type: "bytes",
+    #|        pull(controller) {
+    #|          const req = controller.byobRequest;
+    #|          if (req) {
+    #|            const view = new Uint8Array(req.view.buffer, req.view.byteOffset, req.view.byteLength);
+    #|            view.set([65, 66, 67]);
+    #|            req.respond(3);
+    #|            controller.close();
+    #|          }
+    #|        },
+    #|      });
+    #|      const byobReader = byteStream.getReader({ mode: "byob" });
+    #|      const byobChunk = await byobReader.read(new Uint8Array(8));
+    #|      const byobDone = await byobReader.read(new Uint8Array(8));
+    #|      const byobText = new TextDecoder().decode(byobChunk.value) + ":" + byobDone.done;
+    #|
+    #|      // 3. Response.prototype.clone() on streaming response (via ReadableStream.tee)
+    #|      const teeSrc = new ReadableStream({
+    #|        start(c) {
+    #|          c.enqueue(new TextEncoder().encode("hello-"));
+    #|          c.enqueue(new TextEncoder().encode("clone"));
+    #|          c.close();
+    #|        },
+    #|      });
+    #|      const origResp = new Response(teeSrc, { status: 201, headers: { "x-clone": "yes" } });
+    #|      const clonedResp = origResp.clone();
+    #|      const [origText, clonedText] = await Promise.all([origResp.text(), clonedResp.text()]);
+    #|
+    #|      // 4. TextEncoder.encodeInto exact codepoint boundary + TextDecoder streaming
+    #|      const enc = new TextEncoder();
+    #|      const dst = new Uint8Array(5); // "a" (1B) + "中" (3B) = 4B; emoji "😀" (4B) won't fit!
+    #|      const ei = enc.encodeInto("a中😀", dst);
+    #|      const fullEmoji = enc.encode("中😀"); // 3 + 4 = 7 bytes
+    #|      const streamDec = new TextDecoder();
+    #|      const part1 = streamDec.decode(fullEmoji.subarray(0, 2), { stream: true });
+    #|      const part2 = streamDec.decode(fullEmoji.subarray(2, 5), { stream: true });
+    #|      const part3 = streamDec.decode(fullEmoji.subarray(5), { stream: false });
+    #|
+    #|      // 5. AbortSignal.any / AbortSignal.timeout / process.env / Headers iterable / URL.canParse / Blob / DOMException
+    #|      const ac1 = new AbortController();
+    #|      const ac2 = new AbortController();
+    #|      const combined = AbortSignal.any([ac1.signal, ac2.signal]);
+    #|      ac2.abort("stop-2");
+    #|      const timeoutSig = AbortSignal.timeout(10);
+    #|      await new Promise((resolve) => {
+    #|        timeoutSig.addEventListener("abort", resolve, { once: true });
+    #|      });
+    #|      const mapHeaders = new Headers(new Map([["X-One", "1"], ["X-Two", "2"]]));
+    #|      const blobText = await new Blob(["ciallo-", "blob"], { type: "text/plain" }).text();
+    #|      const nextTickVal = await new Promise((resolve) => {
+    #|        als.run({ nt: "nt-ok" }, () => {
+    #|          process.nextTick(() => resolve(als.getStore()?.nt ?? "lost"));
+    #|        });
+    #|      });
+    #|
+    #|      return Response.json({
+    #|        pullAgainText,
+    #|        byobText,
+    #|        origText,
+    #|        clonedText,
+    #|        encodeIntoRead: ei.read,
+    #|        encodeIntoWritten: ei.written,
+    #|        streamDecoded: part1 + part2 + part3,
+    #|        anyAborted: combined.aborted && combined.reason === "stop-2",
+    #|        timeoutAborted: timeoutSig.aborted && timeoutSig.reason instanceof DOMException && timeoutSig.reason.name === "TimeoutError",
+    #|        processFrozen: Object.isFrozen(process.env) && process.env.NODE_ENV === "production",
+    #|        nextTickVal,
+    #|        headersFromMap: mapHeaders.get("x-one") + ":" + mapHeaders.get("x-two"),
+    #|        urlCanParseOk: URL.canParse("https://ciallo.dev/a") && !URL.canParse("not a url"),
+    #|        blobText,
+    #|      });
+    #|    }
+    #|
+    #|    return new Response("ok");
+    #|  },
+    #|};
+  let bundle = @ssr_qjs.compile_esm_bundle(
+    entry_specifier="/entry.mjs",
+    modules=Map([("/entry.mjs", entry_js), ("/helper.mjs", helper_js)]),
+  )
+  let engine = @ssr_qjs.QjsSsrEngine::from_embedded(
+    bundle~,
+    options=@ssr_qjs.QjsPoolOptions::QjsPoolOptions(pool_size=2, min_idle=1),
+  )
+  engine.on_start()
+  defer @async.protect_from_cancel(() => engine.on_stop())
+
+  let app = @core.App::App()
+    .get("/api/slow", _ctx => {
+      @async.sleep(25)
+      @http.Response::text("SLOW_DATA")
+    })
+    .use_bundle(@ssr.SsrBundle::SsrBundle(engine~))
+
+  // 1. ALS framework semantics (globalThis.AsyncLocalStorage, snapshot, bind, dynamic import, exit)
+  let r_als = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/als-framework"),
+  )
+  assert_eq(r_als.status, 200)
+  assert_eq(
+    @json.parse(r_als.body.read_all_text()),
+    Json::object({
+      "hasGlobalAls": Json::boolean(true),
+      "afterMicrotask": Json::string("nuxt-vinext-42"),
+      "afterDynImport": Json::string("nuxt-vinext-42:dynamic-import-ok"),
+      "exited": Json::boolean(true),
+      "outsideIsEmpty": Json::boolean(true),
+      "fromSnapshot": Json::string("nuxt-vinext-42"),
+      "fromBind": Json::string("nuxt-vinext-42:bound"),
+    }),
+  )
+
+  // 2. MessageChannel + 0ms macrotask flushes streaming shell chunk BEFORE slow fetch resolves
+  let r_mc = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="/message-channel-and-shell",
+    ),
+  )
+  assert_eq(r_mc.status, 200)
+  match r_mc.body {
+    @http.Body::Stream(stream) => {
+      let c1 = match (stream.next_chunk)() {
+        Some(b) => @utf8.decode_lossy(b)
+        None => fail("expected first shell chunk from MessageChannel")
+      }
+      assert_eq(c1, "SHELL:flush:mc-ok|")
+      let c2 = match (stream.next_chunk)() {
+        Some(b) => @utf8.decode_lossy(b)
+        None => fail("expected second resolved chunk after slow fetch")
+      }
+      assert_eq(c2, "RESOLVED:SLOW_DATA")
+      assert_true((stream.next_chunk)() is None)
+    }
+    _ => fail("expected streaming Body::Stream")
+  }
+
+  // 3. Streams (pullAgain, BYOB, Response.clone), encodeInto, streaming TextDecoder, AbortSignal, process, Headers, URL, Blob
+  let r_sc = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/streams-and-codecs"),
+  )
+  assert_eq(r_sc.status, 200)
+  assert_eq(
+    @json.parse(r_sc.body.read_all_text()),
+    Json::object({
+      "pullAgainText": Json::string("c1,c2,c3:true"),
+      "byobText": Json::string("ABC:true"),
+      "origText": Json::string("hello-clone"),
+      "clonedText": Json::string("hello-clone"),
+      "encodeIntoRead": Json::number(2.0),
+      "encodeIntoWritten": Json::number(4.0),
+      "streamDecoded": Json::string("中😀"),
+      "anyAborted": Json::boolean(true),
+      "timeoutAborted": Json::boolean(true),
+      "processFrozen": Json::boolean(true),
+      "nextTickVal": Json::string("nt-ok"),
+      "headersFromMap": Json::string("1:2"),
+      "urlCanParseOk": Json::boolean(true),
+      "blobText": Json::string("ciallo-blob"),
+    }),
+  )
+  assert_eq(engine.pool_stats().in_use, 0)
+}

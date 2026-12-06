@@ -501,7 +501,28 @@ fn QjsWorker::create(
         let reason = ctx.promise_result(eval_res)
         defer reason.destroy()
         let msg = reason.to_string_lossy(ctx)
-        return Err("entry module top-level rejection: \{msg}")
+        let stack_val = if reason.is_object() {
+          Some(reason.get_property(ctx, "stack"))
+        } else {
+          None
+        }
+        let detail = match stack_val {
+          Some(sv) => {
+            defer sv.destroy()
+            if sv.is_string() {
+              let st = sv.to_string_lossy(ctx)
+              if !st.is_empty() {
+                "\{msg}\n\{st}"
+              } else {
+                msg
+              }
+            } else {
+              msg
+            }
+          }
+          None => msg
+        }
+        return Err("entry module top-level rejection: \{detail}")
       }
       if eval_state == @qjs.promise_state_pending {
         return Err("entry module top-level await did not settle during init")

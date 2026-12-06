@@ -466,10 +466,16 @@ pub fn to_fetch_handler(
               if cancelled.val {
                 break
               }
-              match (stream.next_chunk)() {
+              let next = (stream.next_chunk)() catch { _ => break }
+              match next {
                 Some(chunk) =>
                   if !chunk.is_empty() {
-                    @io.BinaryWriter::write(writer, chunk)
+                    if cancelled.val {
+                      break
+                    }
+                    @io.BinaryWriter::write(writer, chunk) catch {
+                      _ => break
+                    }
                   }
                 None => break
               }

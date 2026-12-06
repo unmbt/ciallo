@@ -860,7 +860,89 @@ async fn pump_promise_until_settled(
       )
     }
 
-    // 2. Drain & concurrently execute all queued JS fetch() calls
+    // 2. Return immediately once target Promise has settled (preserves instant
+    //    streaming TTFB for React 19 <Suspense> shells while background fetches run)
+    let state = worker.ctx.promise_state(promise_val)
+    if state == @qjs.promise_state_fulfilled {
+      return Ok(worker.ctx.promise_result(promise_val))
+    }
+    if state == @qjs.promise_state_rejected {
+      let reason = worker.ctx.promise_result(promise_val)
+      defer reason.destroy()
+      return Err(worker.extract_value_error(reason, options))
+    }
+
+    // 3. Fire a bounded burst of already-due (0ms) macrotask timers (e.g. MessageChannel /
+    //    setImmediate / React 19 shell flush) BEFORE awaiting slow fetch() I/O, while
+    //    strictly preventing self-rescheduling 0ms timers from starving pending fetches.
+    let mut immediate_burst : Int32 = 0
+    while immediate_burst < 4 && worker.next_timer_delay(slice_ms) == 0 {
+      immediate_burst = immediate_burst + 1
+      timer_ticks = timer_ticks + 1
+      if timer_ticks > MAX_TIMER_TICKS_PER_RENDER {
+        return Err(
+          (
+            @ssr.SsrError::RenderTimeout(timeout_ms=options.max_cpu_slice_ms),
+            true,
+          ),
+        )
+      }
+      @async.pause()
+      if is_cancelled() {
+        return Err(
+          (
+            @ssr.SsrError::ScriptException(
+              message="SSR render cancelled",
+              stack=None,
+            ),
+            true,
+          ),
+        )
+      }
+      let fire_slice = compute_slice_budget(
+        options.max_cpu_slice_ms,
+        deadline_ms,
+      )
+      if fire_slice <= 0 {
+        return Err(
+          (
+            @ssr.SsrError::RenderTimeout(timeout_ms=options.max_render_wall_ms),
+            true,
+          ),
+        )
+      }
+      let t_fire = @async.now()
+      match worker.fire_one_due_timer_with_als(fire_slice, options) {
+        Ok(fired) => {
+          js_cpu_ms.val = js_cpu_ms.val + (@async.now() - t_fire)
+          if js_cpu_ms.val >= max_cumulative_cpu_ms {
+            return Err(
+              (
+                @ssr.SsrError::RenderTimeout(
+                  timeout_ms=options.max_cpu_slice_ms,
+                ),
+                true,
+              ),
+            )
+          }
+          if !fired {
+            break
+          }
+        }
+        Err(e) => return Err(e)
+      }
+      let post_timer_state = worker.ctx.promise_state(promise_val)
+      if post_timer_state == @qjs.promise_state_fulfilled {
+        return Ok(worker.ctx.promise_result(promise_val))
+      }
+      if post_timer_state == @qjs.promise_state_rejected {
+        let reason = worker.ctx.promise_result(promise_val)
+        defer reason.destroy()
+        return Err(worker.extract_value_error(reason, options))
+      }
+    }
+
+    // 4. Drain & concurrently execute all queued JS fetch() calls
     let pending = match worker.take_pending_fetches(slice_ms) {
       Ok(list) => list
       Err(msg) => return Err(worker.classify_js_error(msg, None, options))
@@ -926,17 +1008,6 @@ async fn pump_promise_until_settled(
         Ok(_) => continue
         Err(e) => return Err(e)
       }
-    }
-
-    // 3. Check target Promise state
-    let state = worker.ctx.promise_state(promise_val)
-    if state == @qjs.promise_state_fulfilled {
-      return Ok(worker.ctx.promise_result(promise_val))
-    }
-    if state == @qjs.promise_state_rejected {
-      let reason = worker.ctx.promise_result(promise_val)
-      defer reason.destroy()
-      return Err(worker.extract_value_error(reason, options))
     }
 
     // 4. If still pending, advance host-driven timers (always yielding cooperatively)
