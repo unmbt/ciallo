@@ -19,9 +19,21 @@ pub fn count_all() -> Projection[Int64]
 
 pub fn escape_like_pattern(String) -> String
 
+pub fn exists(SelectAst) -> Expr
+
+pub fn in_subquery(Expr, SelectAst) -> Expr
+
+pub fn not_exists(SelectAst) -> Expr
+
+pub fn not_in_subquery(Expr, SelectAst) -> Expr
+
 pub fn or_all(Array[Expr?]) -> Expr?
 
+pub fn scalar_subquery(SelectAst) -> Expr
+
 pub fn[Table] sum_i64(Col[Table, Int64]) -> Projection[Int64?]
+
+pub fn window_expr(func~ : WindowFunc, partition_by? : Array[Expr], order_by? : Array[OrderBy]) -> Expr
 
 // Errors
 
@@ -88,6 +100,15 @@ pub(all) enum ConflictAction {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct CteClause {
+  name : String
+  columns : Array[String]
+  query : SelectAst
+  recursive : Bool
+}
+pub fn CteClause::CteClause(name~ : String, query~ : SelectAst, columns? : Array[String], recursive? : Bool) -> Self
+
+#derive(Eq, @debug.Debug)
 pub(all) struct DeleteAst {
   table : String
   soft_delete_col : String?
@@ -110,6 +131,10 @@ pub(all) enum Expr {
   Or(Array[Expr])
   Not(Expr)
   Agg(func~ : AggFunc, expr~ : Expr?)
+  Exists(subquery~ : SelectAst, negated~ : Bool)
+  InSubquery(expr~ : Expr, subquery~ : SelectAst, negated~ : Bool)
+  ScalarSubquery(SelectAst)
+  Window(func~ : WindowFunc, partition_by~ : Array[Expr], order_by~ : Array[OrderBy])
 }
 pub fn Expr::and_(Self, Self) -> Self
 pub fn Expr::not_(Self) -> Self
@@ -150,10 +175,21 @@ pub(all) struct JoinTableMeta {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) enum LockMode {
+  ForUpdate
+  ForUpdateSkipLocked
+  ForUpdateNoWait
+  ForShare
+  ForShareSkipLocked
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct OnConflict {
   target_columns : Array[String]
+  target_where : Expr?
   action : ConflictAction
 }
+pub fn OnConflict::OnConflict(target_columns~ : Array[String], action~ : ConflictAction, target_where? : Expr) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct OrderBy {
@@ -178,6 +214,7 @@ pub impl[Val] Eq for Projection[Val]
 
 #derive(Eq, @debug.Debug)
 pub(all) struct SelectAst {
+  ctes : Array[CteClause]
   columns : Array[SelectColumn]
   from_table : String
   from_alias : String?
@@ -192,8 +229,9 @@ pub(all) struct SelectAst {
   limit : Int32?
   offset : Int32?
   distinct : Bool
+  lock_mode : LockMode?
 }
-pub fn SelectAst::SelectAst(from_table~ : String, from_alias? : String, columns? : Array[SelectColumn], soft_delete_col? : String, tenant_col? : String, joins? : Array[JoinClause], join_metas? : Array[JoinTableMeta], where_clause? : Expr, group_by? : Array[Expr], having? : Expr, order_by? : Array[OrderBy], limit? : Int32, offset? : Int32, distinct? : Bool) -> Self
+pub fn SelectAst::SelectAst(from_table~ : String, from_alias? : String, ctes? : Array[CteClause], columns? : Array[SelectColumn], soft_delete_col? : String, tenant_col? : String, joins? : Array[JoinClause], join_metas? : Array[JoinTableMeta], where_clause? : Expr, group_by? : Array[Expr], having? : Expr, order_by? : Array[OrderBy], limit? : Int32, offset? : Int32, distinct? : Bool, lock_mode? : LockMode) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct SelectColumn {
@@ -238,6 +276,16 @@ pub(all) struct UpdateAst {
   returning : Array[String]
 }
 pub fn UpdateAst::UpdateAst(table~ : String, assignments~ : Array[(String, Expr)], tenant_col? : String, version_col? : String, expected_version? : Int64, where_clause? : Expr, returning? : Array[String]) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum WindowFunc {
+  RowNumber
+  Rank
+  DenseRank
+  Lag(expr~ : Expr, offset~ : Int32?)
+  Lead(expr~ : Expr, offset~ : Int32?)
+  Agg(func~ : AggFunc, expr~ : Expr?)
+}
 
 // Type aliases
 

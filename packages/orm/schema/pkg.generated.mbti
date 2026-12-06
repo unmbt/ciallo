@@ -5,6 +5,7 @@ import {
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
   "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-id",
 }
 
 // Values
@@ -74,6 +75,9 @@ pub impl FromSqlValue for String
 pub impl[T : FromSqlValue] FromSqlValue for T?
 pub impl FromSqlValue for Bytes
 pub impl FromSqlValue for @json.Json
+pub impl FromSqlValue for @ciallo-id.Snowflake
+pub impl FromSqlValue for @ciallo-id.Ulid
+pub impl FromSqlValue for @ciallo-id.Uuid
 
 pub(open) trait ToSqlValue {
   fn to_sql_value(Self) -> SqlValue
@@ -86,3 +90,6 @@ pub impl ToSqlValue for String
 pub impl[T : ToSqlValue] ToSqlValue for T?
 pub impl ToSqlValue for Bytes
 pub impl ToSqlValue for @json.Json
+pub impl ToSqlValue for @ciallo-id.Snowflake
+pub impl ToSqlValue for @ciallo-id.Ulid
+pub impl ToSqlValue for @ciallo-id.Uuid

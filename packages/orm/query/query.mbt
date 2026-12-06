@@ -706,6 +706,112 @@ pub async fn DbTx::delete(
 }
 
 ///|
+#callsite(autofill(loc))
+pub async fn[T : @schema.FromRow] DbTx::insert_returning(
+  self : DbTx,
+  ast : @ast.InsertAst,
+  ctx? : QueryContext,
+  loc~ : SourceLoc,
+) -> Array[T] raise @codec.DataError {
+  if self.closed {
+    raise @codec.DataError::TxAlreadyClosed
+  }
+  let eff_ctx = ctx.unwrap_or(self.default_ctx)
+  let with_ret : @ast.InsertAst = if ast.returning.is_empty() {
+    { ..ast, returning: ["*"], }
+  } else {
+    ast
+  }
+  let rewritten = run_insert_hooks(self.hooks, with_ret, eff_ctx)
+  let compiled = @dialect.compile_insert(self.raw.dialect(), rewritten)
+  let rows = self
+    .with_context(eff_ctx)
+    .exec_query_rows(compiled.sql, compiled.params, loc)
+  let out : Array[T] = Array(capacity=rows.length())
+  for r in rows {
+    out.push(@schema.FromRow::from_row(r))
+  }
+  out
+}
+
+///|
+#callsite(autofill(loc))
+pub async fn[T : @schema.FromRow] DbTx::update_returning(
+  self : DbTx,
+  ast : @ast.UpdateAst,
+  ctx? : QueryContext,
+  loc~ : SourceLoc,
+) -> Array[T] raise @codec.DataError {
+  if self.closed {
+    raise @codec.DataError::TxAlreadyClosed
+  }
+  let eff_ctx = ctx.unwrap_or(self.default_ctx)
+  let with_ret : @ast.UpdateAst = if ast.returning.is_empty() {
+    { ..ast, returning: ["*"], }
+  } else {
+    ast
+  }
+  let rewritten = run_update_hooks(self.hooks, with_ret, eff_ctx)
+  let compiled = @dialect.compile_update(self.raw.dialect(), rewritten)
+  let rows = self
+    .with_context(eff_ctx)
+    .exec_query_rows(compiled.sql, compiled.params, loc)
+  match (rewritten.version_col, rewritten.expected_version) {
+    (Some(_), Some(expected)) =>
+      if rows.is_empty() {
+        raise @codec.DataError::OptimisticLockConflict(
+          entity=rewritten.table,
+          expected_version=expected,
+        )
+      }
+    _ => ()
+  }
+  let out : Array[T] = Array(capacity=rows.length())
+  for r in rows {
+    out.push(@schema.FromRow::from_row(r))
+  }
+  out
+}
+
+///|
+#callsite(autofill(loc))
+pub async fn[T : @schema.FromRow] DbTx::delete_returning(
+  self : DbTx,
+  ast : @ast.DeleteAst,
+  ctx? : QueryContext,
+  loc~ : SourceLoc,
+) -> Array[T] raise @codec.DataError {
+  if self.closed {
+    raise @codec.DataError::TxAlreadyClosed
+  }
+  let eff_ctx = ctx.unwrap_or(self.default_ctx)
+  let with_ret : @ast.DeleteAst = if ast.returning.is_empty() {
+    { ..ast, returning: ["*"], }
+  } else {
+    ast
+  }
+  let compiled = match run_delete_hooks(self.hooks, with_ret, eff_ctx) {
+    KeepDelete(del_ast) => @dialect.compile_delete(self.raw.dialect(), del_ast)
+    RewriteToSoftUpdate(upd_ast) => {
+      let upd_ret : @ast.UpdateAst = if upd_ast.returning.is_empty() {
+        { ..upd_ast, returning: with_ret.returning, }
+      } else {
+        upd_ast
+      }
+      @dialect.compile_update(self.raw.dialect(), upd_ret)
+    }
+  }
+  let rows = self
+    .with_context(eff_ctx)
+    .exec_query_rows(compiled.sql, compiled.params, loc)
+  let out : Array[T] = Array(capacity=rows.length())
+  for r in rows {
+    out.push(@schema.FromRow::from_row(r))
+  }
+  out
+}
+
+///|
 /// 顶层闭包事务：正常返回自动 COMMIT，任意异常或取消通过 defer + protect_from_cancel 强制 ROLLBACK
 #callsite(autofill(loc))
 pub async fn[R] Db::transaction(
@@ -765,7 +871,187 @@ pub async fn[R] DbTx::transaction(
 }
 
 ///|
-/// 供测试框架（如 ciallo-testing::with_rollback_tx）使用的受控强制回滚事务入口
+priv struct SavepointProxyTx {
+  outer : &@driver.SqlTx
+  sp_name : String
+  parent_closed : Ref[Bool]
+  mut finished : Bool
+}
+
+///|
+fn SavepointProxyTx::ensure_open(
+  self : SavepointProxyTx,
+) -> Unit raise @codec.DataError {
+  if self.finished || self.parent_closed.val {
+    raise @codec.DataError::TxAlreadyClosed
+  }
+}
+
+///|
+impl @driver.SqlTx for SavepointProxyTx with fn dialect(self) -> @dialect.DialectKind {
+  self.outer.dialect()
+}
+
+///|
+impl @driver.SqlTx for SavepointProxyTx with fn query_rows(self, sql, params) -> Array[
+  @schema.SqlRow,
+] raise @codec.DataError {
+  self.ensure_open()
+  self.outer.query_rows(sql, params)
+}
+
+///|
+impl @driver.SqlTx for SavepointProxyTx with fn execute(self, sql, params) -> @driver.ExecResult raise @codec.DataError {
+  self.ensure_open()
+  self.outer.execute(sql, params)
+}
+
+///|
+impl @driver.SqlTx for SavepointProxyTx with fn savepoint(self, name) -> Unit raise @codec.DataError {
+  self.ensure_open()
+  self.outer.savepoint(name)
+}
+
+///|
+impl @driver.SqlTx for SavepointProxyTx with fn release_savepoint(self, name) -> Unit raise @codec.DataError {
+  self.ensure_open()
+  self.outer.release_savepoint(name)
+}
+
+///|
+impl @driver.SqlTx for SavepointProxyTx with fn rollback_to_savepoint(
+  self,
+  name,
+) -> Unit raise @codec.DataError {
+  self.ensure_open()
+  self.outer.rollback_to_savepoint(name)
+}
+
+///|
+impl @driver.SqlTx for SavepointProxyTx with fn commit(self) -> Unit raise @codec.DataError {
+  self.ensure_open()
+  self.outer.release_savepoint(self.sp_name)
+  self.finished = true
+}
+
+///|
+impl @driver.SqlTx for SavepointProxyTx with fn rollback(self) -> Unit raise @codec.DataError {
+  if self.finished || self.parent_closed.val {
+    return
+  }
+  self.finished = true
+  self.outer.rollback_to_savepoint(self.sp_name)
+  self.outer.release_savepoint(self.sp_name) catch {
+    _ => ()
+  }
+}
+
+///|
+impl @driver.SqlTx for SavepointProxyTx with fn is_buffered_batch(self) -> Bool {
+  self.outer.is_buffered_batch()
+}
+
+///|
+impl @driver.SqlTx for SavepointProxyTx with fn max_bind_params(self) -> Int32 {
+  self.outer.max_bind_params()
+}
+
+///|
+priv struct SavepointProxyDriver {
+  outer : &@driver.SqlTx
+  sp_seq : Ref[Int32]
+  closed : Ref[Bool]
+}
+
+///|
+fn SavepointProxyDriver::ensure_open(
+  self : SavepointProxyDriver,
+) -> Unit raise @codec.DataError {
+  if self.closed.val {
+    raise @codec.DataError::TxAlreadyClosed
+  }
+}
+
+///|
+impl @driver.SqlDriver for SavepointProxyDriver with fn dialect(self) -> @dialect.DialectKind {
+  self.outer.dialect()
+}
+
+///|
+impl @driver.SqlDriver for SavepointProxyDriver with fn query_rows(
+  self,
+  sql,
+  params,
+) -> Array[@schema.SqlRow] raise @codec.DataError {
+  self.ensure_open()
+  self.outer.query_rows(sql, params)
+}
+
+///|
+impl @driver.SqlDriver for SavepointProxyDriver with fn execute(
+  self,
+  sql,
+  params,
+) -> @driver.ExecResult raise @codec.DataError {
+  self.ensure_open()
+  self.outer.execute(sql, params)
+}
+
+///|
+impl @driver.SqlDriver for SavepointProxyDriver with fn begin_tx(self) -> &@driver.SqlTx raise @codec.DataError {
+  self.ensure_open()
+  self.sp_seq.val = self.sp_seq.val + 1
+  let sp_name = "ciallo_rb_sp_\{self.sp_seq.val}"
+  self.outer.savepoint(sp_name)
+  SavepointProxyTx::{
+    outer: self.outer,
+    sp_name,
+    parent_closed: self.closed,
+    finished: false,
+  }
+}
+
+///|
+impl @driver.SqlDriver for SavepointProxyDriver with fn max_bind_params(self) -> Int32 {
+  self.outer.max_bind_params()
+}
+
+///|
+/// Single-connection `SAVEPOINT` proxy `Db` fixture for full HTTP `App` integration tests:
+/// every query and nested `Db::transaction` executed inside `body` runs on the same outer
+/// transaction (mapping `begin_tx` -> `SAVEPOINT`), and the entire outer transaction is
+/// unconditionally rolled back via `defer + protect_from_cancel` upon exit.
+#callsite(autofill(loc))
+pub async fn[R] Db::with_rollback_db(
+  self : Db,
+  loc~ : SourceLoc,
+  body : async (Db) -> R,
+) -> R {
+  ignore(loc)
+  let raw_tx = self.driver.begin_tx()
+  let closed : Ref[Bool] = { val: false, }
+  let proxy : SavepointProxyDriver = {
+    outer: raw_tx,
+    sp_seq: { val: 0, },
+    closed,
+  }
+  let scoped_db = Db::Db(
+    proxy,
+    hooks=self.hooks.copy(),
+    telemetry=self.telemetry,
+    default_ctx=self.default_ctx,
+  )
+  defer {
+    closed.val = true
+    @async.protect_from_cancel(() => raw_tx.rollback()) catch {
+      _ => ()
+    }
+  }
+  body(scoped_db)
+}
+
+///|
+/// 供测试框架（如 ciallo-orm/testing::with_rollback_tx）使用的受控强制回滚事务入口
 #callsite(autofill(loc))
 pub async fn[R] Db::transaction_rollback_only(
   self : Db,
@@ -878,6 +1164,7 @@ fn compile_count_query(
       order_by: [],
       limit: None,
       offset: None,
+      lock_mode: None,
     }
     let inner = @dialect.compile_select(dialect, inner_ast)
     {
@@ -896,6 +1183,7 @@ fn compile_count_query(
       order_by: [],
       limit: None,
       offset: None,
+      lock_mode: None,
     }
     @dialect.compile_select(dialect, count_ast)
   }
@@ -1061,6 +1349,104 @@ pub async fn Db::delete(
       self.with_context(eff_ctx).exec_mutate(compiled.sql, compiled.params, loc)
     }
   }
+}
+
+///|
+#callsite(autofill(loc))
+pub async fn[T : @schema.FromRow] Db::insert_returning(
+  self : Db,
+  ast : @ast.InsertAst,
+  ctx? : QueryContext,
+  loc~ : SourceLoc,
+) -> Array[T] raise @codec.DataError {
+  let eff_ctx = ctx.unwrap_or(self.default_ctx)
+  let with_ret : @ast.InsertAst = if ast.returning.is_empty() {
+    { ..ast, returning: ["*"], }
+  } else {
+    ast
+  }
+  let rewritten = run_insert_hooks(self.hooks, with_ret, eff_ctx)
+  let compiled = @dialect.compile_insert(self.driver.dialect(), rewritten)
+  let rows = self
+    .with_context(eff_ctx)
+    .exec_query_rows(compiled.sql, compiled.params, loc)
+  let out : Array[T] = Array(capacity=rows.length())
+  for r in rows {
+    out.push(@schema.FromRow::from_row(r))
+  }
+  out
+}
+
+///|
+#callsite(autofill(loc))
+pub async fn[T : @schema.FromRow] Db::update_returning(
+  self : Db,
+  ast : @ast.UpdateAst,
+  ctx? : QueryContext,
+  loc~ : SourceLoc,
+) -> Array[T] raise @codec.DataError {
+  let eff_ctx = ctx.unwrap_or(self.default_ctx)
+  let with_ret : @ast.UpdateAst = if ast.returning.is_empty() {
+    { ..ast, returning: ["*"], }
+  } else {
+    ast
+  }
+  let rewritten = run_update_hooks(self.hooks, with_ret, eff_ctx)
+  let compiled = @dialect.compile_update(self.driver.dialect(), rewritten)
+  let rows = self
+    .with_context(eff_ctx)
+    .exec_query_rows(compiled.sql, compiled.params, loc)
+  match (rewritten.version_col, rewritten.expected_version) {
+    (Some(_), Some(expected)) =>
+      if rows.is_empty() {
+        raise @codec.DataError::OptimisticLockConflict(
+          entity=rewritten.table,
+          expected_version=expected,
+        )
+      }
+    _ => ()
+  }
+  let out : Array[T] = Array(capacity=rows.length())
+  for r in rows {
+    out.push(@schema.FromRow::from_row(r))
+  }
+  out
+}
+
+///|
+#callsite(autofill(loc))
+pub async fn[T : @schema.FromRow] Db::delete_returning(
+  self : Db,
+  ast : @ast.DeleteAst,
+  ctx? : QueryContext,
+  loc~ : SourceLoc,
+) -> Array[T] raise @codec.DataError {
+  let eff_ctx = ctx.unwrap_or(self.default_ctx)
+  let with_ret : @ast.DeleteAst = if ast.returning.is_empty() {
+    { ..ast, returning: ["*"], }
+  } else {
+    ast
+  }
+  let compiled = match run_delete_hooks(self.hooks, with_ret, eff_ctx) {
+    KeepDelete(del_ast) =>
+      @dialect.compile_delete(self.driver.dialect(), del_ast)
+    RewriteToSoftUpdate(upd_ast) => {
+      let upd_ret : @ast.UpdateAst = if upd_ast.returning.is_empty() {
+        { ..upd_ast, returning: with_ret.returning, }
+      } else {
+        upd_ast
+      }
+      @dialect.compile_update(self.driver.dialect(), upd_ret)
+    }
+  }
+  let rows = self
+    .with_context(eff_ctx)
+    .exec_query_rows(compiled.sql, compiled.params, loc)
+  let out : Array[T] = Array(capacity=rows.length())
+  for r in rows {
+    out.push(@schema.FromRow::from_row(r))
+  }
+  out
 }
 
 ///|

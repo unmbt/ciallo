@@ -51,6 +51,7 @@ pub struct Context {
   priv mut effective_sse_heartbeat_ms : Int32?
   priv mut matched_route_pattern : String?
   priv mut cleanup_hooks : Array[() -> Unit]?
+  priv mut defer_cleanups_to_ws : Bool
 }
 
 ///|
@@ -94,6 +95,7 @@ fn Context::new(
     effective_sse_heartbeat_ms: default_sse_heartbeat_ms,
     matched_route_pattern: None,
     cleanup_hooks: None,
+    defer_cleanups_to_ws: false,
   }
 }
 
@@ -358,6 +360,54 @@ pub async fn Context::json(self : Context, max_bytes? : Int64) -> Json {
 }
 
 ///|
+/// Opens an incremental streaming `MultipartReader` over the request body without
+/// buffering the entire upload into memory. Requires `Content-Type: multipart/form-data`.
+pub fn Context::multipart_reader(
+  self : Context,
+  limits~ : @http.MultipartLimits = @http.MultipartLimits::MultipartLimits(),
+) -> @http.MultipartReader raise HttpError {
+  let ct = match self.req.headers.get("content-type") {
+    Some(v) => v
+    None =>
+      raise HttpError::UnsupportedMediaType(
+        "missing Content-Type header (expected multipart/form-data)",
+        loc=None,
+      )
+  }
+  let lower = ct.to_lower()
+  let media = match lower.find(";") {
+    Some(idx) => lower[:idx].trim().to_owned()
+    None => lower.trim().to_owned()
+  }
+  if media != "multipart/form-data" {
+    raise HttpError::UnsupportedMediaType(
+      "expected multipart/form-data Content-Type, got '\{ct}'",
+      loc=None,
+    )
+  }
+  let body = match self.body_state {
+    Unread(b) => {
+      self.body_state = StreamConsumed
+      b
+    }
+    Buffered(data, _) => {
+      self.body_state = StreamConsumed
+      @http.Body::Bytes(data)
+    }
+    StreamConsumed =>
+      raise HttpError::InternalError(
+        "request body stream already consumed",
+        loc=None,
+      )
+  }
+  let reader = @http.MultipartReader::from_body(ct, body, limits~) catch {
+    err => raise error_to_http_error(err)
+  }
+  self.on_cleanup(() => reader.close())
+  reader
+}
+
+///|
 pub fn[T : FromJson] Context::decode_json(
   _self : Context,
   raw : Json,
@@ -453,19 +503,9 @@ pub fn[T] Context::get(self : Context, key : @runtime.ContextKey[T]) -> T? {
     Some(store) =>
       match store.get(key) {
         Some(v) => Some(v)
-        None =>
-          if key.same_key(remote_addr_key) {
-            self.env.get_binding(key)
-          } else {
-            None
-          }
+        None => self.env.get_binding(key)
       }
-    None =>
-      if key.same_key(remote_addr_key) {
-        self.env.get_binding(key)
-      } else {
-        None
-      }
+    None => self.env.get_binding(key)
   }
 }
 
@@ -505,9 +545,17 @@ pub fn[T] Context::get_state(
   self : Context,
   key : @runtime.ContextKey[T],
 ) -> T? {
-  match self.get(key) {
+  match self.locals {
+    Some(store) =>
+      match store.get(key) {
+        Some(v) => return Some(v)
+        None => ()
+      }
+    None => ()
+  }
+  match self.providers.get(key) {
     Some(v) => Some(v)
-    None => self.providers.get(key)
+    None => self.env.get_binding(key)
   }
 }
 

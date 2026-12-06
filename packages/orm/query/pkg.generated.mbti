@@ -11,7 +11,7 @@ import {
 }
 
 // Values
-pub fn build_on_conflict(Array[String], update_cols? : Array[String]) -> @ast.OnConflict
+pub fn build_on_conflict(Array[String], update_cols? : Array[String], target_where? : @ast.Expr) -> @ast.OnConflict
 
 pub fn composite_keyset_where(table~ : String, keys~ : Array[CursorKeySpec], cursor_values~ : Array[@unmbt/ciallo-orm/schema.SqlValue]) -> @ast.Expr? raise @codec.DataError
 
@@ -73,6 +73,8 @@ pub fn Db::Db(&@driver.SqlDriver, hooks? : Array[&QueryHook], telemetry? : @tele
 pub fn Db::default_context(Self) -> QueryContext
 #callsite(autofill(loc))
 pub async fn Db::delete(Self, @ast.DeleteAst, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
+#callsite(autofill(loc))
+pub async fn[T : @unmbt/ciallo-orm/schema.FromRow] Db::delete_returning(Self, @ast.DeleteAst, ctx? : QueryContext, loc~ : SourceLoc) -> Array[T] raise @codec.DataError
 pub fn Db::dialect(Self) -> @dialect.DialectKind
 pub async fn Db::exec_delete_ast(Self, @ast.DeleteAst, SourceLoc) -> @driver.ExecResult raise @codec.DataError
 pub async fn Db::exec_insert_ast(Self, @ast.InsertAst, SourceLoc) -> @driver.ExecResult raise @codec.DataError
@@ -95,6 +97,8 @@ pub fn Db::hooks(Self) -> Array[&QueryHook]
 pub async fn Db::insert(Self, @ast.InsertAst, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
 #callsite(autofill(loc))
 pub async fn Db::insert_many(Self, table~ : String, columns~ : Array[String], rows~ : Array[Array[@unmbt/ciallo-orm/schema.SqlValue]], batch_size? : Int32, tenant_col? : String, on_conflict? : @ast.OnConflict, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
+#callsite(autofill(loc))
+pub async fn[T : @unmbt/ciallo-orm/schema.FromRow] Db::insert_returning(Self, @ast.InsertAst, ctx? : QueryContext, loc~ : SourceLoc) -> Array[T] raise @codec.DataError
 pub async fn Db::run_background(Self) -> Unit
 pub fn Db::telemetry(Self) -> @telemetry.TelemetryConfig
 #callsite(autofill(loc))
@@ -104,8 +108,12 @@ pub async fn[R] Db::transaction_rollback_only(Self, loc~ : SourceLoc, async (DbT
 #callsite(autofill(loc))
 pub async fn Db::update(Self, @ast.UpdateAst, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
 #callsite(autofill(loc))
+pub async fn[T : @unmbt/ciallo-orm/schema.FromRow] Db::update_returning(Self, @ast.UpdateAst, ctx? : QueryContext, loc~ : SourceLoc) -> Array[T] raise @codec.DataError
+#callsite(autofill(loc))
 pub async fn Db::upsert(Self, table~ : String, columns~ : Array[String], rows~ : Array[Array[@unmbt/ciallo-orm/schema.SqlValue]], conflict_cols~ : Array[String], update_cols? : Array[String], batch_size? : Int32, tenant_col? : String, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
 pub fn Db::with_context(Self, QueryContext) -> Self
+#callsite(autofill(loc))
+pub async fn[R] Db::with_rollback_db(Self, loc~ : SourceLoc, async (Self) -> R) -> R
 pub impl @driver.SqlExecutor for Db
 
 pub struct DbTx {
@@ -113,6 +121,8 @@ pub struct DbTx {
 }
 #callsite(autofill(loc))
 pub async fn DbTx::delete(Self, @ast.DeleteAst, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
+#callsite(autofill(loc))
+pub async fn[T : @unmbt/ciallo-orm/schema.FromRow] DbTx::delete_returning(Self, @ast.DeleteAst, ctx? : QueryContext, loc~ : SourceLoc) -> Array[T] raise @codec.DataError
 pub fn DbTx::dialect(Self) -> @dialect.DialectKind
 pub async fn DbTx::exec_delete_ast(Self, @ast.DeleteAst, SourceLoc) -> @driver.ExecResult raise @codec.DataError
 pub async fn DbTx::exec_insert_ast(Self, @ast.InsertAst, SourceLoc) -> @driver.ExecResult raise @codec.DataError
@@ -136,9 +146,13 @@ pub async fn DbTx::insert(Self, @ast.InsertAst, ctx? : QueryContext, loc~ : Sour
 #callsite(autofill(loc))
 pub async fn DbTx::insert_many(Self, table~ : String, columns~ : Array[String], rows~ : Array[Array[@unmbt/ciallo-orm/schema.SqlValue]], batch_size? : Int32, tenant_col? : String, on_conflict? : @ast.OnConflict, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
 #callsite(autofill(loc))
+pub async fn[T : @unmbt/ciallo-orm/schema.FromRow] DbTx::insert_returning(Self, @ast.InsertAst, ctx? : QueryContext, loc~ : SourceLoc) -> Array[T] raise @codec.DataError
+#callsite(autofill(loc))
 pub async fn[R] DbTx::transaction(Self, loc~ : SourceLoc, async (Self) -> R) -> R
 #callsite(autofill(loc))
 pub async fn DbTx::update(Self, @ast.UpdateAst, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
+#callsite(autofill(loc))
+pub async fn[T : @unmbt/ciallo-orm/schema.FromRow] DbTx::update_returning(Self, @ast.UpdateAst, ctx? : QueryContext, loc~ : SourceLoc) -> Array[T] raise @codec.DataError
 #callsite(autofill(loc))
 pub async fn DbTx::upsert(Self, table~ : String, columns~ : Array[String], rows~ : Array[Array[@unmbt/ciallo-orm/schema.SqlValue]], conflict_cols~ : Array[String], update_cols? : Array[String], batch_size? : Int32, tenant_col? : String, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
 pub fn DbTx::with_context(Self, QueryContext) -> Self

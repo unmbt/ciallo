@@ -1,15 +1,22 @@
 ---
 name: unmbt-ciallo-gen
-description: Use when generating @schema.Schema implementations from #ciallo.schema MoonBit DTOs or generating typed TypeScript / MoonBit RPC SDKs from openapi.json.
+description: Use when generating @schema.Schema implementations, ORM models/queries, compile-time DI wiring, offline migration diffs/checks, or strongly-typed TypeScript / MoonBit Eden RPC SDKs.
 ---
 
 # unmbt/ciallo-gen
 
-Compile-time code generator (`wasm` + `native` CLI via `moonx` or `dev_build`).
+Compile-time AST code generator (`wasm` + `native` CLI via `moonx` or `dev_build`, powered by `moonbitlang/parser`).
 
 ## Commands
-- `ciallo-gen schema <input.mbt> -o <output.gen.mbt> [--check]`
-  - Supports `struct` (including generic), newtype `struct`, and unit `enum`.
-  - Enforces canonical `moon fmt` / `moon fix` spelling (`Int32`, `UInt32`, `T?`) and emits line-numbered diagnostics for legacy `Int`/`UInt`/`Option[T]` or payload ADTs.
+
+- `ciallo-gen schema <input.mbt|dir> -o <output.gen.mbt> [--check]`
+  - Supports `struct` (including generic & recursive with cycle guards), newtype `struct`, unit `enum`, and tagged/renamed ADTs (emitting matching `ToJson`/`FromJson` + `Schema`).
+  - Enforces canonical `moon fmt` / `moon fix` spelling (`Int32`, `UInt32`, `T?`) and rejects unknown `#ciallo.*` directives or parameters with line-numbered diagnostics.
+- `ciallo-gen orm <input.mbt|dir> -o <output.orm_gen.mbt> [--check]`
+  - Package-level multi-file symbol resolution supporting composite primary keys (`*_by_pk`), `JsonCol[T]`, `Snowflake`, `version_col`, `default`, `soft_delete`, and cross-file `preload_*` inheriting tenant/soft-delete scopes.
+- `ciallo-gen wire <dir> -o <output.wire_gen.mbt> [--check]`
+  - Compile-time DI topological sorting with cycle detection, distinct same-type parameters, `raise` constructors, and optional defaults.
 - `ciallo-gen eden --from <openapi.json> --target <ts|mbt> -o <output> [--check]`
-  - Maps `Int64String` -> `string`, `Nullable[T]` -> `T | null`, optional fields -> `?: T`, `NoContent` -> `Promise<void>`, and SSE/NDJSON -> `AsyncGenerator<T>`.
+  - Preserves strongly-typed path & query parameters (`Int32`, `Double`, `Bool`, `Array[T]`) in both TypeScript and MoonBit SDKs, supports `allOf` intersections, `multipart/form-data` (`FormData`) / `application/x-www-form-urlencoded` (`URLSearchParams`), `Int64String`, `Nullable[T]`, `NoContent`, and streaming SSE / NDJSON (`AsyncGenerator<T>` / `EdenStream[T]`).
+- `ciallo-gen migrate diff|verify-offline ...`
+  - Generates deterministic SQL migration diffs and verifies offline checksum ledgers. For live PostgreSQL / SQLite execution (`status|apply|down|verify|seed`), use the native `unmbt/ciallo-migrate/cmd/ciallo-migrate` CLI with `--url`.

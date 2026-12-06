@@ -10,3 +10,5 @@ import {
 import {
   "unmbt/ciallo-config" @ciallo_config,
 } for "test"
+
+supported_targets = "-all+native+js+wasm+wasm-gc"

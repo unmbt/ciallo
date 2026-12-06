@@ -8,16 +8,33 @@ pub(all) suberror RuntimeError {
 }
 
 ///|
-let next_key_id : Ref[Int32] = { val: 1, }
+let next_key_id : Ref[Int64] = { val: 1L, }
 
 ///|
-/// 零反射、零 unsafe 强类型上下文键（支持在定义 Key 时绑定 ctx.require 缺失状态码，如鉴权 401、租户头 400）
+/// Opaque type-erased container for heterogeneous `ContextStore` entries.
+/// Always holds a boxed `ValueBox[T]` whose concrete `T` is uniquely tied to
+/// the monotonic `Int64` identity of the `ContextKey[T]` that wrote it.
+priv type ErasedVal
+
+///|
+priv struct ValueBox[T] {
+  value : T
+}
+
+///|
+fn[T] erase_value(x : ValueBox[T]) -> ErasedVal = "%identity"
+
+///|
+fn[T] unerase_value(x : ErasedVal) -> ValueBox[T] = "%identity"
+
+///|
+/// 零反射、无锁并发安全强类型上下文键（支持在定义 Key 时绑定 ctx.require 缺失状态码，如鉴权 401、租户头 400）
 pub struct ContextKey[T] {
-  priv id : Int32
+  priv id : Int64
   priv name : String
   priv missing_status : Int32
   priv missing_detail : String?
-  priv slot : Ref[T?]
+  priv phantom : T?
 }
 
 ///|
@@ -27,8 +44,8 @@ pub fn[T] ContextKey::ContextKey(
   missing_detail? : String,
 ) -> ContextKey[T] {
   let id = next_key_id.val
-  next_key_id.val = id + 1
-  { id, name, missing_status, missing_detail, slot: { val: None, }, }
+  next_key_id.val = id + 1L
+  { id, name, missing_status, missing_detail, phantom: None, }
 }
 
 ///|
@@ -67,13 +84,13 @@ pub fn[T, U] ContextKey::same_key(
 ///|
 priv struct ErasedEntry {
   key_name : String
-  project : () -> Unit
+  value : ErasedVal
 }
 
 ///|
-/// 内部类型擦除存储容器（供 Env、Context 与 App providers 复用，零反射且读后立即清槽防 GC 泄漏）
+/// 内部类型擦除存储容器（供 Env、Context 与 App providers 复用，零闭包分配且无共享可变槽，并发安全）
 pub struct ContextStore {
-  priv entries : Map[Int32, ErasedEntry]
+  priv entries : Map[Int64, ErasedEntry]
 }
 
 ///|
@@ -87,24 +104,14 @@ pub fn[T] ContextStore::set(
   key : ContextKey[T],
   value : T,
 ) -> Unit {
-  let slot = key.slot
-  self.entries[key.id] = {
-    key_name: key.name,
-    project: () => slot.val = Some(value),
-  }
+  self.entries[key.id] = { key_name: key.name, value: erase_value({ value, }), }
 }
 
 ///|
 pub fn[T] ContextStore::get(self : ContextStore, key : ContextKey[T]) -> T? {
   match self.entries.get(key.id) {
-    None => None
-    Some(entry) => {
-      key.slot.val = None
-      (entry.project)()
-      let out = key.slot.val
-      key.slot.val = None
-      out
-    }
+    None => key.phantom
+    Some(entry) => Some((unerase_value(entry.value) : ValueBox[T]).value)
   }
 }
 
@@ -118,7 +125,7 @@ pub fn[T] ContextStore::contains(
 
 ///|
 pub fn ContextStore::clone(self : ContextStore) -> ContextStore {
-  let copied : Map[Int32, ErasedEntry] = Map([])
+  let copied : Map[Int64, ErasedEntry] = Map([])
   self.entries.each((k, v) => copied[k] = v)
   { entries: copied, }
 }
@@ -183,21 +190,28 @@ pub fn[T] EnvBuilder::bind(
 pub fn EnvBuilder::build(self : EnvBuilder) -> Env {
   let copied : Map[String, String] = Map([])
   self.vars.each((k, v) => copied[k] = v)
-  { vars: copied, bindings: self.bindings.clone(), }
+  { vars: copied, bindings: Base(self.bindings.clone()), }
+}
+
+///|
+/// Immutable linked overlay for per-request `Env::with_binding` derivations without cloning the base Map.
+priv enum BindingOverlay {
+  Base(ContextStore)
+  Layer(id~ : Int64, entry~ : ErasedEntry, parent~ : BindingOverlay)
 }
 
 ///|
 /// 运行期纯只读环境变量与宿主绑定容器（Native 启动构建一次零拷贝共享，JS Workers 按请求零开销包装宿主 env）
 pub struct Env {
   priv vars : Map[String, String]
-  priv bindings : ContextStore
+  priv bindings : BindingOverlay
 }
 
 ///|
 pub fn Env::Env(vars~ : Map[String, String] = Map([])) -> Env {
   let copied : Map[String, String] = Map([])
   vars.each((k, v) => copied[k] = v)
-  { vars: copied, bindings: ContextStore::ContextStore(), }
+  { vars: copied, bindings: Base(ContextStore::ContextStore()), }
 }
 
 ///|
@@ -220,15 +234,28 @@ pub fn Env::require_var(
 
 ///|
 pub fn[T] Env::get_binding(self : Env, key : ContextKey[T]) -> T? {
-  self.bindings.get(key)
+  let mut cur = self.bindings
+  for ;; {
+    match cur {
+      Layer(id~, entry~, parent~) =>
+        if id == key.id {
+          return Some((unerase_value(entry.value) : ValueBox[T]).value)
+        } else {
+          cur = parent
+        }
+      Base(store) => return store.get(key)
+    }
+  }
 }
 
 ///|
-/// 纯函数式派生包含新绑定的只读 Env（绝不修改原 Env 实例，供适配器按连接安全注入 remote_addr_key）
+/// 纯函数式派生包含新绑定的只读 Env（O(1) 不可变叠加层，绝不克隆基础 Map 或修改原 Env 实例）
 pub fn[T] Env::with_binding(self : Env, key : ContextKey[T], value : T) -> Env {
-  let next_bindings = self.bindings.clone()
-  next_bindings.set(key, value)
-  { vars: self.vars, bindings: next_bindings, }
+  let entry : ErasedEntry = {
+    key_name: key.name,
+    value: erase_value({ value, }),
+  }
+  { vars: self.vars, bindings: Layer(id=key.id, entry~, parent=self.bindings), }
 }
 
 ///|

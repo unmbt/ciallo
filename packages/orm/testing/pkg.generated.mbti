@@ -1,0 +1,21 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-orm/testing"
+
+import {
+  "unmbt/ciallo-orm/query",
+}
+
+// Values
+#callsite(autofill(loc))
+pub async fn[R] with_rollback_db(@query.Db, loc~ : SourceLoc, async (@query.Db) -> R) -> R
+
+#callsite(autofill(loc))
+pub async fn[R] with_rollback_tx(@query.Db, loc~ : SourceLoc, async (@query.DbTx) -> R) -> R
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

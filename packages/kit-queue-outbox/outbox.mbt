@@ -1,4 +1,7 @@
 ///|
+using @queue {type QueueError}
+
+///|
 /// DDL for the `_ciallo_outbox` transactional outbox table (PostgreSQL or SQLite/D1),
 /// including composite polling index `(status, available_at_ms, created_at_ms)`.
 pub fn outbox_table_ddl(dialect : @dialect.DialectKind) -> String {

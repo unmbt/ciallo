@@ -19,14 +19,22 @@ function parseMetrics(line) {
   return out;
 }
 
-// 1. Verify Eden TypeScript SDK stays in sync with OpenAPI contract
+// 1. Verify Schema & Eden TypeScript SDK stay in sync with this example's own OpenAPI contract
 run("moon", ["build", "packages/gen/cmd/ciallo-gen", "--target", "wasm"]);
 const genWasm = resolve(ROOT, "_build/wasm/debug/build/unmbt/ciallo-gen/cmd/ciallo-gen/ciallo-gen.wasm");
 run("moonrun", [
   genWasm,
+  "schema",
+  resolve(DEMO_DIR, "dto.mbt"),
+  "-o",
+  resolve(DEMO_DIR, "dto.schema.gen.mbt"),
+  "--check",
+]);
+run("moonrun", [
+  genWasm,
   "eden",
   "--from",
-  resolve(ROOT, "examples/fullstack-ssr/openapi.json"),
+  resolve(DEMO_DIR, "openapi.json"),
   "--target",
   "ts",
   "-o",

@@ -1,9 +1,22 @@
 import {
   "unmbt/webstd/http",
   "unmbt/ciallo",
+  "unmbt/ciallo/schema",
   "unmbt/ciallo-compress" @compress,
   "unmbt/ciallo-static" @static,
   "unmbt/ciallo-ssr" @ssr,
 }
 
+import {
+  "moonbitlang/core/async",
+  "unmbt/ciallo-testing" @ciallo_testing,
+  "unmbt/ciallo-example-fullstack-nuxt" @nuxt_demo,
+} for "test"
+
 supported_targets = "-all+native+js"
+
+dev_build(rule: "ciallo_schema", input: "dto.mbt", output: "dto.schema.gen.mbt")
+
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/async" ],
+)

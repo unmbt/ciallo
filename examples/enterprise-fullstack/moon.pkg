@@ -1,0 +1,32 @@
+import {
+  "unmbt/webstd/http",
+  "unmbt/ciallo",
+  "unmbt/ciallo/schema",
+  "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-orm/ast" @orm_ast,
+  "unmbt/ciallo-orm/query" @orm_query,
+  "unmbt/ciallo-orm/schema" @orm_schema,
+  "unmbt/ciallo-config" @config,
+  "unmbt/ciallo-security" @security,
+  "unmbt/ciallo-actuator" @actuator,
+  "unmbt/ciallo-otel" @otel,
+  "unmbt/ciallo-mcp" @mcp,
+  "unmbt/ciallo-mcp/http" @mcp_http,
+  "unmbt/ciallo-ssr" @ssr,
+}
+
+import {
+  "moonbitlang/core/async",
+  "unmbt/ciallo-driver-sqlite" @sqlite,
+  "unmbt/ciallo-orm/testing" @orm_testing,
+  "unmbt/ciallo-testing" @ciallo_testing,
+  "unmbt/ciallo-example-enterprise" @enterprise,
+} for "test"
+
+supported_targets = "-all+native+js"
+
+dev_build(rule: "ciallo_schema", input: "dto.mbt", output: "dto.schema.gen.mbt")
+
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/async" ],
+)

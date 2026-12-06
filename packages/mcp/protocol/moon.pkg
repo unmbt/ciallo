@@ -12,3 +12,5 @@ import {
 import {
   "unmbt/ciallo-mcp/protocol" @mcp_protocol,
 } for "test"
+
+supported_targets = "-all+native+js+wasm+wasm-gc"

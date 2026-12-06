@@ -1,0 +1,36 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-queue-redis"
+
+import {
+  "moonbitlang/core/json",
+  "unmbt/ciallo-id",
+  "unmbt/ciallo-queue",
+  "unmbt/ciallo-redis/client",
+  "unmbt/ciallo/runtime",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+pub struct RedisJobQueue {
+  client : @client.RedisClient
+  clock : &@runtime.Clock
+  key_prefix : String
+  id_gen : @ciallo-id.UuidV7Generator
+  idempotency_ttl_sec : Int64
+  lease_timeout_ms : Int64
+  in_flight : Map[String, (@ciallo-queue.Job, String)]
+}
+pub fn RedisJobQueue::RedisJobQueue(client~ : @client.RedisClient, clock? : &@runtime.Clock, key_prefix? : String, idempotency_ttl_sec? : Int64, lease_timeout_ms? : Int64) -> Self
+pub async fn RedisJobQueue::ack(Self, job_id~ : String) -> Unit raise @ciallo-queue.QueueError
+pub async fn RedisJobQueue::enqueue(Self, queue~ : String, payload~ : @json.Json, options? : @ciallo-queue.EnqueueOptions) -> String raise @ciallo-queue.QueueError
+pub async fn RedisJobQueue::nack(Self, job_id~ : String, delay_ms? : Int64) -> Unit raise @ciallo-queue.QueueError
+pub async fn RedisJobQueue::poll(Self, queue~ : String) -> @ciallo-queue.Job? raise @ciallo-queue.QueueError
+pub async fn RedisJobQueue::requeue_processing(Self, queue~ : String, max_count? : Int32) -> Int32 raise @ciallo-queue.QueueError
+pub impl @ciallo-queue.JobQueue for RedisJobQueue
+
+// Type aliases
+
+// Traits

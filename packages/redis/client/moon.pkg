@@ -27,6 +27,11 @@ import {
   "unmbt/ciallo-redis/client",
 } for "test"
 
+#cfg(target = "native")
+import {
+  "moonbitlang/core/env",
+} for "test"
+
 supported_targets = "-all+native+js+wasm"
 
 options(
@@ -44,5 +49,6 @@ options(
     "tls_wasm_test.mbt": [ "wasm" ],
     "tcp_transport_js.mbt": [ "js" ],
     "tcp_transport_js_test.mbt": [ "js" ],
+    "live_redis_test.mbt": [ "native" ],
   },
 )

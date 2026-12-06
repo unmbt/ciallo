@@ -194,6 +194,86 @@ fn oa_schema_to_mbt_type(schema : Json) -> String {
 }
 
 ///|
+fn mbt_scalar_param_type(raw : String) -> String {
+  match raw {
+    "Int32" | "Double" | "Bool" | "String" => raw
+    _ => "String"
+  }
+}
+
+///|
+fn mbt_query_param_type(raw : String) -> String {
+  match raw {
+    "Int32" | "Double" | "Bool" | "String" => raw
+    "Array[String]" | "Array[Int32]" | "Array[Double]" | "Array[Bool]" => raw
+    _ => "String"
+  }
+}
+
+///|
+fn mbt_scalar_to_str(expr : String, pty : String) -> String {
+  if pty == "String" {
+    expr
+  } else {
+    "\{expr}.to_string()"
+  }
+}
+
+///|
+fn mbt_array_elem_type(arr_ty : String) -> String? {
+  if arr_ty.has_prefix("Array[") && arr_ty.has_suffix("]") {
+    Some(arr_ty[6:arr_ty.length() - 1].to_owned())
+  } else {
+    None
+  }
+}
+
+///|
+fn hex_nibble(n : Int32) -> Char {
+  match n & 0xF {
+    0 => '0'
+    1 => '1'
+    2 => '2'
+    3 => '3'
+    4 => '4'
+    5 => '5'
+    6 => '6'
+    7 => '7'
+    8 => '8'
+    9 => '9'
+    10 => 'A'
+    11 => 'B'
+    12 => 'C'
+    13 => 'D'
+    14 => 'E'
+    _ => 'F'
+  }
+}
+
+///|
+fn encode_query_key_literal(raw : String) -> String {
+  let sb = StringBuilder()
+  for b in @utf8.encode(raw) {
+    let c = b.to_int()
+    let safe = (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      (c >= 48 && c <= 57) ||
+      c == 45 ||
+      c == 46 ||
+      c == 95 ||
+      c == 126
+    if safe {
+      sb.write_char(c.unsafe_to_char())
+    } else {
+      sb.write_char('%')
+      sb.write_char(hex_nibble((c >> 4) & 0xF))
+      sb.write_char(hex_nibble(c & 0xF))
+    }
+  }
+  escape_mbt_string(sb.to_string())
+}
+
+///|
 fn extract_variant_tag_literal(prop_schema : Json) -> String? {
   match prop_schema {
     Object(pm) =>
@@ -761,14 +841,16 @@ pub fn generate_eden_mbt(openapi_json : Json) -> String raise GenError {
 
                   let sig_params : Array[String] = ["self : EdenClient"]
                   for pp in path_params {
-                    sig_params.push("\{mbt_fn_ident(pp.0)}~ : String")
+                    let eff_ty = mbt_scalar_param_type(pp.1)
+                    sig_params.push("\{mbt_fn_ident(pp.0)}~ : \{eff_ty}")
                   }
                   for qp in query_params {
                     let q_ident = mbt_fn_ident(qp.0)
+                    let eff_ty = mbt_query_param_type(qp.1)
                     if qp.2 {
-                      sig_params.push("\{q_ident}~ : String")
+                      sig_params.push("\{q_ident}~ : \{eff_ty}")
                     } else {
-                      sig_params.push("\{q_ident}? : String")
+                      sig_params.push("\{q_ident}? : \{eff_ty}")
                     }
                   }
                   match body_ty {
@@ -804,73 +886,93 @@ pub fn generate_eden_mbt(openapi_json : Json) -> String raise GenError {
                     "mut "
                   }
                   sb.write_string(
-                    "  let \{mut_kw}path = \"\{escape_mbt_string(oa_path)}\"\n",
+                    "  let \{mut_kw}__path = \"\{escape_mbt_string(oa_path)}\"\n",
                   )
                   for pp in path_params {
                     let p_ident = mbt_fn_ident(pp.0)
-                    let rep_line = "  path = path.replace(old=\"{\{pp.0}}\", new=@url.percent_encode(\{p_ident}))"
+                    let eff_ty = mbt_scalar_param_type(pp.1)
+                    let str_expr = mbt_scalar_to_str(p_ident, eff_ty)
+                    let rep_line = "  __path = __path.replace(old=\"{\{pp.0}}\", new=@url.percent_encode(\{str_expr}))"
                     if rep_line.length() <= 80 {
                       sb.write_string("\{rep_line}\n")
                     } else {
                       sb.write_string(
-                        "  path = path.replace(\n    old=\"{\{pp.0}}\",\n    new=@url.percent_encode(\{p_ident}),\n  )\n",
+                        "  __path = __path.replace(\n    old=\"{\{pp.0}}\",\n    new=@url.percent_encode(\{str_expr}),\n  )\n",
                       )
                     }
                   }
                   if !query_params.is_empty() {
-                    sb.write_string("  let qs_parts : Array[String] = []\n")
+                    sb.write_string("  let __qs_parts : Array[String] = []\n")
                     for qp in query_params {
                       let q_ident = mbt_fn_ident(qp.0)
-                      let k_esc = escape_mbt_string(qp.0)
-                      if qp.2 {
-                        sb.write_string(
-                          "  qs_parts.push(\"\{k_esc}=\\{@url.encode_query_component(\{q_ident})}\")\n",
-                        )
-                      } else {
-                        sb.write_string(
-                          "  match \{q_ident} {\n    Some(v) => qs_parts.push(\"\{k_esc}=\\{@url.encode_query_component(v)}\")\n    None => ()\n  }\n",
-                        )
+                      let eff_ty = mbt_query_param_type(qp.1)
+                      let k_esc = encode_query_key_literal(qp.0)
+                      match mbt_array_elem_type(eff_ty) {
+                        Some(elem_ty) => {
+                          let item_expr = mbt_scalar_to_str("__item", elem_ty)
+                          if qp.2 {
+                            sb.write_string(
+                              "  for __item in \{q_ident} {\n    __qs_parts.push(\"\{k_esc}=\\{@url.encode_query_component(\{item_expr})}\")\n  }\n",
+                            )
+                          } else {
+                            sb.write_string(
+                              "  match \{q_ident} {\n    Some(__items) =>\n      for __item in __items {\n        __qs_parts.push(\"\{k_esc}=\\{@url.encode_query_component(\{item_expr})}\")\n      }\n    None => ()\n  }\n",
+                            )
+                          }
+                        }
+                        None =>
+                          if qp.2 {
+                            let val_expr = mbt_scalar_to_str(q_ident, eff_ty)
+                            sb.write_string(
+                              "  __qs_parts.push(\"\{k_esc}=\\{@url.encode_query_component(\{val_expr})}\")\n",
+                            )
+                          } else {
+                            let val_expr = mbt_scalar_to_str("__v", eff_ty)
+                            sb.write_string(
+                              "  match \{q_ident} {\n    Some(__v) => __qs_parts.push(\"\{k_esc}=\\{@url.encode_query_component(\{val_expr})}\")\n    None => ()\n  }\n",
+                            )
+                          }
                       }
                     }
                     sb.write_string(
-                      "  if !qs_parts.is_empty() {\n    let qs = qs_parts.join(\"&\")\n    path = \"\\{path}?\\{qs}\"\n  }\n",
+                      "  if !__qs_parts.is_empty() {\n    let __qs = __qs_parts.join(\"&\")\n    __path = \"\\{__path}?\\{__qs}\"\n  }\n",
                     )
                   }
                   sb.write_string(
-                    "  let req_headers = @http.Headers::Headers()\n",
+                    "  let __req_headers = @http.Headers::Headers()\n",
                   )
                   sb.write_string(
-                    "  for h in self.default_headers {\n    req_headers.set(h.0, h.1)\n  }\n",
+                    "  for __h in self.default_headers {\n    __req_headers.set(__h.0, __h.1)\n  }\n",
                   )
                   sb.write_string(
-                    "  for h in headers {\n    req_headers.set(h.0, h.1)\n  }\n",
+                    "  for __h in headers {\n    __req_headers.set(__h.0, __h.1)\n  }\n",
                   )
                   match body_ty {
                     Some(_) => {
                       sb.write_string(
-                        "  req_headers.set(\"content-type\", \"application/json\")\n",
+                        "  __req_headers.set(\"content-type\", \"application/json\")\n",
                       )
                       sb.write_string(
-                        "  let req = @http.Request::Request(\n    meth=@http.Method::parse(\"\{meth_upper}\"),\n    url=\"\\{self.base_url}\\{path}\",\n    headers=req_headers,\n    body=@http.Body::Text(@json.ToJson::to_json(body).stringify()),\n  ) catch {\n    err => raise EdenApiError::DecodeFailed(\"invalid URL: \\{Repr(err)}\")\n  }\n",
+                        "  let __req = @http.Request::Request(\n    meth=@http.Method::parse(\"\{meth_upper}\"),\n    url=\"\\{self.base_url}\\{__path}\",\n    headers=__req_headers,\n    body=@http.Body::Text(@json.ToJson::to_json(body).stringify()),\n  ) catch {\n    err => raise EdenApiError::DecodeFailed(\"invalid URL: \\{Repr(err)}\")\n  }\n",
                       )
                     }
                     None =>
                       sb.write_string(
-                        "  let req = @http.Request::Request(\n    meth=@http.Method::parse(\"\{meth_upper}\"),\n    url=\"\\{self.base_url}\\{path}\",\n    headers=req_headers,\n  ) catch {\n    err => raise EdenApiError::DecodeFailed(\"invalid URL: \\{Repr(err)}\")\n  }\n",
+                        "  let __req = @http.Request::Request(\n    meth=@http.Method::parse(\"\{meth_upper}\"),\n    url=\"\\{self.base_url}\\{__path}\",\n    headers=__req_headers,\n  ) catch {\n    err => raise EdenApiError::DecodeFailed(\"invalid URL: \\{Repr(err)}\")\n  }\n",
                       )
                   }
-                  sb.write_string("  let resp = self.send_checked(req)\n")
+                  sb.write_string("  let __resp = self.send_checked(__req)\n")
                   if is_sse {
-                    sb.write_string("  eden_sse_stream(resp)\n}\n")
+                    sb.write_string("  eden_sse_stream(__resp)\n}\n")
                   } else if is_ndjson {
-                    sb.write_string("  eden_ndjson_stream(resp)\n}\n")
+                    sb.write_string("  eden_ndjson_stream(__resp)\n}\n")
                   } else if is_void {
-                    sb.write_string("  ignore(resp)\n}\n")
+                    sb.write_string("  ignore(__resp)\n}\n")
                   } else {
                     sb.write_string(
-                      "  let raw = resp.body.read_all_text() catch {\n    err =>\n      raise EdenApiError::DecodeFailed(\"failed reading response body: \\{err}\")\n  }\n",
+                      "  let __raw = __resp.body.read_all_text() catch {\n    err =>\n      raise EdenApiError::DecodeFailed(\"failed reading response body: \\{err}\")\n  }\n",
                     )
-                    sb.write_string("  eden_decode_json(raw)\n}\n")
+                    sb.write_string("  eden_decode_json(__raw)\n}\n")
                   }
                 }
                 _ => ()

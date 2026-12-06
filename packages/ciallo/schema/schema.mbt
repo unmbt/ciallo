@@ -180,6 +180,8 @@ pub(all) enum SchemaNode {
     discriminator~ : String?,
     meta~ : SchemaMeta,
   )
+  AllOf(schemas~ : Array[SchemaNode], meta~ : SchemaMeta)
+  OneOf(variants~ : Array[SchemaNode], meta~ : SchemaMeta)
   Nullable(SchemaNode)
   Ref(SchemaRef)
 }
@@ -285,6 +287,30 @@ pub fn SchemaNode::union(
   meta~ : SchemaMeta = SchemaMeta::SchemaMeta(),
 ) -> SchemaNode {
   Union(variants~, discriminator~, meta~)
+}
+
+///|
+pub fn SchemaNode::any_of(
+  variants : Array[SchemaNode],
+  meta~ : SchemaMeta = SchemaMeta::SchemaMeta(),
+) -> SchemaNode {
+  Union(variants~, discriminator=None, meta~)
+}
+
+///|
+pub fn SchemaNode::one_of(
+  variants : Array[SchemaNode],
+  meta~ : SchemaMeta = SchemaMeta::SchemaMeta(),
+) -> SchemaNode {
+  OneOf(variants~, meta~)
+}
+
+///|
+pub fn SchemaNode::all_of(
+  schemas : Array[SchemaNode],
+  meta~ : SchemaMeta = SchemaMeta::SchemaMeta(),
+) -> SchemaNode {
+  AllOf(schemas~, meta~)
 }
 
 ///|

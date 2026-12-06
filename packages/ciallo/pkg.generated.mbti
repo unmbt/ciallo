@@ -25,6 +25,8 @@ pub fn project_json(@json.Json, @schema.SchemaNode, @schema.FieldMask) -> @json.
 
 pub let remote_addr_key : @runtime.ContextKey[String]
 
+pub fn sanitize_filename(StringView) -> String
+
 pub fn scalar_html(title~ : String, spec_url? : String, script_url? : String, custom_css? : String) -> String
 
 pub fn[T : @schema.Schema] schema_of(T?) -> @schema.SchemaNode
@@ -42,11 +44,15 @@ pub let ws_upgrade_slot_key : @runtime.ContextKey[@runtime.WsUpgradeSlot]
 // Types and methods
 
 // Type aliases
+pub using @openapi {type ApiKeyLocation}
+
 pub using @core {type App}
 
 pub using @core {type AppBuildError}
 
 pub using @core {type AppOptions}
+
+pub type AroundHook = async (@core.Context, async (@core.Context) -> @http.Response) -> @http.Response
 
 pub using @schema {type Base64Bytes}
 
@@ -76,6 +82,10 @@ pub using @schema {type FieldMask}
 
 pub using @runtime {type FixedClock}
 
+pub using @http {type FormData}
+
+pub using @http {type FormEntry}
+
 pub using @http {type Headers}
 
 pub using @runtime {type HealthStatus}
@@ -90,7 +100,15 @@ pub using @http {type Method}
 
 pub using @runtime {type MockHttpClient}
 
+pub using @http {type MultipartLimits}
+
+pub using @http {type MultipartPart}
+
+pub using @http {type MultipartReader}
+
 pub using @http {type NdjsonDecoder}
+
+pub type Next = async (@core.Context) -> @http.Response
 
 pub using @schema {type NoContent}
 
@@ -113,6 +131,8 @@ pub using @core {type PluginMeta}
 pub using @core {type ProblemDetails}
 
 pub using @http {type Request}
+
+pub using @openapi {type RequestBodySpec}
 
 pub using @http {type Response}
 
@@ -141,6 +161,10 @@ pub using @schema {type SchemaNode}
 pub using @schema {type SchemaRef}
 
 pub using @core {type Scope}
+
+pub using @openapi {type SecurityRequirement}
+
+pub using @openapi {type SecurityScheme}
 
 pub using @http {type SseDecoder}
 

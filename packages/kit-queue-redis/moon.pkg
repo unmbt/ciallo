@@ -1,0 +1,21 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/json",
+  "unmbt/ciallo/runtime",
+  "unmbt/ciallo-id" @id,
+  "unmbt/ciallo-queue" @queue,
+  "unmbt/ciallo-redis/client" @redis_client,
+  "unmbt/ciallo-redis/resp",
+}
+
+import {
+  "moonbitlang/core/async",
+  "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-queue-redis" @queue_redis,
+} for "test"
+
+supported_targets = "-all+native+js+wasm"
+
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/async" ],
+)

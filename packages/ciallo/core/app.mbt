@@ -1,6 +1,23 @@
 ///|
+let next_hook_id : Ref[Int64] = { val: 1L, }
+
+///|
+fn alloc_hook_id() -> Int64 {
+  let id = next_hook_id.val
+  next_hook_id.val = id + 1L
+  id
+}
+
+///|
 priv struct ScopedHook[H] {
+  id : Int64
   scope : Scope
+  hook : H
+}
+
+///|
+priv struct TaggedHook[H] {
+  id : Int64
   hook : H
 }
 
@@ -10,14 +27,30 @@ priv struct RouteEntry {
   path : String
   options : RouteOptions
   handler : Handler
-  parse_hooks : Array[ContextHook]
-  transform_hooks : Array[ContextHook]
-  before_handle_hooks : Array[EarlyHook]
-  after_handle_hooks : Array[ResponseHook]
-  map_response_hooks : Array[ResponseHook]
-  after_response_hooks : Array[async (Context, @http.Response) -> Unit]
-  error_mappers : Array[ErrorMapper]
-  trace_listeners : Array[TraceListener]
+  parse_hooks : Array[TaggedHook[ContextHook]]
+  transform_hooks : Array[TaggedHook[ContextHook]]
+  before_handle_hooks : Array[TaggedHook[EarlyHook]]
+  around_hooks : Array[TaggedHook[AroundHook]]
+  after_handle_hooks : Array[TaggedHook[ResponseHook]]
+  map_response_hooks : Array[TaggedHook[ResponseHook]]
+  after_response_hooks : Array[
+    TaggedHook[async (Context, @http.Response) -> Unit],
+  ]
+  error_mappers : Array[TaggedHook[ErrorMapper]]
+  trace_listeners : Array[TaggedHook[TraceListener]]
+}
+
+///|
+priv struct MountEntry {
+  prefix : String
+  child : App
+  entry : RouteEntry
+}
+
+///|
+priv struct CompiledMount {
+  prefix : String
+  plan : CompiledRoutePlan
 }
 
 ///|
@@ -26,8 +59,45 @@ fn[H] clone_scoped_hooks(arr : Array[ScopedHook[H]]) -> Array[ScopedHook[H]] {
 }
 
 ///|
+fn[H] snapshot_tagged_hooks(arr : Array[ScopedHook[H]]) -> Array[TaggedHook[H]] {
+  arr.map(sh => { id: sh.id, hook: sh.hook, })
+}
+
+///|
 fn[H] extract_hooks(arr : Array[ScopedHook[H]]) -> Array[H] {
   arr.map(sh => sh.hook)
+}
+
+///|
+priv struct ScopedEarlyHook {
+  id : Int64
+  prefix : String?
+  hook : EarlyHook
+}
+
+///|
+fn[H] merge_deferred_global_hooks(
+  entry_hooks : Array[TaggedHook[H]],
+  root_hooks : Array[ScopedHook[H]],
+) -> Array[H] {
+  let out : Array[H] = Array(capacity=entry_hooks.length())
+  let seen : Map[Int64, Bool] = Map([])
+  for th in entry_hooks {
+    if th.id > 0L {
+      if seen.contains(th.id) {
+        continue
+      }
+      seen[th.id] = true
+    }
+    out.push(th.hook)
+  }
+  for sh in root_hooks {
+    if sh.scope == Global && !seen.contains(sh.id) {
+      seen[sh.id] = true
+      out.push(sh.hook)
+    }
+  }
+  out
 }
 
 ///|
@@ -36,24 +106,85 @@ fn[H] promote_hooks(
   source : Array[ScopedHook[H]],
 ) -> Unit {
   for sh in source {
-    match sh.scope {
-      Local => ()
-      Scoped => target.push({ scope: Local, hook: sh.hook, })
-      Global => target.push({ scope: Global, hook: sh.hook, })
+    let next_scope = match sh.scope {
+      Local => continue
+      Scoped => Local
+      Global => Global
     }
+    if sh.id > 0L {
+      let mut found = false
+      for i in 0..<target.length() {
+        if target[i].id == sh.id {
+          found = true
+          if next_scope == Global && target[i].scope != Global {
+            target[i] = { ..target[i], scope: Global, }
+          }
+          break
+        }
+      }
+      if found {
+        continue
+      }
+    }
+    target.push({ id: sh.id, scope: next_scope, hook: sh.hook, })
   }
 }
 
 ///|
-fn[H] prepend_hooks(prefix : Array[H], base : Array[H]) -> Array[H] {
-  let out : Array[H] = []
+fn[H] prepend_tagged_hooks(
+  prefix : Array[TaggedHook[H]],
+  base : Array[TaggedHook[H]],
+) -> Array[TaggedHook[H]] {
+  let out : Array[TaggedHook[H]] = Array(
+    capacity=prefix.length() + base.length(),
+  )
+  let seen : Map[Int64, Bool] = Map([])
   for h in prefix {
+    if h.id > 0L {
+      if seen.contains(h.id) {
+        continue
+      }
+      seen[h.id] = true
+    }
     out.push(h)
   }
   for h in base {
+    if h.id > 0L {
+      if seen.contains(h.id) {
+        continue
+      }
+      seen[h.id] = true
+    }
     out.push(h)
   }
   out
+}
+
+///|
+fn path_matches_prefix(path : String, prefix : String) -> Bool {
+  if prefix.is_empty() || prefix == "/" {
+    true
+  } else if path == prefix {
+    true
+  } else if path.has_prefix(prefix) {
+    path.length() > prefix.length() && path.code_unit_at(prefix.length()) == '/'
+  } else {
+    false
+  }
+}
+
+///|
+fn strip_mount_prefix(path : String, prefix : String) -> String {
+  if path.length() <= prefix.length() {
+    "/"
+  } else {
+    let rest = path[prefix.length():].to_owned()
+    if rest.is_empty() {
+      "/"
+    } else {
+      rest
+    }
+  }
 }
 
 ///|
@@ -129,14 +260,28 @@ const STAGE_TRACE : UInt32 = 0x0400U
 const STAGE_RESP_SCHEMA : UInt32 = 0x0800U
 
 ///|
+const STAGE_AROUND : UInt32 = 0x1000U
+
+///|
 const STAGE_TRANSFORM_ANY : UInt32 = 0x003EU
 
 ///|
 /// Frozen per-route execution plan built once during `App::freeze()`.
-/// Precomputes active stage bitmask and compiles params/query/body/response schemas so
-/// hot `App::fetch` calls skip empty stages with a single bitwise check and never recompile NFAs.
+/// Precomputes active stage bitmask, merges deferred root `Scope::Global` hooks,
+/// and compiles params/query/body/response schemas so hot `App::fetch` calls skip empty stages
+/// with a single bitwise check and never recompile NFAs.
 priv struct CompiledRoutePlan {
-  entry : RouteEntry
+  options : RouteOptions
+  handler : Handler
+  parse_hooks : Array[ContextHook]
+  transform_hooks : Array[ContextHook]
+  before_handle_hooks : Array[EarlyHook]
+  around_hooks : Array[AroundHook]
+  after_handle_hooks : Array[ResponseHook]
+  map_response_hooks : Array[ResponseHook]
+  after_response_hooks : Array[async (Context, @http.Response) -> Unit]
+  error_mappers : Array[ErrorMapper]
+  trace_listeners : Array[TraceListener]
   stage_mask : UInt32
   effective_sse_heartbeat_ms : Int32?
   params_compiled : @schema.CompiledSchema?
@@ -146,15 +291,52 @@ priv struct CompiledRoutePlan {
 }
 
 ///|
-fn compile_route_plan(
+fn App::compile_route_plan(
+  self : App,
   entry : RouteEntry,
-  default_sse_heartbeat_ms : Int32?,
+  handler_override? : Handler,
 ) -> CompiledRoutePlan {
+  let parse_hooks = merge_deferred_global_hooks(
+    entry.parse_hooks,
+    self.parse_hooks,
+  )
+  let transform_hooks = merge_deferred_global_hooks(
+    entry.transform_hooks,
+    self.transform_hooks,
+  )
+  let before_handle_hooks = merge_deferred_global_hooks(
+    entry.before_handle_hooks,
+    self.before_handle_hooks,
+  )
+  let around_hooks = merge_deferred_global_hooks(
+    entry.around_hooks,
+    self.around_hooks,
+  )
+  let after_handle_hooks = merge_deferred_global_hooks(
+    entry.after_handle_hooks,
+    self.after_handle_hooks,
+  )
+  let map_response_hooks = merge_deferred_global_hooks(
+    entry.map_response_hooks,
+    self.map_response_hooks,
+  )
+  let after_response_hooks = merge_deferred_global_hooks(
+    entry.after_response_hooks,
+    self.after_response_hooks,
+  )
+  let error_mappers = merge_deferred_global_hooks(
+    entry.error_mappers,
+    self.error_mappers,
+  )
+  let trace_listeners = merge_deferred_global_hooks(
+    entry.trace_listeners,
+    self.trace_listeners,
+  )
   let mut mask : UInt32 = 0U
-  if !entry.parse_hooks.is_empty() {
+  if !parse_hooks.is_empty() {
     mask = mask | STAGE_PARSE
   }
-  if !entry.transform_hooks.is_empty() {
+  if !transform_hooks.is_empty() {
     mask = mask | STAGE_TRANSFORM_HOOKS
   }
   let params_compiled = match entry.options.params_schema {
@@ -181,19 +363,22 @@ fn compile_route_plan(
   if entry.options.allow_sparse_fields {
     mask = mask | STAGE_SPARSE_FIELDS
   }
-  if !entry.before_handle_hooks.is_empty() {
+  if !before_handle_hooks.is_empty() {
     mask = mask | STAGE_BEFORE_HANDLE
   }
-  if !entry.after_handle_hooks.is_empty() {
+  if !around_hooks.is_empty() {
+    mask = mask | STAGE_AROUND
+  }
+  if !after_handle_hooks.is_empty() {
     mask = mask | STAGE_AFTER_HANDLE
   }
-  if !entry.map_response_hooks.is_empty() {
+  if !map_response_hooks.is_empty() {
     mask = mask | STAGE_MAP_RESPONSE
   }
-  if !entry.after_response_hooks.is_empty() {
+  if !after_response_hooks.is_empty() {
     mask = mask | STAGE_AFTER_RESPONSE
   }
-  if !entry.trace_listeners.is_empty() {
+  if !trace_listeners.is_empty() {
     mask = mask | STAGE_TRACE
   }
   let response_compiled = match entry.options.response_schema {
@@ -205,10 +390,24 @@ fn compile_route_plan(
   }
   let effective_sse_heartbeat_ms = match entry.options.sse_heartbeat_ms {
     Some(ms) => Some(ms)
-    None => default_sse_heartbeat_ms
+    None => self.options.default_sse_heartbeat_ms
+  }
+  let effective_handler = match handler_override {
+    Some(h) => h
+    None => entry.handler
   }
   {
-    entry,
+    options: entry.options,
+    handler: effective_handler,
+    parse_hooks,
+    transform_hooks,
+    before_handle_hooks,
+    around_hooks,
+    after_handle_hooks,
+    map_response_hooks,
+    after_response_hooks,
+    error_mappers,
+    trace_listeners,
     stage_mask: mask,
     effective_sse_heartbeat_ms,
     params_compiled,
@@ -230,6 +429,7 @@ pub struct App {
   priv mut fallback_entry : RouteEntry?
   priv mut fallback_allow_override : Bool
   priv mut compiled_fallback : CompiledRoutePlan?
+  priv mut compiled_mounts : Array[CompiledMount]
   priv mut frozen_map_hooks : Array[ResponseHook]
   priv mut frozen_after_resp_hooks : Array[
     async (Context, @http.Response) -> Unit,
@@ -239,10 +439,12 @@ pub struct App {
   priv mut has_any_trace_listeners : Bool
   priv mut has_request_hooks : Bool
   priv routes : Array[RouteEntry]
-  priv request_hooks : Array[EarlyHook]
+  priv mounts : Array[MountEntry]
+  priv request_hooks : Array[ScopedEarlyHook]
   priv parse_hooks : Array[ScopedHook[ContextHook]]
   priv transform_hooks : Array[ScopedHook[ContextHook]]
   priv before_handle_hooks : Array[ScopedHook[EarlyHook]]
+  priv around_hooks : Array[ScopedHook[AroundHook]]
   priv after_handle_hooks : Array[ScopedHook[ResponseHook]]
   priv map_response_hooks : Array[ScopedHook[ResponseHook]]
   priv after_response_hooks : Array[
@@ -282,6 +484,7 @@ pub fn App::App(
     fallback_entry: None,
     fallback_allow_override: false,
     compiled_fallback: None,
+    compiled_mounts: [],
     frozen_map_hooks: [],
     frozen_after_resp_hooks: [],
     frozen_error_mappers: [],
@@ -289,10 +492,12 @@ pub fn App::App(
     has_any_trace_listeners: false,
     has_request_hooks: false,
     routes: [],
+    mounts: [],
     request_hooks: [],
     parse_hooks: [],
     transform_hooks: [],
     before_handle_hooks: [],
+    around_hooks: [],
     after_handle_hooks: [],
     map_response_hooks: [],
     after_response_hooks: [],
@@ -343,10 +548,7 @@ pub fn App::freeze(self : App) -> App {
     let mut any_trace = !self.frozen_trace_listeners.is_empty()
     let r : @router.Router[CompiledRoutePlan] = @router.Router::Router()
     for entry in self.routes {
-      let plan = compile_route_plan(
-        entry,
-        self.options.default_sse_heartbeat_ms,
-      )
+      let plan = self.compile_route_plan(entry)
       if (plan.stage_mask & STAGE_TRACE) != 0U {
         any_trace = true
       }
@@ -354,12 +556,42 @@ pub fn App::freeze(self : App) -> App {
         _ => ()
       }
     }
+    let compiled_mounts : Array[CompiledMount] = Array(
+      capacity=self.mounts.length(),
+    )
+    for m in self.mounts {
+      ignore(m.child.freeze())
+      let mount_prefix = m.prefix
+      let child_app = m.child
+      let dispatch_handler : Handler = ctx => {
+        let stripped_path = strip_mount_prefix(ctx.req.url.path, mount_prefix)
+        let sub_url : @url.Url = { ..ctx.req.url, path: stripped_path, }
+        let sub_body = match ctx.body_state {
+          Buffered(data, _) => @http.Body::Bytes(data)
+          Unread(b) => b
+          StreamConsumed => ctx.req.body
+        }
+        let sub_req : @http.Request = {
+          ..ctx.req,
+          url: sub_url,
+          body: sub_body,
+        }
+        child_app.fetch(sub_req, env=ctx.env, exec_ctx=ctx.exec_ctx)
+      }
+      let mount_plan = self.compile_route_plan(
+        m.entry,
+        handler_override=dispatch_handler,
+      )
+      if (mount_plan.stage_mask & STAGE_TRACE) != 0U {
+        any_trace = true
+      }
+      compiled_mounts.push({ prefix: mount_prefix, plan: mount_plan, })
+    }
+    compiled_mounts.sort_by((a, b) => b.prefix.length() - a.prefix.length())
+    self.compiled_mounts = compiled_mounts
     match self.fallback_entry {
       Some(fb_entry) => {
-        let fb_plan = compile_route_plan(
-          fb_entry,
-          self.options.default_sse_heartbeat_ms,
-        )
+        let fb_plan = self.compile_route_plan(fb_entry)
         if (fb_plan.stage_mask & STAGE_TRACE) != 0U {
           any_trace = true
         }
@@ -391,7 +623,7 @@ fn App::rebuild_validate_router(self : App) -> Unit {
 /// (including `guard_group`); use `on_before_handle` for route-scoped pre-handle guards.
 pub fn App::on_request(self : App, hook : EarlyHook) -> App raise AppBuildError {
   self.ensure_mutable()
-  self.request_hooks.push(hook)
+  self.request_hooks.push({ id: alloc_hook_id(), prefix: None, hook, })
   self
 }
 
@@ -402,7 +634,7 @@ pub fn App::on_parse(
   hook : ContextHook,
 ) -> App raise AppBuildError {
   self.ensure_mutable()
-  self.parse_hooks.push({ scope, hook, })
+  self.parse_hooks.push({ id: alloc_hook_id(), scope, hook, })
   self
 }
 
@@ -413,7 +645,7 @@ pub fn App::on_transform(
   hook : ContextHook,
 ) -> App raise AppBuildError {
   self.ensure_mutable()
-  self.transform_hooks.push({ scope, hook, })
+  self.transform_hooks.push({ id: alloc_hook_id(), scope, hook, })
   self
 }
 
@@ -424,7 +656,20 @@ pub fn App::on_before_handle(
   hook : EarlyHook,
 ) -> App raise AppBuildError {
   self.ensure_mutable()
-  self.before_handle_hooks.push({ scope, hook, })
+  self.before_handle_hooks.push({ id: alloc_hook_id(), scope, hook, })
+  self
+}
+
+///|
+/// Registers an onion-style wrapping hook around Stage 5 (`Handle`) execution.
+/// Zero-overhead for routes without `around` hooks (skipped via `STAGE_AROUND` bitmask).
+pub fn App::on_around(
+  self : App,
+  scope~ : Scope = Local,
+  hook : AroundHook,
+) -> App raise AppBuildError {
+  self.ensure_mutable()
+  self.around_hooks.push({ id: alloc_hook_id(), scope, hook, })
   self
 }
 
@@ -435,7 +680,7 @@ pub fn App::on_after_handle(
   hook : ResponseHook,
 ) -> App raise AppBuildError {
   self.ensure_mutable()
-  self.after_handle_hooks.push({ scope, hook, })
+  self.after_handle_hooks.push({ id: alloc_hook_id(), scope, hook, })
   self
 }
 
@@ -446,7 +691,7 @@ pub fn App::on_map_response(
   hook : ResponseHook,
 ) -> App raise AppBuildError {
   self.ensure_mutable()
-  self.map_response_hooks.push({ scope, hook, })
+  self.map_response_hooks.push({ id: alloc_hook_id(), scope, hook, })
   self
 }
 
@@ -457,7 +702,7 @@ pub fn App::on_after_response(
   hook : async (Context, @http.Response) -> Unit,
 ) -> App raise AppBuildError {
   self.ensure_mutable()
-  self.after_response_hooks.push({ scope, hook, })
+  self.after_response_hooks.push({ id: alloc_hook_id(), scope, hook, })
   self
 }
 
@@ -468,7 +713,7 @@ pub fn App::on_error(
   mapper : ErrorMapper,
 ) -> App raise AppBuildError {
   self.ensure_mutable()
-  self.error_mappers.push({ scope, hook: mapper, })
+  self.error_mappers.push({ id: alloc_hook_id(), scope, hook: mapper, })
   self
 }
 
@@ -479,7 +724,7 @@ pub fn App::on_trace(
   listener : TraceListener,
 ) -> App raise AppBuildError {
   self.ensure_mutable()
-  self.trace_listeners.push({ scope, hook: listener, })
+  self.trace_listeners.push({ id: alloc_hook_id(), scope, hook: listener, })
   self
 }
 
@@ -508,6 +753,11 @@ fn plugin_has_propagating_hooks(plugin : App) -> Bool {
     }
   }
   for sh in plugin.before_handle_hooks {
+    if sh.scope != Local {
+      return true
+    }
+  }
+  for sh in plugin.around_hooks {
     if sh.scope != Local {
       return true
     }
@@ -558,6 +808,7 @@ pub fn App::use_plugin(
       }
       if plugin_has_propagating_hooks(plugin) ||
         !plugin.routes.is_empty() ||
+        !plugin.mounts.is_empty() ||
         plugin.fallback_entry is Some(_) ||
         !plugin.lifecycles.is_empty() ||
         !plugin.health_checks.is_empty() {
@@ -582,16 +833,17 @@ pub fn App::use_plugin(
   }
 
   // Deep-copy snapshots of parent's current active hooks
-  let parent_parse = extract_hooks(self.parse_hooks)
-  let parent_transform = extract_hooks(self.transform_hooks)
-  let parent_before = extract_hooks(self.before_handle_hooks)
-  let parent_after = extract_hooks(self.after_handle_hooks)
-  let parent_map = extract_hooks(self.map_response_hooks)
-  let parent_after_resp = extract_hooks(self.after_response_hooks)
-  let parent_err = extract_hooks(self.error_mappers)
-  let parent_trace = extract_hooks(self.trace_listeners)
+  let parent_parse = snapshot_tagged_hooks(self.parse_hooks)
+  let parent_transform = snapshot_tagged_hooks(self.transform_hooks)
+  let parent_before = snapshot_tagged_hooks(self.before_handle_hooks)
+  let parent_around = snapshot_tagged_hooks(self.around_hooks)
+  let parent_after = snapshot_tagged_hooks(self.after_handle_hooks)
+  let parent_map = snapshot_tagged_hooks(self.map_response_hooks)
+  let parent_after_resp = snapshot_tagged_hooks(self.after_response_hooks)
+  let parent_err = snapshot_tagged_hooks(self.error_mappers)
+  let parent_trace = snapshot_tagged_hooks(self.trace_listeners)
 
-  // 3. Prefix join + stage merged routes & validate eagerly with rollback on conflict
+  // 3. Prefix join + stage merged routes & mounts & validate eagerly with rollback on conflict
   // Note: `entry.path` already includes `plugin.prefix` from `plugin.route(...)`.
   let sub_routes = plugin.routes.copy()
   let merged_entries : Array[RouteEntry] = Array(capacity=sub_routes.length())
@@ -602,29 +854,93 @@ pub fn App::use_plugin(
       path: full_path,
       options: entry.options,
       handler: entry.handler,
-      parse_hooks: prepend_hooks(parent_parse, entry.parse_hooks.copy()),
-      transform_hooks: prepend_hooks(
+      parse_hooks: prepend_tagged_hooks(parent_parse, entry.parse_hooks.copy()),
+      transform_hooks: prepend_tagged_hooks(
         parent_transform,
         entry.transform_hooks.copy(),
       ),
-      before_handle_hooks: prepend_hooks(
+      before_handle_hooks: prepend_tagged_hooks(
         parent_before,
         entry.before_handle_hooks.copy(),
       ),
-      after_handle_hooks: prepend_hooks(
+      around_hooks: prepend_tagged_hooks(
+        parent_around,
+        entry.around_hooks.copy(),
+      ),
+      after_handle_hooks: prepend_tagged_hooks(
         parent_after,
         entry.after_handle_hooks.copy(),
       ),
-      map_response_hooks: prepend_hooks(
+      map_response_hooks: prepend_tagged_hooks(
         parent_map,
         entry.map_response_hooks.copy(),
       ),
-      after_response_hooks: prepend_hooks(
+      after_response_hooks: prepend_tagged_hooks(
         parent_after_resp,
         entry.after_response_hooks.copy(),
       ),
-      error_mappers: prepend_hooks(parent_err, entry.error_mappers.copy()),
-      trace_listeners: prepend_hooks(parent_trace, entry.trace_listeners.copy()),
+      error_mappers: prepend_tagged_hooks(
+        parent_err,
+        entry.error_mappers.copy(),
+      ),
+      trace_listeners: prepend_tagged_hooks(
+        parent_trace,
+        entry.trace_listeners.copy(),
+      ),
+    })
+  }
+  let merged_mounts : Array[MountEntry] = Array(capacity=plugin.mounts.length())
+  for m in plugin.mounts {
+    let full_mount_prefix = join_prefix(self.prefix, m.prefix)
+    for existing in self.mounts {
+      if existing.prefix == full_mount_prefix {
+        raise AppBuildError::DuplicateRoute(
+          meth=@http.Method::Get,
+          path=full_mount_prefix,
+          loc=None,
+        )
+      }
+    }
+    let me = m.entry
+    merged_mounts.push({
+      prefix: full_mount_prefix,
+      child: m.child,
+      entry: {
+        meth: me.meth,
+        path: full_mount_prefix,
+        options: me.options,
+        handler: me.handler,
+        parse_hooks: prepend_tagged_hooks(parent_parse, me.parse_hooks.copy()),
+        transform_hooks: prepend_tagged_hooks(
+          parent_transform,
+          me.transform_hooks.copy(),
+        ),
+        before_handle_hooks: prepend_tagged_hooks(
+          parent_before,
+          me.before_handle_hooks.copy(),
+        ),
+        around_hooks: prepend_tagged_hooks(
+          parent_around,
+          me.around_hooks.copy(),
+        ),
+        after_handle_hooks: prepend_tagged_hooks(
+          parent_after,
+          me.after_handle_hooks.copy(),
+        ),
+        map_response_hooks: prepend_tagged_hooks(
+          parent_map,
+          me.map_response_hooks.copy(),
+        ),
+        after_response_hooks: prepend_tagged_hooks(
+          parent_after_resp,
+          me.after_response_hooks.copy(),
+        ),
+        error_mappers: prepend_tagged_hooks(parent_err, me.error_mappers.copy()),
+        trace_listeners: prepend_tagged_hooks(
+          parent_trace,
+          me.trace_listeners.copy(),
+        ),
+      },
     })
   }
   let merged_fallback : RouteEntry? = match plugin.fallback_entry {
@@ -634,29 +950,36 @@ pub fn App::use_plugin(
         path: fb.path,
         options: fb.options,
         handler: fb.handler,
-        parse_hooks: prepend_hooks(parent_parse, fb.parse_hooks.copy()),
-        transform_hooks: prepend_hooks(
+        parse_hooks: prepend_tagged_hooks(parent_parse, fb.parse_hooks.copy()),
+        transform_hooks: prepend_tagged_hooks(
           parent_transform,
           fb.transform_hooks.copy(),
         ),
-        before_handle_hooks: prepend_hooks(
+        before_handle_hooks: prepend_tagged_hooks(
           parent_before,
           fb.before_handle_hooks.copy(),
         ),
-        after_handle_hooks: prepend_hooks(
+        around_hooks: prepend_tagged_hooks(
+          parent_around,
+          fb.around_hooks.copy(),
+        ),
+        after_handle_hooks: prepend_tagged_hooks(
           parent_after,
           fb.after_handle_hooks.copy(),
         ),
-        map_response_hooks: prepend_hooks(
+        map_response_hooks: prepend_tagged_hooks(
           parent_map,
           fb.map_response_hooks.copy(),
         ),
-        after_response_hooks: prepend_hooks(
+        after_response_hooks: prepend_tagged_hooks(
           parent_after_resp,
           fb.after_response_hooks.copy(),
         ),
-        error_mappers: prepend_hooks(parent_err, fb.error_mappers.copy()),
-        trace_listeners: prepend_hooks(parent_trace, fb.trace_listeners.copy()),
+        error_mappers: prepend_tagged_hooks(parent_err, fb.error_mappers.copy()),
+        trace_listeners: prepend_tagged_hooks(
+          parent_trace,
+          fb.trace_listeners.copy(),
+        ),
       })
     None => None
   }
@@ -678,6 +1001,9 @@ pub fn App::use_plugin(
   for merged_entry in merged_entries {
     self.routes.push(merged_entry)
   }
+  for mm in merged_mounts {
+    self.mounts.push(mm)
+  }
   match merged_fallback {
     Some(fb) => {
       self.fallback_entry = Some(fb)
@@ -686,9 +1012,24 @@ pub fn App::use_plugin(
     None => ()
   }
 
-  // Promote root-level Stage 1 request hooks and Scoped/Global hooks from deep-copied snapshot
+  // Promote root-level Stage 1 request hooks (re-prefixing guard_group scoped hooks) and Scoped/Global hooks
   for rh in plugin.request_hooks {
-    self.request_hooks.push(rh)
+    let re_prefixed = match rh.prefix {
+      Some(p) => Some(join_prefix(self.prefix, p))
+      None => None
+    }
+    let mut dup = false
+    if rh.id > 0L {
+      for existing in self.request_hooks {
+        if existing.id == rh.id && existing.prefix == re_prefixed {
+          dup = true
+          break
+        }
+      }
+    }
+    if !dup {
+      self.request_hooks.push({ id: rh.id, prefix: re_prefixed, hook: rh.hook, })
+    }
   }
   promote_hooks(self.parse_hooks, clone_scoped_hooks(plugin.parse_hooks))
   promote_hooks(
@@ -699,6 +1040,7 @@ pub fn App::use_plugin(
     self.before_handle_hooks,
     clone_scoped_hooks(plugin.before_handle_hooks),
   )
+  promote_hooks(self.around_hooks, clone_scoped_hooks(plugin.around_hooks))
   promote_hooks(
     self.after_handle_hooks,
     clone_scoped_hooks(plugin.after_handle_hooks),
@@ -855,6 +1197,37 @@ pub fn App::guard_group(
     ignore(sub.on_before_handle(scope=Local, h))
   }
   configure(sub)
+  // Scope or reject Stage 1 on_request hooks registered inside guard_group so they never leak across siblings
+  if !sub.request_hooks.is_empty() {
+    let eff_prefix = match prefix {
+      Some(p) => join_prefix(self.prefix, p)
+      None => join_prefix(self.prefix, "")
+    }
+    let group_rel_prefix = match prefix {
+      Some(p) => join_prefix("", p)
+      None => ""
+    }
+    let raw_req_hooks = sub.request_hooks.copy()
+    sub.request_hooks.clear()
+    for rh in raw_req_hooks {
+      match rh.prefix {
+        Some(_) => sub.request_hooks.push(rh)
+        None => {
+          if eff_prefix == "/" {
+            raise AppBuildError::InvalidGuardConfig(
+              reason="guard_group without a non-root prefix cannot register Stage 1 on_request hooks; specify a prefix or use on_before_handle",
+              loc=None,
+            )
+          }
+          sub.request_hooks.push({
+            id: rh.id,
+            prefix: Some(group_rel_prefix),
+            hook: rh.hook,
+          })
+        }
+      }
+    }
+  }
   // Apply group-level route defaults (params_schema, query_schema, bearer_auth) to sub's routes
   for i in 0..<sub.routes.length() {
     let entry = sub.routes[i]
@@ -874,6 +1247,66 @@ pub fn App::guard_group(
     sub.routes[i] = { ..entry, options: merged_opt, }
   }
   self.use_plugin(sub)
+}
+
+///|
+/// Mounts an independent sub-application under `prefix` with segment-boundary prefix stripping.
+/// Requests matching `/prefix` or `/prefix/...` are forwarded to `child.fetch` with the prefix
+/// stripped (`/` or `/...`), while inheriting parent global hooks, lifecycles, and health checks.
+pub fn App::mount(
+  self : App,
+  prefix : StringView,
+  child : App,
+) -> App raise AppBuildError {
+  self.ensure_mutable()
+  let full_prefix = join_prefix(self.prefix, prefix.to_owned())
+  if full_prefix == "/" {
+    raise AppBuildError::InvalidPattern(
+      pattern=prefix.to_owned(),
+      reason="mount prefix must not be root '/'",
+      loc=None,
+    )
+  }
+  for existing in self.mounts {
+    if existing.prefix == full_prefix {
+      raise AppBuildError::DuplicateRoute(
+        meth=@http.Method::Get,
+        path=full_prefix,
+        loc=None,
+      )
+    }
+  }
+  let entry : RouteEntry = {
+    meth: @http.Method::Get,
+    path: full_prefix,
+    options: RouteOptions::RouteOptions(),
+    handler: _ctx => @http.Response::empty(status=500),
+    parse_hooks: snapshot_tagged_hooks(self.parse_hooks),
+    transform_hooks: snapshot_tagged_hooks(self.transform_hooks),
+    before_handle_hooks: snapshot_tagged_hooks(self.before_handle_hooks),
+    around_hooks: snapshot_tagged_hooks(self.around_hooks),
+    after_handle_hooks: snapshot_tagged_hooks(self.after_handle_hooks),
+    map_response_hooks: snapshot_tagged_hooks(self.map_response_hooks),
+    after_response_hooks: snapshot_tagged_hooks(self.after_response_hooks),
+    error_mappers: snapshot_tagged_hooks(self.error_mappers),
+    trace_listeners: snapshot_tagged_hooks(self.trace_listeners),
+  }
+  self.mounts.push({ prefix: full_prefix, child, entry, })
+  for lc in child.lifecycles {
+    let lname = lc.lifecycle_name()
+    if !self.lifecycle_names.contains(lname) {
+      self.lifecycle_names[lname] = true
+      self.lifecycles.push(lc)
+    }
+  }
+  for hc in child.health_checks {
+    let hname = hc.check_name()
+    if !self.health_check_names.contains(hname) {
+      self.health_check_names[hname] = true
+      self.health_checks.push(hc)
+    }
+  }
+  self
 }
 
 ///|
@@ -898,14 +1331,15 @@ pub fn App::fallback(
     path: "<fallback>",
     options: RouteOptions::RouteOptions(),
     handler,
-    parse_hooks: extract_hooks(self.parse_hooks),
-    transform_hooks: extract_hooks(self.transform_hooks),
-    before_handle_hooks: extract_hooks(self.before_handle_hooks),
-    after_handle_hooks: extract_hooks(self.after_handle_hooks),
-    map_response_hooks: extract_hooks(self.map_response_hooks),
-    after_response_hooks: extract_hooks(self.after_response_hooks),
-    error_mappers: extract_hooks(self.error_mappers),
-    trace_listeners: extract_hooks(self.trace_listeners),
+    parse_hooks: snapshot_tagged_hooks(self.parse_hooks),
+    transform_hooks: snapshot_tagged_hooks(self.transform_hooks),
+    before_handle_hooks: snapshot_tagged_hooks(self.before_handle_hooks),
+    around_hooks: snapshot_tagged_hooks(self.around_hooks),
+    after_handle_hooks: snapshot_tagged_hooks(self.after_handle_hooks),
+    map_response_hooks: snapshot_tagged_hooks(self.map_response_hooks),
+    after_response_hooks: snapshot_tagged_hooks(self.after_response_hooks),
+    error_mappers: snapshot_tagged_hooks(self.error_mappers),
+    trace_listeners: snapshot_tagged_hooks(self.trace_listeners),
   }
   self.fallback_entry = Some(entry)
   self.fallback_allow_override = allow_override
@@ -922,27 +1356,32 @@ pub fn App::route(
 ) -> App raise AppBuildError {
   self.ensure_mutable()
   let full_path = join_prefix(self.prefix, path.to_owned())
-  let before_list = extract_hooks(self.before_handle_hooks)
+  let before_list = snapshot_tagged_hooks(self.before_handle_hooks)
   for h in options.before_handle {
-    before_list.push(h)
+    before_list.push({ id: 0L, hook: h, })
   }
-  let after_list = extract_hooks(self.after_handle_hooks)
+  let around_list = snapshot_tagged_hooks(self.around_hooks)
+  for h in options.around {
+    around_list.push({ id: 0L, hook: h, })
+  }
+  let after_list = snapshot_tagged_hooks(self.after_handle_hooks)
   for h in options.after_handle {
-    after_list.push(h)
+    after_list.push({ id: 0L, hook: h, })
   }
   let entry : RouteEntry = {
     meth,
     path: full_path,
     options,
     handler,
-    parse_hooks: extract_hooks(self.parse_hooks),
-    transform_hooks: extract_hooks(self.transform_hooks),
+    parse_hooks: snapshot_tagged_hooks(self.parse_hooks),
+    transform_hooks: snapshot_tagged_hooks(self.transform_hooks),
     before_handle_hooks: before_list,
+    around_hooks: around_list,
     after_handle_hooks: after_list,
-    map_response_hooks: extract_hooks(self.map_response_hooks),
-    after_response_hooks: extract_hooks(self.after_response_hooks),
-    error_mappers: extract_hooks(self.error_mappers),
-    trace_listeners: extract_hooks(self.trace_listeners),
+    map_response_hooks: snapshot_tagged_hooks(self.map_response_hooks),
+    after_response_hooks: snapshot_tagged_hooks(self.after_response_hooks),
+    error_mappers: snapshot_tagged_hooks(self.error_mappers),
+    trace_listeners: snapshot_tagged_hooks(self.trace_listeners),
   }
   self.validate_router.add(meth, full_path, ()) catch {
     err => raise map_route_conflict(err)
@@ -997,6 +1436,16 @@ pub fn App::patch(
 pub type WsHandler = async (Context, &@runtime.WsPeer) -> Unit
 
 ///|
+fn header_has_upgrade_token(raw : String, target : String) -> Bool {
+  for tok in raw.split(",") {
+    if tok.trim().to_lower() == target {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// Registers a first-class WebSocket route on `path`.
 /// The HTTP upgrade handshake executes the full `App` pipeline (Stage 1 `Request` ->
 /// Stage 4 `BeforeHandle` auth/CORS/rate-limit guards -> Stage 5 upgrade).
@@ -1007,9 +1456,13 @@ pub fn App::ws(
   options~ : RouteOptions = RouteOptions::RouteOptions(),
   handler : WsHandler,
 ) -> App raise AppBuildError {
-  self.route(@http.Method::Get, path, options~, ctx => {
+  let ws_opts : RouteOptions = { ..options, hide_from_openapi: true, }
+  self.route(@http.Method::Get, path, options=ws_opts, ctx => {
+    if ctx.req.meth != @http.Method::Get {
+      raise HttpError::MethodNotAllowed([@http.Method::Get], loc=None)
+    }
     let is_upgrade = match ctx.header("upgrade") {
-      Some(v) => v.to_lower() == "websocket"
+      Some(v) => header_has_upgrade_token(v, "websocket")
       None => false
     }
     if !is_upgrade {
@@ -1022,8 +1475,21 @@ pub fn App::ws(
       )
     }
     match ctx.env.get_binding(@runtime.ws_upgrade_slot_key) {
-      Some(slot) => slot.set(peer => handler(ctx, peer))
-      None => ()
+      Some(slot) => {
+        ctx.defer_cleanups_to_ws = true
+        slot.set(peer => {
+          defer ctx.run_cleanups()
+          handler(ctx, peer)
+        })
+      }
+      None =>
+        raise HttpError::Custom(
+          status=501,
+          code="NOT_IMPLEMENTED",
+          message="WebSocket upgrade is not supported by the active runtime adapter",
+          extensions=None,
+          loc=None,
+        )
     }
     let hdrs = @http.Headers::Headers()
     hdrs.set("upgrade", "websocket")
@@ -1386,13 +1852,21 @@ pub fn[Req : FromJson + @schema.Schema, Item : ToJson + @schema.Schema] App::pos
 }
 
 ///|
-pub fn App::openapi_document(
+fn App::collect_openapi_operations(
   self : App,
-  info : @openapi.OpenApiInfo,
-) -> @openapi.OpenApiDocument raise AppBuildError {
-  let ops : Array[@openapi.OperationSpec] = []
+  prefix : String,
+  ops : Array[@openapi.OperationSpec],
+) -> Unit {
   for entry in self.routes {
     let opt = entry.options
+    if opt.hide_from_openapi {
+      continue
+    }
+    let full_path = if prefix.is_empty() {
+      entry.path
+    } else {
+      join_prefix(prefix, entry.path)
+    }
     let responses : Array[@openapi.ResponseSpec] = []
     let status = match opt.status {
       Some(s) => s
@@ -1424,7 +1898,7 @@ pub fn App::openapi_document(
     ops.push(
       @openapi.OperationSpec::OperationSpec(
         meth=entry.meth,
-        path=entry.path,
+        path=full_path,
         operation_id?=opt.operation_id,
         summary?=opt.summary,
         description?=opt.description,
@@ -1433,11 +1907,30 @@ pub fn App::openapi_document(
         params_schema?=opt.params_schema,
         query_schema?=opt.query_schema,
         body_schema?=opt.body_schema,
+        request_body?=opt.request_body,
         responses~,
         bearer_auth=opt.bearer_auth,
+        security=opt.security,
       ),
     )
   }
+  for m in self.mounts {
+    let child_prefix = if prefix.is_empty() {
+      m.prefix
+    } else {
+      join_prefix(prefix, m.prefix)
+    }
+    m.child.collect_openapi_operations(child_prefix, ops)
+  }
+}
+
+///|
+pub fn App::openapi_document(
+  self : App,
+  info : @openapi.OpenApiInfo,
+) -> @openapi.OpenApiDocument raise AppBuildError {
+  let ops : Array[@openapi.OperationSpec] = []
+  self.collect_openapi_operations("", ops)
   @openapi.build_document(info, ops) catch {
     @openapi.OpenApiError::DuplicateOperationId(
       operation_id~,

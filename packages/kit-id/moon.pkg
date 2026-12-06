@@ -1,9 +1,6 @@
 import {
   "moonbitlang/core/json",
   "moonbitlang/core/string",
-  "unmbt/ciallo/schema" @ciallo_schema,
-  "unmbt/ciallo-data/codec",
-  "unmbt/ciallo-orm/schema" @orm_schema,
 }
 
 import {

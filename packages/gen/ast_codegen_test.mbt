@@ -227,6 +227,6 @@ test "AST codegen preserves regex parens, Nullable[Array[T]], labelled DI args, 
     #|  }
     #|}
   let eden_out = @ciallo_gen.generate_eden_mbt(@json.parse(oa))
-  assert_true(eden_out.contains("let qs = qs_parts.join(\"&\")"))
-  assert_false(eden_out.contains("qs_parts.join(\"&\\\")"))
+  assert_true(eden_out.contains("let __qs = __qs_parts.join(\"&\")"))
+  assert_false(eden_out.contains("__qs_parts.join(\"&\\\")"))
 }

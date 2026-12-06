@@ -3,7 +3,6 @@ package "unmbt/ciallo-testing"
 
 import {
   "moonbitlang/core/json",
-  "unmbt/ciallo-orm/query",
   "unmbt/ciallo/core",
   "unmbt/ciallo/openapi",
   "unmbt/ciallo/runtime",
@@ -13,9 +12,6 @@ import {
 // Values
 pub async fn sync_openapi(@core.App, @openapi.OpenApiInfo, StringView, check_only? : Bool) -> Unit
 
-#callsite(autofill(loc))
-pub async fn[R] with_rollback_tx(@query.Db, loc~ : SourceLoc, async (@query.DbTx) -> R) -> R
-
 // Errors
 
 // Types and methods
@@ -24,10 +20,23 @@ pub struct TestClient {
 }
 pub fn TestClient::TestClient(@core.App, env? : @runtime.Env) -> Self
 pub fn TestClient::clear_cookies(Self) -> Unit
+pub async fn TestClient::delete(Self, StringView, headers? : @http.Headers) -> @http.Response
 pub async fn TestClient::get(Self, StringView, headers? : @http.Headers) -> @http.Response
+pub async fn TestClient::patch_json(Self, StringView, @json.Json, headers? : @http.Headers) -> @http.Response
 pub async fn TestClient::post_json(Self, StringView, @json.Json, headers? : @http.Headers) -> @http.Response
+pub async fn TestClient::put_json(Self, StringView, @json.Json, headers? : @http.Headers) -> @http.Response
 pub async fn TestClient::request(Self, @http.Request) -> @http.Response
 pub fn TestClient::with_bearer(Self, StringView) -> Self
+pub async fn TestClient::ws(Self, StringView, headers? : @http.Headers, async (TestWsSession) -> Unit) -> @http.Response
+
+pub struct TestWsSession {
+  // private fields
+}
+pub async fn TestWsSession::close(Self, code? : @http.WsCloseCode, reason? : String) -> Unit
+pub async fn TestWsSession::recv(Self) -> @http.WsMessage? raise @http.WsError
+pub async fn TestWsSession::send_binary(Self, Bytes) -> Unit raise @http.WsError
+pub async fn TestWsSession::send_text(Self, String) -> Unit raise @http.WsError
+pub impl @runtime.WsPeer for TestWsSession
 
 // Type aliases
 

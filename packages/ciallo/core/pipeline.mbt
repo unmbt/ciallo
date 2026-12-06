@@ -260,7 +260,8 @@ pub async fn App::fetch(
     self.options.default_max_body_bytes,
     self.options.default_sse_heartbeat_ms,
   )
-  defer ctx.run_cleanups()
+  let mut ws_upgraded = false
+  defer (if !ctx.defer_cleanups_to_ws || !ws_upgraded { ctx.run_cleanups() })
   let mut events : Array[TraceEvent]? = None
   let push_phase = (phase : LifecyclePhase, start : Int64, end_ : Int64) => {
     let evs = match events {
@@ -301,14 +302,20 @@ pub async fn App::fetch(
     let s1 = if trace_active { clock.now_micros() } else { 0L }
     if self.has_request_hooks {
       try {
-        for hook in self.request_hooks {
-          match hook(ctx) {
-            Some(early_resp) => {
-              response_opt = Some(early_resp)
-              early_returned = true
-              break
+        for rh in self.request_hooks {
+          let applies = match rh.prefix {
+            Some(p) => path_matches_prefix(ctx.req.url.path, p)
+            None => true
+          }
+          if applies {
+            match (rh.hook)(ctx) {
+              Some(early_resp) => {
+                response_opt = Some(early_resp)
+                early_returned = true
+                break
+              }
+              None => ()
             }
-            None => ()
           }
         }
       } catch {
@@ -353,68 +360,101 @@ pub async fn App::fetch(
         match match_res {
           Some(rm) => {
             let plan = rm.value
-            let entry = plan.entry
             matched_plan = Some(plan)
             matched_pattern = Some(rm.pattern)
             route_stage_mask = plan.stage_mask
             ctx.matched_route_pattern = Some(rm.pattern)
             ctx.params = Some(rm.params)
-            ctx.route_max_body_bytes = entry.options.max_body_bytes
-            ctx.route_response_schema = entry.options.response_schema
+            ctx.route_max_body_bytes = plan.options.max_body_bytes
+            ctx.route_response_schema = plan.options.response_schema
             ctx.route_compiled_response_schema = plan.response_compiled
-            ctx.route_status_default = entry.options.status
+            ctx.route_status_default = plan.options.status
             ctx.effective_sse_heartbeat_ms = plan.effective_sse_heartbeat_ms
-            map_hooks = entry.map_response_hooks
-            after_resp_hooks = entry.after_response_hooks
-            error_mappers = entry.error_mappers
-            trace_listeners = entry.trace_listeners
-            route_resp_schema = entry.options.response_schema
+            map_hooks = plan.map_response_hooks
+            after_resp_hooks = plan.after_response_hooks
+            error_mappers = plan.error_mappers
+            trace_listeners = plan.trace_listeners
+            route_resp_schema = plan.options.response_schema
             route_resp_compiled = plan.response_compiled
             trace_active = (route_stage_mask & STAGE_TRACE) != 0U
           }
           None => {
-            let allowed = router.allowed_methods(req.url.path)
-            if allowed.is_empty() {
-              match self.compiled_fallback {
-                Some(plan) => {
-                  let entry = plan.entry
-                  matched_plan = Some(plan)
-                  matched_pattern = Some("<fallback>")
-                  route_stage_mask = plan.stage_mask
-                  ctx.matched_route_pattern = Some("<fallback>")
-                  ctx.params = None
-                  ctx.route_max_body_bytes = entry.options.max_body_bytes
-                  ctx.route_response_schema = entry.options.response_schema
-                  ctx.route_compiled_response_schema = plan.response_compiled
-                  ctx.route_status_default = entry.options.status
-                  ctx.effective_sse_heartbeat_ms = plan.effective_sse_heartbeat_ms
-                  map_hooks = entry.map_response_hooks
-                  after_resp_hooks = entry.after_response_hooks
-                  error_mappers = entry.error_mappers
-                  trace_listeners = entry.trace_listeners
-                  route_resp_schema = entry.options.response_schema
-                  route_resp_compiled = plan.response_compiled
-                  trace_active = (route_stage_mask & STAGE_TRACE) != 0U
-                }
-                None => {
+            let mut matched_mount : CompiledMount? = None
+            for cm in self.compiled_mounts {
+              if path_matches_prefix(req.url.path, cm.prefix) {
+                matched_mount = Some(cm)
+                break
+              }
+            }
+            match matched_mount {
+              Some(cm) => {
+                let plan = cm.plan
+                matched_plan = Some(plan)
+                matched_pattern = Some("\{cm.prefix}/*")
+                route_stage_mask = plan.stage_mask
+                ctx.matched_route_pattern = Some("\{cm.prefix}/*")
+                ctx.params = None
+                ctx.route_max_body_bytes = plan.options.max_body_bytes
+                ctx.route_response_schema = plan.options.response_schema
+                ctx.route_compiled_response_schema = plan.response_compiled
+                ctx.route_status_default = plan.options.status
+                ctx.effective_sse_heartbeat_ms = plan.effective_sse_heartbeat_ms
+                map_hooks = plan.map_response_hooks
+                after_resp_hooks = plan.after_response_hooks
+                error_mappers = plan.error_mappers
+                trace_listeners = plan.trace_listeners
+                route_resp_schema = plan.options.response_schema
+                route_resp_compiled = plan.response_compiled
+                trace_active = (route_stage_mask & STAGE_TRACE) != 0U
+              }
+              None => {
+                let allowed = router.allowed_methods(req.url.path)
+                if allowed.is_empty() {
+                  match self.compiled_fallback {
+                    Some(plan) => {
+                      matched_plan = Some(plan)
+                      matched_pattern = Some("<fallback>")
+                      route_stage_mask = plan.stage_mask
+                      ctx.matched_route_pattern = Some("<fallback>")
+                      ctx.params = None
+                      ctx.route_max_body_bytes = plan.options.max_body_bytes
+                      ctx.route_response_schema = plan.options.response_schema
+                      ctx.route_compiled_response_schema = plan.response_compiled
+                      ctx.route_status_default = plan.options.status
+                      ctx.effective_sse_heartbeat_ms = plan.effective_sse_heartbeat_ms
+                      map_hooks = plan.map_response_hooks
+                      after_resp_hooks = plan.after_response_hooks
+                      error_mappers = plan.error_mappers
+                      trace_listeners = plan.trace_listeners
+                      route_resp_schema = plan.options.response_schema
+                      route_resp_compiled = plan.response_compiled
+                      trace_active = (route_stage_mask & STAGE_TRACE) != 0U
+                    }
+                    None => {
+                      trace_active = !trace_listeners.is_empty()
+                      failed_err = Some(
+                        HttpError::NotFound(
+                          "route not found: \{req.meth.as_str()} \{req.url.path}",
+                          loc=None,
+                        ),
+                      )
+                    }
+                  }
+                } else if req.meth == @http.Method::Options {
+                  trace_active = !trace_listeners.is_empty()
+                  let h = @http.Headers::Headers()
+                  h.set("allow", allowed.map(m => m.as_str()).join(", "))
+                  response_opt = Some(
+                    @http.Response::empty(status=204, headers=h),
+                  )
+                  early_returned = true
+                } else {
                   trace_active = !trace_listeners.is_empty()
                   failed_err = Some(
-                    HttpError::NotFound(
-                      "route not found: \{req.meth.as_str()} \{req.url.path}",
-                      loc=None,
-                    ),
+                    HttpError::MethodNotAllowed(allowed, loc=None),
                   )
                 }
               }
-            } else if req.meth == @http.Method::Options {
-              trace_active = !trace_listeners.is_empty()
-              let h = @http.Headers::Headers()
-              h.set("allow", allowed.map(m => m.as_str()).join(", "))
-              response_opt = Some(@http.Response::empty(status=204, headers=h))
-              early_returned = true
-            } else {
-              trace_active = !trace_listeners.is_empty()
-              failed_err = Some(HttpError::MethodNotAllowed(allowed, loc=None))
             }
           }
         }
@@ -429,7 +469,6 @@ pub async fn App::fetch(
     guard matched_plan is Some(plan) else {
       return @http.Response::empty(status=500)
     }
-    let entry = plan.entry
     let mask = route_stage_mask
 
     // Stage 2: Parse
@@ -437,7 +476,7 @@ pub async fn App::fetch(
       let s2 = if trace_active { clock.now_micros() } else { 0L }
       if (mask & STAGE_PARSE) != 0U {
         try {
-          for hook in entry.parse_hooks {
+          for hook in plan.parse_hooks {
             hook(ctx)
           }
         } catch {
@@ -456,7 +495,7 @@ pub async fn App::fetch(
       if (mask & STAGE_TRANSFORM_ANY) != 0U {
         try {
           if (mask & STAGE_TRANSFORM_HOOKS) != 0U {
-            for hook in entry.transform_hooks {
+            for hook in plan.transform_hooks {
               hook(ctx)
             }
           }
@@ -521,7 +560,7 @@ pub async fn App::fetch(
       let s4 = if trace_active { clock.now_micros() } else { 0L }
       if (mask & STAGE_BEFORE_HANDLE) != 0U {
         try {
-          for hook in entry.before_handle_hooks {
+          for hook in plan.before_handle_hooks {
             match hook(ctx) {
               Some(early_resp) => {
                 response_opt = Some(early_resp)
@@ -540,12 +579,24 @@ pub async fn App::fetch(
       }
     }
 
-    // Stage 5: Handle
+    // Stage 5: Handle (optional zero-overhead onion AroundHook wrapper chain)
     if failed_err is None && !early_returned {
       let s5 = if trace_active { clock.now_micros() } else { 0L }
       ctx.ast_passthrough_active = true
       try {
-        response_opt = Some((entry.handler)(ctx))
+        if (mask & STAGE_AROUND) == 0U {
+          response_opt = Some((plan.handler)(ctx))
+        } else {
+          let mut next_fn : Next = plan.handler
+          let mut idx = plan.around_hooks.length() - 1
+          while idx >= 0 {
+            let hook = plan.around_hooks[idx]
+            let downstream = next_fn
+            next_fn = c => hook(c, downstream)
+            idx = idx - 1
+          }
+          response_opt = Some(next_fn(ctx))
+        }
       } catch {
         err => failed_err = Some(err)
       }
@@ -566,7 +617,7 @@ pub async fn App::fetch(
           None => @http.Response::empty(status=500)
         }
         try {
-          for hook in entry.after_handle_hooks {
+          for hook in plan.after_handle_hooks {
             cur = hook(ctx, cur)
           }
           response_opt = Some(cur)
@@ -755,6 +806,9 @@ pub async fn App::fetch(
     for listener in trace_listeners {
       listener(summary)
     }
+  }
+  if ctx.defer_cleanups_to_ws && failed_err is None && response.status == 101 {
+    ws_upgraded = true
   }
   response
 }

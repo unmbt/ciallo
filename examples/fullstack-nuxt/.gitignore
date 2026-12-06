@@ -7,5 +7,6 @@ bun.lock
 .data/
 _build/
 *.gen.mbt
+!dto.schema.gen.mbt
 *.gen.c
 *.log

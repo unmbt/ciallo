@@ -14,7 +14,7 @@ pub fn and_all(Array[@ast.Expr?]) -> @ast.Expr?
 
 pub fn[Table] avg_f64(@ast.Col[Table, Int64]) -> @ast.Projection[Double?]
 
-pub fn build_on_conflict(Array[String], update_cols? : Array[String]) -> @ast.OnConflict
+pub fn build_on_conflict(Array[String], update_cols? : Array[String], target_where? : @ast.Expr) -> @ast.OnConflict
 
 pub fn[Table, Val] col_proj(@ast.Col[Table, Val], alias_? : String) -> @ast.Projection[Val]
 
@@ -40,13 +40,21 @@ pub fn effective_insert_batch_size(@dialect.DialectKind, Int32, requested? : Int
 
 pub fn encode_composite_cursor(Array[@unmbt/ciallo-orm/schema.SqlValue]) -> String
 
+pub fn exists(@ast.SelectAst) -> @ast.Expr
+
 pub fn expand_named_sql(@dialect.DialectKind, String, Array[(String, @unmbt/ciallo-orm/schema.SqlValue)]) -> @dialect.CompiledSql raise @codec.DataError
 
 #callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor, T : @unmbt/ciallo-orm/schema.FromRow] find_composite_cursor_page_exec(E, @ast.SelectAst, keys~ : Array[@query.CursorKeySpec], after_cursor? : String, limit? : Int32, extract_cursor_values~ : (T) -> Array[@unmbt/ciallo-orm/schema.SqlValue], loc~ : SourceLoc) -> @unmbt/ciallo/schema.CursorPage[T] raise @codec.DataError
 
+pub fn in_subquery(@ast.Expr, @ast.SelectAst) -> @ast.Expr
+
 #callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor] insert_many_exec(E, table~ : String, columns~ : Array[String], rows~ : Array[Array[@unmbt/ciallo-orm/schema.SqlValue]], batch_size? : Int32, tenant_col? : String, on_conflict? : @ast.OnConflict, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
+
+pub fn not_exists(@ast.SelectAst) -> @ast.Expr
+
+pub fn not_in_subquery(@ast.Expr, @ast.SelectAst) -> @ast.Expr
 
 pub fn or_all(Array[@ast.Expr?]) -> @ast.Expr?
 
@@ -62,6 +70,8 @@ pub async fn[E : @driver.SqlExecutor] raw_exec(E, String, params? : Array[(Strin
 #callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor, T : @unmbt/ciallo-orm/schema.FromRow] raw_query(E, String, params? : Array[(String, @unmbt/ciallo-orm/schema.SqlValue)], loc~ : SourceLoc) -> Array[T] raise @codec.DataError
 
+pub fn scalar_subquery(@ast.SelectAst) -> @ast.Expr
+
 pub fn[A] select1(@ast.Projection[A]) -> @query.SelectBuilder1[A]
 
 pub fn[A, B] select2(@ast.Projection[A], @ast.Projection[B]) -> @query.SelectBuilder2[A, B]
@@ -69,6 +79,8 @@ pub fn[A, B] select2(@ast.Projection[A], @ast.Projection[B]) -> @query.SelectBui
 pub fn[A, B, C] select3(@ast.Projection[A], @ast.Projection[B], @ast.Projection[C]) -> @query.SelectBuilder3[A, B, C]
 
 pub fn[Table] sum_i64(@ast.Col[Table, Int64]) -> @ast.Projection[Int64?]
+
+pub fn window_expr(func~ : @ast.WindowFunc, partition_by? : Array[@ast.Expr], order_by? : Array[@ast.OrderBy]) -> @ast.Expr
 
 // Errors
 
@@ -88,6 +100,8 @@ pub using @unmbt/ciallo-orm/schema {type ColumnIndex}
 pub using @dialect {type CompiledSql}
 
 pub using @ast {type ConflictAction}
+
+pub using @ast {type CteClause}
 
 pub using @query {type CursorKeySpec}
 
@@ -112,6 +126,8 @@ pub using @ast {type JoinClause}
 pub using @ast {type JoinKind}
 
 pub using @unmbt/ciallo-orm/schema {type JsonCol}
+
+pub using @ast {type LockMode}
 
 pub using @driver {type MemoryMockDriver}
 
@@ -152,6 +168,8 @@ pub using @query {type TenantHook}
 pub using @ast {type UnaryOp}
 
 pub using @ast {type UpdateAst}
+
+pub using @ast {type WindowFunc}
 
 pub using @unmbt/ciallo-orm/schema {trait FromRow}
 

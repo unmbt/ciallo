@@ -365,7 +365,55 @@ pub fn project_json(
         Some(selected) => project_json(value, selected, mask)
         None => normalize_json(value, schema)
       }
+    OneOf(variants~, ..) =>
+      match select_union_variant_for_normalization(value, variants, None) {
+        Some(selected) => project_json(value, selected, mask)
+        None => normalize_json(value, schema)
+      }
+    AllOf(schemas~, ..) =>
+      match value {
+        Object(map) => {
+          let out : Map[String, Json] = Map([])
+          project_all_of_members(map, schemas, mask, out, 0)
+          Json::object(out)
+        }
+        other => other
+      }
     _ => normalize_json(value, schema)
+  }
+}
+
+///|
+fn project_all_of_members(
+  map : Map[String, Json],
+  schemas : Array[SchemaNode],
+  mask : FieldMask,
+  out : Map[String, Json],
+  depth : Int32,
+) -> Unit {
+  if depth > 32 {
+    return
+  }
+  for sub_schema in schemas {
+    match sub_schema {
+      Ref(r) => project_all_of_members(map, [r.resolve()], mask, out, depth + 1)
+      AllOf(schemas=nested, ..) =>
+        project_all_of_members(map, nested, mask, out, depth + 1)
+      SchemaNode::Object(fields~, ..) =>
+        for f in fields {
+          if mask.contains(f.name) {
+            match map.get(f.name) {
+              Some(v) =>
+                match mask.sub_mask(f.name) {
+                  Some(sub) => out[f.name] = project_json(v, f.schema, sub)
+                  None => out[f.name] = normalize_json(v, f.schema)
+                }
+              None => ()
+            }
+          }
+        }
+      _ => ()
+    }
   }
 }
 

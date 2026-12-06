@@ -15,4 +15,10 @@ import {
   "unmbt/ciallo-ssr-qjs@0.3.0",
   "unmbt/ciallo-native@0.3.0",
   "unmbt/ciallo-js@0.3.0",
+  "unmbt/ciallo-testing@0.3.0",
 }
+
+rule(
+  name: "ciallo_schema",
+  command: "moonrun ../../_build/wasm/debug/build/unmbt/ciallo-gen/cmd/ciallo-gen/ciallo-gen.wasm schema $input -o $output",
+)

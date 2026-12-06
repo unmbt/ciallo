@@ -1,6 +1,8 @@
 members = [
   "../../packages/webstd",
+  "../../packages/kit-id",
   "../../packages/ciallo",
+  "../../packages/testing",
   "../../packages/adapter-native",
   "../../packages/adapter-js",
   "../../packages/data-core",

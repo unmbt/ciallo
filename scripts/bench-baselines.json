@@ -1,0 +1,21 @@
+{
+  "description": "Upper-bound mean latency ceilings (in nanoseconds) for CI hot-path regression gating under native --release. Sized with runner variance headroom to catch algorithmic regressions without flaky false positives.",
+  "packages": [
+    "packages/ciallo/router",
+    "packages/ciallo/schema",
+    "packages/ciallo/core",
+    "packages/webstd/crypto",
+    "packages/redis/resp",
+    "packages/driver-sqlite",
+    "packages/ssr",
+    "packages/ssr-rabbita",
+    "packages/ssr-qjs"
+  ],
+  "ceilings_ns": {
+    "router::match_route/static": 25000,
+    "router::match_route/params": 50000,
+    "router::match_route/wildcard": 50000,
+    "router::allowed_methods": 25000,
+    "driver-sqlite::tx_pooled_cached_stmt": 2000000
+  }
+}

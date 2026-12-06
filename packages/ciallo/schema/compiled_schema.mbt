@@ -40,6 +40,8 @@ priv enum CompiledNode {
     all_tagged~ : Bool,
     expected_tags~ : String,
   )
+  AllOf(schemas~ : Array[CompiledNode])
+  OneOf(variants~ : Array[CompiledNode])
   Nullable(CompiledNode)
   RefSlot(CompiledRefSlot)
 }
@@ -154,6 +156,10 @@ fn compile_node(
         expected_tags=known_tags.join(" | "),
       )
     }
+    AllOf(schemas~, ..) =>
+      CompiledNode::AllOf(schemas=schemas.map(s => compile_node(s, refs)))
+    OneOf(variants~, ..) =>
+      CompiledNode::OneOf(variants=variants.map(v => compile_node(v, refs)))
     Nullable(inner) => CompiledNode::Nullable(compile_node(inner, refs))
     Ref(r) =>
       match refs.get(r.id) {
@@ -190,6 +196,7 @@ fn validate_compiled_rec(
   path : String,
   issues : Array[ValidationIssue],
   ignore_additional~ : Bool = false,
+  ignore_additional_self~ : Bool = false,
 ) -> Unit {
   match node {
     Any => ()
@@ -507,6 +514,7 @@ fn validate_compiled_rec(
                   append_pointer(path, f.name),
                   issues,
                   ignore_additional~,
+                  ignore_additional_self=false,
                 )
               None =>
                 if f.required {
@@ -518,7 +526,9 @@ fn validate_compiled_rec(
                 }
             }
           }
-          if !additional_properties && !ignore_additional {
+          if !additional_properties &&
+            !ignore_additional &&
+            !ignore_additional_self {
             map.each((k, _v) => {
               if !field_index.contains(k) {
                 issues.push({
@@ -565,6 +575,7 @@ fn validate_compiled_rec(
                         path,
                         issues,
                         ignore_additional~,
+                        ignore_additional_self~,
                       )
                       return
                     }
@@ -600,7 +611,14 @@ fn validate_compiled_rec(
       let mut matched = false
       for variant in variants {
         let trial : Array[ValidationIssue] = []
-        validate_compiled_rec(value, variant, path, trial, ignore_additional~)
+        validate_compiled_rec(
+          value,
+          variant,
+          path,
+          trial,
+          ignore_additional~,
+          ignore_additional_self~,
+        )
         if trial.is_empty() {
           matched = true
           break
@@ -614,16 +632,96 @@ fn validate_compiled_rec(
         })
       }
     }
+    AllOf(schemas~) => {
+      for sub_schema in schemas {
+        validate_compiled_rec(
+          value,
+          sub_schema,
+          path,
+          issues,
+          ignore_additional~,
+          ignore_additional_self=true,
+        )
+      }
+      if !ignore_additional && !ignore_additional_self {
+        match value {
+          Object(map) => {
+            let allowed : Map[String, Bool] = Map([])
+            let any_open : Ref[Bool] = { val: false, }
+            let any_object : Ref[Bool] = { val: false, }
+            collect_compiled_all_of_fields(
+              schemas, allowed, any_open, any_object, 0,
+            )
+            if any_object.val && !any_open.val {
+              map.each((k, _v) => {
+                if !allowed.contains(k) {
+                  issues.push({
+                    path: append_pointer(path, k),
+                    message: "unexpected additional property '\{k}'",
+                    expected: "declared property",
+                  })
+                }
+              })
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    OneOf(variants~) => {
+      let mut matches = 0
+      for variant in variants {
+        let trial : Array[ValidationIssue] = []
+        validate_compiled_rec(
+          value,
+          variant,
+          path,
+          trial,
+          ignore_additional~,
+          ignore_additional_self~,
+        )
+        if trial.is_empty() {
+          matches += 1
+        }
+      }
+      if matches == 0 {
+        issues.push({
+          path,
+          message: "value does not match any oneOf variant",
+          expected: "oneOf",
+        })
+      } else if matches > 1 {
+        issues.push({
+          path,
+          message: "value matches multiple oneOf variants",
+          expected: "exactly one variant",
+        })
+      }
+    }
     Nullable(inner) =>
       match value {
         Null => ()
         other =>
-          validate_compiled_rec(other, inner, path, issues, ignore_additional~)
+          validate_compiled_rec(
+            other,
+            inner,
+            path,
+            issues,
+            ignore_additional~,
+            ignore_additional_self~,
+          )
       }
     RefSlot(slot) =>
       match slot.target {
         Some(target) =>
-          validate_compiled_rec(value, target, path, issues, ignore_additional~)
+          validate_compiled_rec(
+            value,
+            target,
+            path,
+            issues,
+            ignore_additional~,
+            ignore_additional_self~,
+          )
         None => ()
       }
   }
@@ -638,6 +736,54 @@ pub fn CompiledSchema::validate(
   let issues : Array[ValidationIssue] = []
   validate_compiled_rec(value, self.root, "", issues)
   issues
+}
+
+///|
+fn collect_compiled_all_of_fields(
+  schemas : Array[CompiledNode],
+  allowed : Map[String, Bool],
+  any_open : Ref[Bool],
+  any_object : Ref[Bool],
+  depth : Int32,
+) -> Unit {
+  if depth > 32 {
+    return
+  }
+  for sub_schema in schemas {
+    match sub_schema {
+      RefSlot(slot) =>
+        match slot.target {
+          Some(target) =>
+            collect_compiled_all_of_fields(
+              [target],
+              allowed,
+              any_open,
+              any_object,
+              depth + 1,
+            )
+          None => any_open.val = true
+        }
+      AllOf(schemas=nested) =>
+        collect_compiled_all_of_fields(
+          nested,
+          allowed,
+          any_open,
+          any_object,
+          depth + 1,
+        )
+      Object(fields~, additional_properties~, ..) => {
+        any_object.val = true
+        if additional_properties {
+          any_open.val = true
+        }
+        for f in fields {
+          allowed[f.name] = true
+        }
+      }
+      Any | Record(..) => any_open.val = true
+      _ => ()
+    }
+  }
 }
 
 ///|
@@ -659,7 +805,7 @@ fn compiled_variant_match_score(value : Json, node : CompiledNode) -> Int32 {
       }
       score
     }
-    (_, Union(variants~, ..)) => {
+    (_, Union(variants~, ..)) | (_, OneOf(variants~)) => {
       let mut best = 0
       for sub in variants {
         let trial : Array[ValidationIssue] = []
@@ -672,6 +818,13 @@ fn compiled_variant_match_score(value : Json, node : CompiledNode) -> Int32 {
         }
       }
       best
+    }
+    (_, AllOf(schemas~)) => {
+      let mut total = 0
+      for sub in schemas {
+        total += compiled_variant_match_score(value, sub)
+      }
+      total
     }
     _ => 0
   }
@@ -707,9 +860,17 @@ fn schema_contains_ref(node : SchemaNode) -> Bool {
       }
       false
     }
-    Union(variants~, ..) => {
+    Union(variants~, ..) | OneOf(variants~, ..) => {
       for v in variants {
         if schema_contains_ref(v) {
+          return true
+        }
+      }
+      false
+    }
+    AllOf(schemas~, ..) => {
+      for s in schemas {
+        if schema_contains_ref(s) {
           return true
         }
       }
@@ -1147,7 +1308,104 @@ fn normalize_compiled_cow(value : Json, node : CompiledNode) -> (Json, Bool) {
           }
       }
     }
+    OneOf(variants~) => {
+      let mut best_variant : CompiledNode? = None
+      let mut best_score = -1
+      for variant in variants {
+        let trial : Array[ValidationIssue] = []
+        validate_compiled_rec(value, variant, "", trial, ignore_additional=true)
+        if trial.is_empty() {
+          let score = compiled_variant_match_score(value, variant)
+          if score > best_score {
+            best_score = score
+            best_variant = Some(variant)
+          }
+        }
+      }
+      match best_variant {
+        Some(selected) => normalize_compiled_cow(value, selected)
+        None =>
+          match value {
+            Object(map) =>
+              if map.is_empty() {
+                (value, false)
+              } else {
+                (Json::object(Map([])), true)
+              }
+            Array(arr) =>
+              if arr.is_empty() {
+                (value, false)
+              } else {
+                (Json::array([]), true)
+              }
+            other => (other, false)
+          }
+      }
+    }
+    AllOf(schemas~) =>
+      match value {
+        Object(map) => {
+          let merged : Map[String, Json] = Map([])
+          let any_open : Ref[Bool] = { val: false, }
+          normalize_compiled_all_of_members(map, schemas, merged, any_open, 0)
+          if any_open.val {
+            map.each((k, v) => if !merged.contains(k) { merged[k] = v })
+          }
+          (Json::object(merged), true)
+        }
+        other => (other, false)
+      }
     _ => (value, false)
+  }
+}
+
+///|
+fn normalize_compiled_all_of_members(
+  map : Map[String, Json],
+  schemas : Array[CompiledNode],
+  merged : Map[String, Json],
+  any_open : Ref[Bool],
+  depth : Int32,
+) -> Unit {
+  if depth > 32 {
+    return
+  }
+  for sub_schema in schemas {
+    match sub_schema {
+      RefSlot(slot) =>
+        match slot.target {
+          Some(target) =>
+            normalize_compiled_all_of_members(
+              map,
+              [target],
+              merged,
+              any_open,
+              depth + 1,
+            )
+          None => any_open.val = true
+        }
+      AllOf(schemas=nested) =>
+        normalize_compiled_all_of_members(
+          map,
+          nested,
+          merged,
+          any_open,
+          depth + 1,
+        )
+      Object(fields~, additional_properties~, ..) => {
+        if additional_properties {
+          any_open.val = true
+        }
+        for f in fields {
+          match map.get(f.name) {
+            Some(v) => merged[f.name] = normalize_compiled_cow(v, f.schema).0
+            None => ()
+          }
+        }
+      }
+      Any | Record(..) => any_open.val = true
+      _ => ()
+    }
   }
 }
 

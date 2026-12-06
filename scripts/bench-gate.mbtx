@@ -1,0 +1,146 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/json",
+  "moonbitlang/core/string",
+}
+----
+
+///|
+fn unit_multiplier_ns(unit : String) -> Double? {
+  match unit {
+    "ns" => Some(1.0)
+    "µs" | "us" => Some(1000.0)
+    "ms" => Some(1000000.0)
+    "s" => Some(1000000000.0)
+    _ => None
+  }
+}
+
+///|
+/// Parses `moon bench` output lines of the form:
+/// `<name>  <mean> <unit> ± <sigma> <unit>  <min> <unit> … <max> <unit>  in <runs>`
+fn parse_bench_means_ns(output : String) -> Array[(String, Double, String)] {
+  let out : Array[(String, Double, String)] = []
+  let normalized = output.replace_all(old="\r\n", new="\n")
+  for raw in normalized.split("\n") {
+    let line = raw.trim().to_owned()
+    if !line.contains("±") || line.has_prefix("name ") {
+      continue
+    }
+    let tokens : Array[String] = []
+    for part in line.split(" ") {
+      let t = part.trim().to_owned()
+      if !t.is_empty() {
+        tokens.push(t)
+      }
+    }
+    if tokens.length() >= 4 && tokens[3] == "±" {
+      let name = tokens[0]
+      let mean_val : Double? = Some(@string.parse_double(tokens[1])) catch {
+        _ => None
+      }
+      match (mean_val, unit_multiplier_ns(tokens[2])) {
+        (Some(v), Some(mult)) =>
+          out.push((name, v * mult, "\{tokens[1]} \{tokens[2]}"))
+        _ => ()
+      }
+    }
+  }
+  out
+}
+
+///|
+async fn main {
+  @async.pause()
+  let cfg_raw = @fs.read_text("scripts/bench-baselines.json")
+  let cfg_json = @json.parse(cfg_raw)
+  guard cfg_json is Object(root) else {
+    fail("scripts/bench-baselines.json must be a JSON object")
+  }
+  let packages : Array[String] = []
+  match root.get("packages") {
+    Some(Array(arr)) =>
+      for item in arr {
+        match item {
+          String(s) => packages.push(s)
+          _ => ()
+        }
+      }
+    _ => fail("bench-baselines.json missing 'packages' array")
+  }
+  let ceilings : Map[String, Double] = Map([])
+  match root.get("ceilings_ns") {
+    Some(Object(map)) =>
+      map.each((k, v) => {
+        match v {
+          Number(n, ..) => ceilings[k] = n
+          _ => ()
+        }
+      })
+    _ => ()
+  }
+
+  let args : Array[String] = [
+    "bench",
+    "--target",
+    "native",
+    "--release",
+    "--deny-warn",
+  ]
+  for pkg in packages {
+    args.push(pkg)
+  }
+  let res = @process.run(
+    "moon",
+    args,
+    stdout=@process.ProcessOutput::Collect,
+    stderr=@process.ProcessOutput::Collect,
+  )
+  let combined = res.stdout_text() + "\n" + res.stderr_text()
+  if res.exit_code != 0 {
+    fail("moon bench failed (exit=\{res.exit_code}):\n\{combined}")
+  }
+
+  let measured = parse_bench_means_ns(combined)
+  if measured.is_empty() {
+    fail("bench-gate parsed 0 benchmark results from moon bench output")
+  }
+
+  println("| Benchmark | Mean | Ceiling (ns) | Status |")
+  println("| :--- | ---: | ---: | :--- |")
+  let regressions : Array[String] = []
+  let seen : Map[String, Bool] = Map([])
+  for item in measured {
+    let (name, mean_ns, display) = item
+    match ceilings.get(name) {
+      Some(max_ns) => {
+        seen[name] = true
+        let status = if mean_ns <= max_ns {
+          "PASS"
+        } else {
+          regressions.push(
+            "\{name}: measured \{display} (\{mean_ns} ns) > ceiling \{max_ns} ns",
+          )
+          "FAIL"
+        }
+        println("| `\{name}` | \{display} | \{max_ns.to_int64()} | \{status} |")
+      }
+      None => println("| `\{name}` | \{display} | - | TRACKED |")
+    }
+  }
+  ceilings.each((k, _v) => {
+    if !seen.contains(k) {
+      regressions.push(
+        "\{k}: configured in bench-baselines.json but missing from moon bench output",
+      )
+    }
+  })
+  if !regressions.is_empty() {
+    let details = regressions.join("\n")
+    fail("Benchmark regression gate failed:\n\{details}")
+  }
+  println("\nBenchmark regression gate passed (\{measured.length()} benchmarks).")
+}

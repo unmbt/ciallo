@@ -30,14 +30,23 @@ export interface RequestOptions {
   headers?: Record<string, string>;
 }
 
-export type PostDto = {
+export type DemoPost = {
   "id": number;
   "slug": string;
   "title": string;
 };
 
 export type PostListResp = {
-  "posts": Array<PostDto>;
+  "posts": Array<DemoPost>;
+};
+
+export type CreatePostReq = {
+  "title": string;
+};
+
+export type CreatePostResp = {
+  "post": DemoPost;
+  "total_posts": number;
 };
 
 export type SiteStatsResp = {
@@ -45,16 +54,41 @@ export type SiteStatsResp = {
   "runtime": string;
 };
 
+export type SessionStatusResp = {
+  "authenticated": boolean;
+};
+
 async function* parseSseStream<T>(resp: Response): AsyncGenerator<T> {
   if (!resp.body) return;
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
+  let done = false;
   const sepRe = /\r?\n\r?\n/;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      done = chunk.done;
+      if (done) break;
+      buf += decoder.decode(chunk.value, { stream: true });
+      let match = sepRe.exec(buf);
+      while (match !== null) {
+        const raw = buf.slice(0, match.index);
+        buf = buf.slice(match.index + match[0].length);
+        const dataLines: string[] = [];
+        for (const line of raw.split(/\r?\n/)) {
+          if (line.startsWith("data:")) {
+            const rest = line.slice(5);
+            dataLines.push(rest.startsWith(" ") ? rest.slice(1) : rest);
+          }
+        }
+        if (dataLines.length > 0) {
+          yield JSON.parse(dataLines.join("\n")) as T;
+        }
+        match = sepRe.exec(buf);
+      }
+    }
+    buf += decoder.decode();
     let match = sepRe.exec(buf);
     while (match !== null) {
       const raw = buf.slice(0, match.index);
@@ -62,7 +96,8 @@ async function* parseSseStream<T>(resp: Response): AsyncGenerator<T> {
       const dataLines: string[] = [];
       for (const line of raw.split(/\r?\n/)) {
         if (line.startsWith("data:")) {
-          dataLines.push(line.slice(5).trimStart());
+          const rest = line.slice(5);
+          dataLines.push(rest.startsWith(" ") ? rest.slice(1) : rest);
         }
       }
       if (dataLines.length > 0) {
@@ -70,6 +105,11 @@ async function* parseSseStream<T>(resp: Response): AsyncGenerator<T> {
       }
       match = sepRe.exec(buf);
     }
+  } finally {
+    if (!done) {
+      await reader.cancel().catch(() => {});
+    }
+    reader.releaseLock();
   }
 }
 
@@ -78,21 +118,31 @@ async function* parseNdjsonStream<T>(resp: Response): AsyncGenerator<T> {
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    const lines = buf.split(/\r?\n/);
-    buf = lines.pop() ?? "";
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (trimmed.length > 0) {
-        yield JSON.parse(trimmed) as T;
+  let done = false;
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      done = chunk.done;
+      if (done) break;
+      buf += decoder.decode(chunk.value, { stream: true });
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed.length > 0) {
+          yield JSON.parse(trimmed) as T;
+        }
       }
     }
-  }
-  if (buf.trim().length > 0) {
-    yield JSON.parse(buf.trim()) as T;
+    buf += decoder.decode();
+    if (buf.trim().length > 0) {
+      yield JSON.parse(buf.trim()) as T;
+    }
+  } finally {
+    if (!done) {
+      await reader.cancel().catch(() => {});
+    }
+    reader.releaseLock();
   }
 }
 
@@ -110,9 +160,11 @@ export function createClient(options: ClientOptions) {
     if (query) {
       const usp = new URLSearchParams();
       for (const [k, v] of Object.entries(query)) {
-        if (v === undefined) continue;
+        if (v === undefined || v === null) continue;
         if (Array.isArray(v)) {
-          for (const item of v) usp.append(k, String(item));
+          for (const item of v) {
+            if (item !== undefined && item !== null) usp.append(k, String(item));
+          }
         } else {
           usp.set(k, String(v));
         }
@@ -121,10 +173,20 @@ export function createClient(options: ClientOptions) {
       if (qs.length > 0) url += "?" + qs;
     }
     const headers: Record<string, string> = { ...(options.headers ?? {}), ...(reqOpts?.headers ?? {}) };
-    let payload: string | undefined = undefined;
+    let payload: BodyInit | undefined = undefined;
     if (body !== undefined) {
-      headers["content-type"] = "application/json";
-      payload = JSON.stringify(body);
+      if (typeof FormData !== "undefined" && body instanceof FormData) {
+        for (const k of Object.keys(headers)) {
+          if (k.toLowerCase() === "content-type") delete headers[k];
+        }
+        payload = body;
+      } else if (body instanceof URLSearchParams) {
+        headers["content-type"] = "application/x-www-form-urlencoded";
+        payload = body;
+      } else {
+        headers["content-type"] = "application/json";
+        payload = JSON.stringify(body);
+      }
     }
     const resp = await fetchImpl(url, { method, headers, body: payload, signal: reqOpts?.signal });
     if (!resp.ok) {
@@ -139,9 +201,21 @@ export function createClient(options: ClientOptions) {
       const resp = await requestRaw("GET", "/api/posts", undefined, undefined, requestOptions);
       return (await resp.json()) as PostListResp;
     },
+    async createPost(input: { body: CreatePostReq }, requestOptions?: RequestOptions): Promise<CreatePostResp> {
+      const resp = await requestRaw("POST", "/api/posts", undefined, input.body, requestOptions);
+      return (await resp.json()) as CreatePostResp;
+    },
     async getSiteStats(requestOptions?: RequestOptions): Promise<SiteStatsResp> {
       const resp = await requestRaw("GET", "/api/stats", undefined, undefined, requestOptions);
       return (await resp.json()) as SiteStatsResp;
+    },
+    async loginDemoSession(requestOptions?: RequestOptions): Promise<SessionStatusResp> {
+      const resp = await requestRaw("POST", "/api/session", undefined, undefined, requestOptions);
+      return (await resp.json()) as SessionStatusResp;
+    },
+    async logoutDemoSession(requestOptions?: RequestOptions): Promise<SessionStatusResp> {
+      const resp = await requestRaw("DELETE", "/api/session", undefined, undefined, requestOptions);
+      return (await resp.json()) as SessionStatusResp;
     },
   };
 }

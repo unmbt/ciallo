@@ -1,11 +1,11 @@
 ---
 name: ciallo-queue
-description: Use when scheduling background jobs, Transactional Outbox messages inside ORM DbTx, Redis queues, Cron schedules, or Cloudflare Queues/Cron Triggers.
+description: Use when scheduling background jobs with the core JobQueue trait, MemoryJobQueue, Cron schedules, or Cloudflare Queues/Cron Triggers (zero Redis/ORM dependencies).
 ---
 
 # unmbt/ciallo-queue
 
 ## Key APIs
-- `JobQueue` trait (`MemoryJobQueue`, `RedisJobQueue`).
-- `OutboxQueue::enqueue_in_tx(tx, queue~, payload~)` + `poll_and_dispatch(db, handler)` for transactional outbox guarantees.
+- `JobQueue` trait & `MemoryJobQueue` (delayed jobs, retries, idempotency, dead-letter queue).
 - `Scheduler` + `CronExpr` + `dispatch_cf_queue_batch` / `dispatch_cf_cron`.
+- For persistent backends, install `unmbt/ciallo-queue-redis` (`RedisJobQueue`) or `unmbt/ciallo-queue-outbox` (`OutboxQueue`).

@@ -99,18 +99,19 @@ pub async fn[E : @driver.SqlExecutor] insert_many_exec(
 }
 
 ///|
-/// Builds an `@ast.OnConflict` clause from conflict columns and update columns
-/// (`update_cols=[]` -> `DO NOTHING`, non-empty -> `DO UPDATE SET col = EXCLUDED.col`).
+/// Builds an `@ast.OnConflict` clause from conflict columns, optional partial-index predicate,
+/// and update columns (`update_cols=[]` -> `DO NOTHING`, non-empty -> `DO UPDATE SET col = EXCLUDED.col`).
 pub fn build_on_conflict(
   conflict_cols : Array[String],
   update_cols~ : Array[String] = [],
+  target_where? : @ast.Expr,
 ) -> @ast.OnConflict {
   let action = if update_cols.is_empty() {
     @ast.ConflictAction::DoNothing
   } else {
     @ast.ConflictAction::DoUpdate(set_columns=update_cols.copy())
   }
-  { target_columns: conflict_cols.copy(), action, }
+  { target_columns: conflict_cols.copy(), target_where, action, }
 }
 
 ///|

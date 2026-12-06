@@ -96,6 +96,7 @@ fn validate_rec(
   path : String,
   issues : Array[ValidationIssue],
   ignore_additional~ : Bool = false,
+  ignore_additional_self~ : Bool = false,
 ) -> Unit {
   match schema {
     Any => ()
@@ -402,7 +403,9 @@ fn validate_rec(
     Object(fields~, additional_properties~, ..) =>
       match value {
         Object(map) =>
-          if !additional_properties && !ignore_additional {
+          if !additional_properties &&
+            !ignore_additional &&
+            !ignore_additional_self {
             let known : Map[String, Bool] = Map([])
             for f in fields {
               known[f.name] = true
@@ -415,6 +418,7 @@ fn validate_rec(
                     child_path,
                     issues,
                     ignore_additional~,
+                    ignore_additional_self=false,
                   )
                 None =>
                   if f.required {
@@ -446,6 +450,7 @@ fn validate_rec(
                     child_path,
                     issues,
                     ignore_additional~,
+                    ignore_additional_self=false,
                   )
                 None =>
                   if f.required {
@@ -509,6 +514,7 @@ fn validate_rec(
                           path,
                           issues,
                           ignore_additional~,
+                          ignore_additional_self~,
                         )
                         return
                       }
@@ -546,7 +552,14 @@ fn validate_rec(
       let mut matched = false
       for variant in variants {
         let trial : Array[ValidationIssue] = []
-        validate_rec(value, variant, path, trial, ignore_additional~)
+        validate_rec(
+          value,
+          variant,
+          path,
+          trial,
+          ignore_additional~,
+          ignore_additional_self~,
+        )
         if trial.is_empty() {
           matched = true
           break
@@ -560,12 +573,94 @@ fn validate_rec(
         })
       }
     }
+    AllOf(schemas~, ..) => {
+      for sub_schema in schemas {
+        validate_rec(
+          value,
+          sub_schema,
+          path,
+          issues,
+          ignore_additional~,
+          ignore_additional_self=true,
+        )
+      }
+      if !ignore_additional && !ignore_additional_self {
+        match value {
+          Object(map) => {
+            let allowed : Map[String, Bool] = Map([])
+            let any_open : Ref[Bool] = { val: false, }
+            let any_object : Ref[Bool] = { val: false, }
+            collect_schema_all_of_fields(
+              schemas, allowed, any_open, any_object, 0,
+            )
+            if any_object.val && !any_open.val {
+              map.each((k, _v) => {
+                if !allowed.contains(k) {
+                  issues.push({
+                    path: append_pointer(path, k),
+                    message: "unexpected additional property '\{k}'",
+                    expected: "declared property",
+                  })
+                }
+              })
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    OneOf(variants~, ..) => {
+      let mut matches = 0
+      for variant in variants {
+        let trial : Array[ValidationIssue] = []
+        validate_rec(
+          value,
+          variant,
+          path,
+          trial,
+          ignore_additional~,
+          ignore_additional_self~,
+        )
+        if trial.is_empty() {
+          matches += 1
+        }
+      }
+      if matches == 0 {
+        issues.push({
+          path,
+          message: "value does not match any oneOf variant",
+          expected: "oneOf",
+        })
+      } else if matches > 1 {
+        issues.push({
+          path,
+          message: "value matches multiple oneOf variants",
+          expected: "exactly one variant",
+        })
+      }
+    }
     Nullable(inner) =>
       match value {
         Null => ()
-        other => validate_rec(other, inner, path, issues, ignore_additional~)
+        other =>
+          validate_rec(
+            other,
+            inner,
+            path,
+            issues,
+            ignore_additional~,
+            ignore_additional_self~,
+          )
       }
-    Ref(r) => validate_rec(value, r.resolve(), path, issues, ignore_additional~)
+    Ref(r) =>
+      validate_rec(
+        value,
+        r.resolve(),
+        path,
+        issues,
+        ignore_additional~,
+        ignore_additional_self~,
+      )
   }
 }
 
@@ -781,6 +876,50 @@ pub fn coerce_query_params(
 }
 
 ///|
+fn collect_schema_all_of_fields(
+  schemas : Array[SchemaNode],
+  allowed : Map[String, Bool],
+  any_open : Ref[Bool],
+  any_object : Ref[Bool],
+  depth : Int32,
+) -> Unit {
+  if depth > 32 {
+    return
+  }
+  for sub_schema in schemas {
+    match sub_schema {
+      Ref(r) =>
+        collect_schema_all_of_fields(
+          [r.resolve()],
+          allowed,
+          any_open,
+          any_object,
+          depth + 1,
+        )
+      AllOf(schemas=nested, ..) =>
+        collect_schema_all_of_fields(
+          nested,
+          allowed,
+          any_open,
+          any_object,
+          depth + 1,
+        )
+      SchemaNode::Object(fields~, additional_properties~, ..) => {
+        any_object.val = true
+        if additional_properties {
+          any_open.val = true
+        }
+        for f in fields {
+          allowed[f.name] = true
+        }
+      }
+      SchemaNode::Any | SchemaNode::Record(..) => any_open.val = true
+      _ => ()
+    }
+  }
+}
+
+///|
 fn schema_variant_match_score(value : Json, schema : SchemaNode) -> Int32 {
   match (value, schema) {
     (_, Ref(r)) => schema_variant_match_score(value, r.resolve())
@@ -795,7 +934,7 @@ fn schema_variant_match_score(value : Json, schema : SchemaNode) -> Int32 {
       }
       score
     }
-    (_, Union(variants~, ..)) => {
+    (_, Union(variants~, ..)) | (_, OneOf(variants~, ..)) => {
       let mut best = 0
       for sub in variants {
         let trial : Array[ValidationIssue] = []
@@ -808,6 +947,13 @@ fn schema_variant_match_score(value : Json, schema : SchemaNode) -> Int32 {
         }
       }
       best
+    }
+    (_, AllOf(schemas~, ..)) => {
+      let mut total = 0
+      for sub in schemas {
+        total += schema_variant_match_score(value, sub)
+      }
+      total
     }
     _ => 0
   }
@@ -924,6 +1070,75 @@ pub fn normalize_json(value : Json, schema : SchemaNode) -> Json {
             other => other
           }
       }
+    OneOf(variants~, ..) =>
+      match select_union_variant_for_normalization(value, variants, None) {
+        Some(selected) => normalize_json(value, selected)
+        None =>
+          match value {
+            Object(_) => Json::object(Map([]))
+            Array(_) => Json::array([])
+            other => other
+          }
+      }
+    AllOf(schemas~, ..) =>
+      match value {
+        Object(map) => {
+          let merged : Map[String, Json] = Map([])
+          let any_open : Ref[Bool] = { val: false, }
+          normalize_schema_all_of_members(map, schemas, merged, any_open, 0)
+          if any_open.val {
+            map.each((k, v) => if !merged.contains(k) { merged[k] = v })
+          }
+          Json::object(merged)
+        }
+        other => other
+      }
     _ => value
+  }
+}
+
+///|
+fn normalize_schema_all_of_members(
+  map : Map[String, Json],
+  schemas : Array[SchemaNode],
+  merged : Map[String, Json],
+  any_open : Ref[Bool],
+  depth : Int32,
+) -> Unit {
+  if depth > 32 {
+    return
+  }
+  for sub_schema in schemas {
+    match sub_schema {
+      Ref(r) =>
+        normalize_schema_all_of_members(
+          map,
+          [r.resolve()],
+          merged,
+          any_open,
+          depth + 1,
+        )
+      AllOf(schemas=nested, ..) =>
+        normalize_schema_all_of_members(
+          map,
+          nested,
+          merged,
+          any_open,
+          depth + 1,
+        )
+      SchemaNode::Object(fields~, additional_properties~, ..) => {
+        if additional_properties {
+          any_open.val = true
+        }
+        for f in fields {
+          match map.get(f.name) {
+            Some(v) => merged[f.name] = normalize_json(v, f.schema)
+            None => ()
+          }
+        }
+      }
+      SchemaNode::Any | SchemaNode::Record(..) => any_open.val = true
+      _ => ()
+    }
   }
 }

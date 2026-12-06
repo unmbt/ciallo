@@ -81,6 +81,11 @@ jobs:
           moonrun "$GEN_WASM" schema examples/fullstack-rabbita/dto.mbt -o examples/fullstack-rabbita/dto.schema.gen.mbt --check
           moonrun "$GEN_WASM" schema examples/fullstack-ssr/dto.mbt -o examples/fullstack-ssr/dto.schema.gen.mbt --check
           moonrun "$GEN_WASM" eden --from examples/fullstack-ssr/openapi.json --target ts -o examples/fullstack-ssr/frontend/api.client.ts --check
+          moonrun "$GEN_WASM" schema examples/fullstack-nuxt/dto.mbt -o examples/fullstack-nuxt/dto.schema.gen.mbt --check
+          moonrun "$GEN_WASM" eden --from examples/fullstack-nuxt/openapi.json --target ts -o examples/fullstack-nuxt/lib/api.client.ts --check
+          moonrun "$GEN_WASM" schema examples/fullstack-vinext/dto.mbt -o examples/fullstack-vinext/dto.schema.gen.mbt --check
+          moonrun "$GEN_WASM" eden --from examples/fullstack-vinext/openapi.json --target ts -o examples/fullstack-vinext/lib/api.client.ts --check
+          moonrun "$GEN_WASM" schema examples/enterprise-fullstack/dto.mbt -o examples/enterprise-fullstack/dto.schema.gen.mbt --check
       - name: Verify ciallo-qjs-pack artifacts (--check)
         shell: bash
         run: |
@@ -102,6 +107,7 @@ jobs:
             packages/ciallo/core \
             packages/webstd/crypto \
             packages/redis/resp \
+            packages/driver-sqlite \
             packages/ssr \
             packages/ssr-rabbita \
             packages/ssr-qjs
@@ -238,11 +244,12 @@ jobs:
           curl -fsSL https://wasmtime.dev/install.sh | bash
           echo "$HOME/.wasmtime/bin" >> "$GITHUB_PATH"
       - run: moon update
-      - name: Verify WASI HTTP adapter (wasi:http@0.2.0) and Wasmtime AOT compile smoke
+      - name: Verify WASI HTTP adapter (wasi:http@0.2.0), WIT world, and Wasmtime AOT compile smoke
         shell: bash
         run: |
           set -euo pipefail
           wasmtime --version
+          wasmtime serve --help >/dev/null
           grep -q 'export wasi:http/incoming-handler@0.2.0;' packages/adapter-wasi/wit/world.wit
           moon check --target wasm --deny-warn packages/adapter-wasi
           moon test --target wasm packages/adapter-wasi
@@ -250,7 +257,104 @@ jobs:
             _build/wasm/debug/test/unmbt/ciallo-wasi/ciallo-wasi.blackbox_test.wasm \
             -o /tmp/ciallo-wasi-smoke.cwasm
           test -s /tmp/ciallo-wasi-smoke.cwasm
-          echo "Wasmtime WASI HTTP smoke compilation OK"
+          echo "Wasmtime WASI HTTP smoke compilation and serve CLI check OK"
+
+  live-infra:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ciallo
+          POSTGRES_PASSWORD: ciallo_ci_password
+          POSTGRES_DB: ciallo_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U ciallo -d ciallo_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hustcer/setup-moonbit@v1
+        with:
+          version: '1.0.0-rc1+3c0520448'
+          core-version: '1.0.0-rc1+3c0520448'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - run: moon update
+      - name: Run live PostgreSQL 17 driver and migrate CLI E2E
+        shell: bash
+        env:
+          CIALLO_TEST_PG_URL: postgres://ciallo:ciallo_ci_password@127.0.0.1:5432/ciallo_test?sslmode=disable
+        run: |
+          set -euo pipefail
+          moon test --target native packages/driver-pg
+          moon build packages/migrate/cmd/ciallo-migrate --target native
+          MIG_BIN="_build/native/debug/build/unmbt/ciallo-migrate/cmd/ciallo-migrate/ciallo-migrate"
+          "$MIG_BIN" apply --url "$CIALLO_TEST_PG_URL" --dir examples/shared-api/persistence/migrations
+          "$MIG_BIN" verify --url "$CIALLO_TEST_PG_URL" --dir examples/shared-api/persistence/migrations
+          "$MIG_BIN" down --url "$CIALLO_TEST_PG_URL" --dir examples/shared-api/persistence/migrations --steps 1
+      - name: Run live Redis 7 client E2E
+        shell: bash
+        env:
+          CIALLO_TEST_REDIS_HOST: 127.0.0.1
+          CIALLO_TEST_REDIS_PORT: '6379'
+        run: |
+          set -euo pipefail
+          moon test --target native packages/redis/client
+
+  edge-workerd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: hustcer/setup-moonbit@v1
+        with:
+          version: '1.0.0-rc1+3c0520448'
+          core-version: '1.0.0-rc1+3c0520448'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - run: moon update
+      - name: Build and verify Cloudflare Worker bundle inside real workerd (Miniflare)
+        shell: bash
+        run: |
+          set -euo pipefail
+          moon build examples/cf-worker --target js --release
+          npm install --no-save miniflare
+          node --input-type=module <<'EOF'
+          import { Miniflare } from "miniflare";
+          const mf = new Miniflare({
+            modules: true,
+            modulesRoot: ".",
+            modulesRules: [{ type: "ESModule", include: ["**/*.js", "**/*.mjs"] }],
+            scriptPath: "./examples/cf-worker/worker.mjs",
+            compatibilityDate: "2025-11-01",
+          });
+          try {
+            const res = await mf.dispatchFetch("https://ciallo.test/health");
+            const text = await res.text();
+            if (res.status !== 200 || !text.includes('"ok":true')) {
+              console.error("Unexpected workerd response:", res.status, text);
+              process.exit(1);
+            }
+            console.log("Cloudflare workerd E2E OK:", res.status, text);
+          } finally {
+            await mf.dispose();
+          }
+          EOF
 
   benchmarks:
     runs-on: ubuntu-latest
@@ -263,24 +367,14 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - run: moon update
-      - name: Run hot-path benchmarks and publish baseline report
+      - name: Run hot-path benchmark regression gate and publish baseline report
         shell: bash
         run: |
           set -euo pipefail
           {
-            echo "## Hot-Path Benchmark Baseline (native --release)"
+            echo "## Hot-Path Benchmark Regression Gate (native --release)"
             echo ""
-            echo '```text'
-            moon bench --target native --release --deny-warn \
-              packages/ciallo/router \
-              packages/ciallo/schema \
-              packages/ciallo/core \
-              packages/webstd/crypto \
-              packages/redis/resp \
-              packages/ssr \
-              packages/ssr-rabbita \
-              packages/ssr-qjs
-            echo '```'
+            moon run scripts/bench-gate.mbtx
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
   typecheck-eden-ts:
@@ -294,7 +388,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npx -y -p typescript tsc --noEmit --strict --target ES2022 --module ESNext --lib ES2022,DOM examples/shared-api/api.client.ts examples/fullstack-ssr/frontend/api.client.ts
+          npx -y -p typescript tsc --noEmit --strict --target ES2022 --module ESNext --lib ES2022,DOM \
+            examples/shared-api/api.client.ts \
+            examples/fullstack-ssr/frontend/api.client.ts \
+            examples/fullstack-nuxt/lib/api.client.ts \
+            examples/fullstack-vinext/lib/api.client.ts
 
   actionlint:
     runs-on: ubuntu-latest

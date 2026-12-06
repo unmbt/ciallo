@@ -2,3 +2,5 @@ import {
   "unmbt/webstd/http",
   "unmbt/ciallo/schema",
 }
+
+supported_targets = "-all+native+js+wasm+wasm-gc"

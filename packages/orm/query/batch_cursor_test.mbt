@@ -200,7 +200,10 @@ async test "ORM review regressions: dialect empty conflict/set_columns, row leng
     table="todos",
     columns=["slug"],
     values=[[@schema.SqlValue::Text("a")]],
-    on_conflict={ target_columns: [], action: @ast.ConflictAction::DoNothing, },
+    on_conflict=@ast.OnConflict::OnConflict(
+      target_columns=[],
+      action=@ast.ConflictAction::DoNothing,
+    ),
   )
   assert_eq(
     @dialect.compile_insert(@dialect.DialectKind::Postgres, ast_pg_nothing).sql,
@@ -216,10 +219,10 @@ async test "ORM review regressions: dialect empty conflict/set_columns, row leng
     table="todos",
     columns=["slug"],
     values=[[@schema.SqlValue::Text("a")]],
-    on_conflict={
-      target_columns: ["slug"],
-      action: @ast.ConflictAction::DoUpdate(set_columns=[]),
-    },
+    on_conflict=@ast.OnConflict::OnConflict(
+      target_columns=["slug"],
+      action=@ast.ConflictAction::DoUpdate(set_columns=[]),
+    ),
   )
   assert_eq(
     @dialect.compile_insert(@dialect.DialectKind::Postgres, ast_empty_set).sql,

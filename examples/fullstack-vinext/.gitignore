@@ -6,5 +6,6 @@ next-env.d.ts
 dist/
 _build/
 *.gen.mbt
+!dto.schema.gen.mbt
 *.gen.c
 *.log

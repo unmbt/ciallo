@@ -122,3 +122,40 @@ async test "SystemClock returns real wall time and MemoryKv enforces TTL expirat
   fake_clock.advance(2_000_000L)
   assert_eq(kv.get("ephemeral"), None)
 }
+
+///|
+test "Lock-free ContextKey and immutable Env::with_binding overlay preserve base isolation" {
+  let k_str : @runtime.ContextKey[String] = @runtime.ContextKey::new("str_key")
+  let k_i32 : @runtime.ContextKey[Int32] = @runtime.ContextKey::new("i32_key")
+  let k_i64 : @runtime.ContextKey[Int64] = @runtime.ContextKey::new("i64_key")
+  let k_bool : @runtime.ContextKey[Bool] = @runtime.ContextKey::new("bool_key")
+  let k_dup_name : @runtime.ContextKey[String] = @runtime.ContextKey::new(
+    "str_key",
+  )
+
+  let base = @runtime.EnvBuilder::EnvBuilder()
+    .bind(k_str, "base-str")
+    .bind(k_i32, 10)
+    .bind(k_i64, 9_000_000_001L)
+    .bind(k_bool, true)
+    .build()
+
+  let child1 = base.with_binding(k_str, "child1-str").with_binding(k_i32, 42)
+  let child2 = base.with_binding(k_str, "child2-str")
+
+  // Base env remains completely untouched
+  assert_eq(base.get_binding(k_str), Some("base-str"))
+  assert_eq(base.get_binding(k_i32), Some(10))
+  assert_eq(base.get_binding(k_i64), Some(9_000_000_001L))
+  assert_eq(base.get_binding(k_bool), Some(true))
+  assert_eq(base.get_binding(k_dup_name), None)
+
+  // Overlays shadow cleanly and fall back to base for unmodified keys
+  assert_eq(child1.get_binding(k_str), Some("child1-str"))
+  assert_eq(child1.get_binding(k_i32), Some(42))
+  assert_eq(child1.get_binding(k_i64), Some(9_000_000_001L))
+  assert_eq(child1.get_binding(k_bool), Some(true))
+
+  assert_eq(child2.get_binding(k_str), Some("child2-str"))
+  assert_eq(child2.get_binding(k_i32), Some(10))
+}

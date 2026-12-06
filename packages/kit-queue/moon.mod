@@ -8,26 +8,14 @@ repository = "https://github.com/unmbt/ciallo"
 
 license = "MIT"
 
-keywords = [
-  "queue",
-  "outbox",
-  "cron",
-  "scheduler",
-  "cloudflare-queues",
-  "ciallo",
-]
+keywords = [ "queue", "cron", "scheduler", "cloudflare-queues", "ciallo" ]
 
-description = "Cloud-edge isomorphic JobQueue and Cron Scheduler (Memory, Redis, ORM Transactional Outbox, and Cloudflare Queues/Cron Triggers) for unmbt/ciallo"
+description = "Cloud-edge isomorphic JobQueue core trait, MemoryJobQueue, Cron Scheduler, and Cloudflare Queues/Cron Triggers bridges for unmbt/ciallo"
 
 preferred_target = "native"
 
 supported_targets = "-all+native+js+wasm"
 
 import {
-  "unmbt/webstd@0.2.0",
   "unmbt/ciallo@0.3.0",
-  "unmbt/ciallo-id@0.3.0",
-  "unmbt/ciallo-data@0.2.0",
-  "unmbt/ciallo-orm@0.2.0",
-  "unmbt/ciallo-redis@0.2.0",
 }

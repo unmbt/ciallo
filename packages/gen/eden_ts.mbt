@@ -87,6 +87,17 @@ fn oa_schema_to_ts(schema : Json) -> String {
           }
         _ => ()
       }
+      match map.get("allOf") {
+        Some(Array(members)) => {
+          if members.is_empty() {
+            return "unknown"
+          }
+          let parts = members.map(m => oa_schema_to_ts(m))
+          let joined = parts.join(" & ")
+          return "(\{joined})"
+        }
+        _ => ()
+      }
       match map.get("oneOf") {
         Some(Array(variants)) => {
           if variants.is_empty() {
@@ -223,7 +234,7 @@ pub fn generate_eden_ts(openapi_json : Json) -> String raise GenError {
     "export interface ClientOptions {\n  baseUrl: string;\n  headers?: Record<string, string>;\n  fetch?: typeof globalThis.fetch;\n}\n\n",
   )
   sb.write_string(
-    "export function createClient(options: ClientOptions) {\n  const fetchImpl = options.fetch ?? globalThis.fetch;\n  const base = options.baseUrl.replace(/\\/+$/, \"\");\n  async function requestRaw(method: string, path: string, query?: Record<string, unknown>, body?: unknown, reqOpts?: RequestOptions): Promise<Response> {\n    let url = base + path;\n    if (query) {\n      const usp = new URLSearchParams();\n      for (const [k, v] of Object.entries(query)) {\n        if (v === undefined || v === null) continue;\n        if (Array.isArray(v)) {\n          for (const item of v) {\n            if (item !== undefined && item !== null) usp.append(k, String(item));\n          }\n        } else {\n          usp.set(k, String(v));\n        }\n      }\n      const qs = usp.toString();\n      if (qs.length > 0) url += \"?\" + qs;\n    }\n    const headers: Record<string, string> = { ...(options.headers ?? {}), ...(reqOpts?.headers ?? {}) };\n    let payload: string | undefined = undefined;\n    if (body !== undefined) {\n      headers[\"content-type\"] = \"application/json\";\n      payload = JSON.stringify(body);\n    }\n    const resp = await fetchImpl(url, { method, headers, body: payload, signal: reqOpts?.signal });\n    if (!resp.ok) {\n      let problem: ProblemDetails | null = null;\n      try { problem = (await resp.json()) as ProblemDetails; } catch {}\n      throw new CialloHttpError(resp.status, problem, `HTTP ${resp.status}`);\n    }\n    return resp;\n  }\n  return {\n",
+    "export function createClient(options: ClientOptions) {\n  const fetchImpl = options.fetch ?? globalThis.fetch;\n  const base = options.baseUrl.replace(/\\/+$/, \"\");\n  async function requestRaw(method: string, path: string, query?: Record<string, unknown>, body?: unknown, reqOpts?: RequestOptions): Promise<Response> {\n    let url = base + path;\n    if (query) {\n      const usp = new URLSearchParams();\n      for (const [k, v] of Object.entries(query)) {\n        if (v === undefined || v === null) continue;\n        if (Array.isArray(v)) {\n          for (const item of v) {\n            if (item !== undefined && item !== null) usp.append(k, String(item));\n          }\n        } else {\n          usp.set(k, String(v));\n        }\n      }\n      const qs = usp.toString();\n      if (qs.length > 0) url += \"?\" + qs;\n    }\n    const headers: Record<string, string> = { ...(options.headers ?? {}), ...(reqOpts?.headers ?? {}) };\n    let payload: BodyInit | undefined = undefined;\n    if (body !== undefined) {\n      if (typeof FormData !== \"undefined\" && body instanceof FormData) {\n        for (const k of Object.keys(headers)) {\n          if (k.toLowerCase() === \"content-type\") delete headers[k];\n        }\n        payload = body;\n      } else if (body instanceof URLSearchParams) {\n        headers[\"content-type\"] = \"application/x-www-form-urlencoded\";\n        payload = body;\n      } else {\n        headers[\"content-type\"] = \"application/json\";\n        payload = JSON.stringify(body);\n      }\n    }\n    const resp = await fetchImpl(url, { method, headers, body: payload, signal: reqOpts?.signal });\n    if (!resp.ok) {\n      let problem: ProblemDetails | null = null;\n      try { problem = (await resp.json()) as ProblemDetails; } catch {}\n      throw new CialloHttpError(resp.status, problem, `HTTP ${resp.status}`);\n    }\n    return resp;\n  }\n  return {\n",
   )
 
   // Emit one method per operation
@@ -282,7 +293,7 @@ pub fn generate_eden_ts(openapi_json : Json) -> String raise GenError {
                     _ => ()
                   }
 
-                  // Body schema
+                  // Body schema (JSON, multipart/form-data, or application/x-www-form-urlencoded)
                   let body_ts : String? = match op.get("requestBody") {
                     Some(Object(rb)) =>
                       match rb.get("content") {
@@ -293,7 +304,16 @@ pub fn generate_eden_ts(openapi_json : Json) -> String raise GenError {
                                 Some(bs) => Some(oa_schema_to_ts(bs))
                                 None => None
                               }
-                            _ => None
+                            _ =>
+                              if ct.contains("multipart/form-data") {
+                                Some("FormData")
+                              } else if ct.contains(
+                                  "application/x-www-form-urlencoded",
+                                ) {
+                                Some("URLSearchParams")
+                              } else {
+                                None
+                              }
                           }
                         _ => None
                       }

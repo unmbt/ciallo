@@ -1,9 +1,10 @@
 import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/aqueue",
   "unmbt/webstd/http",
   "unmbt/ciallo/core",
   "unmbt/ciallo/openapi",
   "unmbt/ciallo/runtime",
-  "unmbt/ciallo-orm/query" @orm_query,
 }
 
 #cfg(any(target = "native", target = "wasm"))
@@ -13,14 +14,10 @@ import {
 
 #cfg(target = "js")
 import {
-  "moonbitlang/core/async",
+  "moonbitlang/core/async/js_async",
 }
 
 import {
-  "moonbitlang/core/async",
-  "unmbt/ciallo-orm/schema" @orm_schema,
-  "unmbt/ciallo-orm/dialect" @orm_dialect,
-  "unmbt/ciallo-orm/driver" @orm_driver,
   "unmbt/ciallo-testing" @ciallo_testing,
 } for "test"
 
@@ -29,7 +26,9 @@ supported_targets = "-all+native+js+wasm"
 options(
   "allow-experimental-packages": [
     "moonbitlang/core/async",
+    "moonbitlang/core/async/aqueue",
     "moonbitlang/core/async/fs",
+    "moonbitlang/core/async/js_async",
   ],
   targets: { "sync_fs.mbt": [ "native", "wasm" ], "sync_fs_js.mbt": [ "js" ] },
 )

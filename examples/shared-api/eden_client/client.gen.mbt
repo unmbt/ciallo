@@ -225,27 +225,27 @@ pub async fn EdenClient::get_health(
   self : EdenClient,
   headers~ : Array[(String, String)] = [],
 ) -> Json raise EdenApiError {
-  let path = "/health"
-  let req_headers = @http.Headers::Headers()
-  for h in self.default_headers {
-    req_headers.set(h.0, h.1)
+  let __path = "/health"
+  let __req_headers = @http.Headers::Headers()
+  for __h in self.default_headers {
+    __req_headers.set(__h.0, __h.1)
   }
-  for h in headers {
-    req_headers.set(h.0, h.1)
+  for __h in headers {
+    __req_headers.set(__h.0, __h.1)
   }
-  let req = @http.Request::Request(
+  let __req = @http.Request::Request(
     meth=@http.Method::parse("GET"),
-    url="\{self.base_url}\{path}",
-    headers=req_headers,
+    url="\{self.base_url}\{__path}",
+    headers=__req_headers,
   ) catch {
     err => raise EdenApiError::DecodeFailed("invalid URL: \{Repr(err)}")
   }
-  let resp = self.send_checked(req)
-  let raw = resp.body.read_all_text() catch {
+  let __resp = self.send_checked(__req)
+  let __raw = __resp.body.read_all_text() catch {
     err =>
       raise EdenApiError::DecodeFailed("failed reading response body: \{err}")
   }
-  eden_decode_json(raw)
+  eden_decode_json(__raw)
 }
 
 ///|
@@ -254,29 +254,29 @@ pub async fn EdenClient::create_todo(
   body~ : CreateTodoReq,
   headers~ : Array[(String, String)] = [],
 ) -> TodoOut raise EdenApiError {
-  let path = "/todos"
-  let req_headers = @http.Headers::Headers()
-  for h in self.default_headers {
-    req_headers.set(h.0, h.1)
+  let __path = "/todos"
+  let __req_headers = @http.Headers::Headers()
+  for __h in self.default_headers {
+    __req_headers.set(__h.0, __h.1)
   }
-  for h in headers {
-    req_headers.set(h.0, h.1)
+  for __h in headers {
+    __req_headers.set(__h.0, __h.1)
   }
-  req_headers.set("content-type", "application/json")
-  let req = @http.Request::Request(
+  __req_headers.set("content-type", "application/json")
+  let __req = @http.Request::Request(
     meth=@http.Method::parse("POST"),
-    url="\{self.base_url}\{path}",
-    headers=req_headers,
+    url="\{self.base_url}\{__path}",
+    headers=__req_headers,
     body=@http.Body::Text(@json.ToJson::to_json(body).stringify()),
   ) catch {
     err => raise EdenApiError::DecodeFailed("invalid URL: \{Repr(err)}")
   }
-  let resp = self.send_checked(req)
-  let raw = resp.body.read_all_text() catch {
+  let __resp = self.send_checked(__req)
+  let __raw = __resp.body.read_all_text() catch {
     err =>
       raise EdenApiError::DecodeFailed("failed reading response body: \{err}")
   }
-  eden_decode_json(raw)
+  eden_decode_json(__raw)
 }
 
 ///|
@@ -286,30 +286,30 @@ pub async fn EdenClient::patch_todo(
   body~ : PatchTodoReq,
   headers~ : Array[(String, String)] = [],
 ) -> TodoOut raise EdenApiError {
-  let mut path = "/todos/{id}"
-  path = path.replace(old="{id}", new=@url.percent_encode(id))
-  let req_headers = @http.Headers::Headers()
-  for h in self.default_headers {
-    req_headers.set(h.0, h.1)
+  let mut __path = "/todos/{id}"
+  __path = __path.replace(old="{id}", new=@url.percent_encode(id))
+  let __req_headers = @http.Headers::Headers()
+  for __h in self.default_headers {
+    __req_headers.set(__h.0, __h.1)
   }
-  for h in headers {
-    req_headers.set(h.0, h.1)
+  for __h in headers {
+    __req_headers.set(__h.0, __h.1)
   }
-  req_headers.set("content-type", "application/json")
-  let req = @http.Request::Request(
+  __req_headers.set("content-type", "application/json")
+  let __req = @http.Request::Request(
     meth=@http.Method::parse("PATCH"),
-    url="\{self.base_url}\{path}",
-    headers=req_headers,
+    url="\{self.base_url}\{__path}",
+    headers=__req_headers,
     body=@http.Body::Text(@json.ToJson::to_json(body).stringify()),
   ) catch {
     err => raise EdenApiError::DecodeFailed("invalid URL: \{Repr(err)}")
   }
-  let resp = self.send_checked(req)
-  let raw = resp.body.read_all_text() catch {
+  let __resp = self.send_checked(__req)
+  let __raw = __resp.body.read_all_text() catch {
     err =>
       raise EdenApiError::DecodeFailed("failed reading response body: \{err}")
   }
-  eden_decode_json(raw)
+  eden_decode_json(__raw)
 }
 
 ///|
@@ -318,24 +318,24 @@ pub async fn EdenClient::delete_todo(
   id~ : String,
   headers~ : Array[(String, String)] = [],
 ) -> Unit raise EdenApiError {
-  let mut path = "/todos/{id}"
-  path = path.replace(old="{id}", new=@url.percent_encode(id))
-  let req_headers = @http.Headers::Headers()
-  for h in self.default_headers {
-    req_headers.set(h.0, h.1)
+  let mut __path = "/todos/{id}"
+  __path = __path.replace(old="{id}", new=@url.percent_encode(id))
+  let __req_headers = @http.Headers::Headers()
+  for __h in self.default_headers {
+    __req_headers.set(__h.0, __h.1)
   }
-  for h in headers {
-    req_headers.set(h.0, h.1)
+  for __h in headers {
+    __req_headers.set(__h.0, __h.1)
   }
-  let req = @http.Request::Request(
+  let __req = @http.Request::Request(
     meth=@http.Method::parse("DELETE"),
-    url="\{self.base_url}\{path}",
-    headers=req_headers,
+    url="\{self.base_url}\{__path}",
+    headers=__req_headers,
   ) catch {
     err => raise EdenApiError::DecodeFailed("invalid URL: \{Repr(err)}")
   }
-  let resp = self.send_checked(req)
-  ignore(resp)
+  let __resp = self.send_checked(__req)
+  ignore(__resp)
 }
 
 ///|
@@ -343,23 +343,23 @@ pub async fn EdenClient::stream_tokens(
   self : EdenClient,
   headers~ : Array[(String, String)] = [],
 ) -> EdenStream[StreamToken] raise EdenApiError {
-  let path = "/stream/tokens"
-  let req_headers = @http.Headers::Headers()
-  for h in self.default_headers {
-    req_headers.set(h.0, h.1)
+  let __path = "/stream/tokens"
+  let __req_headers = @http.Headers::Headers()
+  for __h in self.default_headers {
+    __req_headers.set(__h.0, __h.1)
   }
-  for h in headers {
-    req_headers.set(h.0, h.1)
+  for __h in headers {
+    __req_headers.set(__h.0, __h.1)
   }
-  let req = @http.Request::Request(
+  let __req = @http.Request::Request(
     meth=@http.Method::parse("GET"),
-    url="\{self.base_url}\{path}",
-    headers=req_headers,
+    url="\{self.base_url}\{__path}",
+    headers=__req_headers,
   ) catch {
     err => raise EdenApiError::DecodeFailed("invalid URL: \{Repr(err)}")
   }
-  let resp = self.send_checked(req)
-  eden_sse_stream(resp)
+  let __resp = self.send_checked(__req)
+  eden_sse_stream(__resp)
 }
 
 ///|
@@ -367,27 +367,27 @@ pub async fn EdenClient::get_openapi(
   self : EdenClient,
   headers~ : Array[(String, String)] = [],
 ) -> Json raise EdenApiError {
-  let path = "/openapi.json"
-  let req_headers = @http.Headers::Headers()
-  for h in self.default_headers {
-    req_headers.set(h.0, h.1)
+  let __path = "/openapi.json"
+  let __req_headers = @http.Headers::Headers()
+  for __h in self.default_headers {
+    __req_headers.set(__h.0, __h.1)
   }
-  for h in headers {
-    req_headers.set(h.0, h.1)
+  for __h in headers {
+    __req_headers.set(__h.0, __h.1)
   }
-  let req = @http.Request::Request(
+  let __req = @http.Request::Request(
     meth=@http.Method::parse("GET"),
-    url="\{self.base_url}\{path}",
-    headers=req_headers,
+    url="\{self.base_url}\{__path}",
+    headers=__req_headers,
   ) catch {
     err => raise EdenApiError::DecodeFailed("invalid URL: \{Repr(err)}")
   }
-  let resp = self.send_checked(req)
-  let raw = resp.body.read_all_text() catch {
+  let __resp = self.send_checked(__req)
+  let __raw = __resp.body.read_all_text() catch {
     err =>
       raise EdenApiError::DecodeFailed("failed reading response body: \{err}")
   }
-  eden_decode_json(raw)
+  eden_decode_json(__raw)
 }
 
 ///|
@@ -395,25 +395,25 @@ pub async fn EdenClient::get_docs(
   self : EdenClient,
   headers~ : Array[(String, String)] = [],
 ) -> Json raise EdenApiError {
-  let path = "/docs"
-  let req_headers = @http.Headers::Headers()
-  for h in self.default_headers {
-    req_headers.set(h.0, h.1)
+  let __path = "/docs"
+  let __req_headers = @http.Headers::Headers()
+  for __h in self.default_headers {
+    __req_headers.set(__h.0, __h.1)
   }
-  for h in headers {
-    req_headers.set(h.0, h.1)
+  for __h in headers {
+    __req_headers.set(__h.0, __h.1)
   }
-  let req = @http.Request::Request(
+  let __req = @http.Request::Request(
     meth=@http.Method::parse("GET"),
-    url="\{self.base_url}\{path}",
-    headers=req_headers,
+    url="\{self.base_url}\{__path}",
+    headers=__req_headers,
   ) catch {
     err => raise EdenApiError::DecodeFailed("invalid URL: \{Repr(err)}")
   }
-  let resp = self.send_checked(req)
-  let raw = resp.body.read_all_text() catch {
+  let __resp = self.send_checked(__req)
+  let __raw = __resp.body.read_all_text() catch {
     err =>
       raise EdenApiError::DecodeFailed("failed reading response body: \{err}")
   }
-  eden_decode_json(raw)
+  eden_decode_json(__raw)
 }

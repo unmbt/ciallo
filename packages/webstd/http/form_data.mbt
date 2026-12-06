@@ -166,14 +166,12 @@ fn payload_contains_boundary(
 ///|
 fn sanitize_boundary_base(requested : String) -> String {
   let sb = StringBuilder()
+  let mut count = 0
   for ch in requested {
     let c = ch.to_int()
-    if c >= 33 &&
-      c <= 126 &&
-      ch != '"' &&
-      ch != '\\' &&
-      sb.to_string().length() < 60 {
+    if c >= 33 && c <= 126 && ch != '"' && ch != '\\' && ch != ';' && count < 60 {
       sb.write_char(ch)
+      count += 1
     }
   }
   let cleaned = sb.to_string()
@@ -244,26 +242,71 @@ pub fn FormData::encode_multipart(
 }
 
 ///|
-fn extract_boundary(content_type : StringView) -> String? {
-  for part in content_type.split(";") {
-    let trimmed = part.trim()
-    match trimmed.find("=") {
-      Some(eq_idx) => {
-        let k = trimmed[:eq_idx].trim().to_lower()
-        if k == "boundary" {
-          let mut v = trimmed[eq_idx + 1:].trim().to_owned()
-          if v.length() >= 2 && v.has_prefix("\"") && v.has_suffix("\"") {
-            v = v[1:v.length() - 1].to_owned()
-          }
-          if !v.is_empty() {
-            return Some(v)
-          }
-        }
-      }
-      None => ()
+/// Sanitizes an untrusted multipart upload filename by stripping directory traversals
+/// (`/` and `\`), control characters, NUL bytes, and reserved path characters.
+pub fn sanitize_filename(raw : StringView) -> String {
+  let s = raw.to_owned()
+  let mut last_sep = -1
+  for i in 0..<s.length() {
+    let cu = s.code_unit_at(i)
+    if cu == '/' || cu == '\\' {
+      last_sep = i
     }
   }
-  None
+  let base = if last_sep >= 0 && last_sep + 1 < s.length() {
+    s[last_sep + 1:].to_owned()
+  } else if last_sep >= 0 {
+    ""
+  } else {
+    s
+  }
+  let sb = StringBuilder()
+  let mut out_len = 0
+  for ch in base {
+    if out_len >= 255 {
+      break
+    }
+    let c = ch.to_int()
+    if c < 0x20 || c == 0x7F {
+      continue
+    }
+    if ch == '<' ||
+      ch == '>' ||
+      ch == ':' ||
+      ch == '"' ||
+      ch == '|' ||
+      ch == '?' ||
+      ch == '*' {
+      sb.write_char('_')
+    } else {
+      sb.write_char(ch)
+    }
+    out_len += 1
+  }
+  let cleaned = sb.to_string().trim().to_owned()
+  if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+    "upload"
+  } else {
+    cleaned
+  }
+}
+
+///|
+fn extract_boundary(content_type : StringView) -> String? {
+  match extract_disposition_param(content_type.to_owned(), "boundary") {
+    Some(v) =>
+      if v.is_empty() || v.length() > 70 {
+        None
+      } else {
+        for ch in v {
+          if ch == '\r' || ch == '\n' || ch == '\u0000' {
+            return None
+          }
+        }
+        Some(v)
+      }
+    None => None
+  }
 }
 
 ///|
@@ -418,18 +461,46 @@ pub fn FormData::parse_multipart(
     if max_parts > 0 && part_count > max_parts {
       raise StreamError::PayloadTooLarge(max_parts.to_int64())
     }
-    let next_delim = match bytes_find_sub(body, delim[:], pos) {
-      Some(idx) => idx
+    // Subsequent boundary must be preceded by CRLF or LF (or appear at part start for empty body)
+    let mut search_from = pos
+    let mut found_delim : (Int32, Int32)? = None
+    for ;; {
+      match bytes_find_sub(body, delim[:], search_from) {
+        None => break
+        Some(idx) => {
+          let after = idx + delim.length()
+          let valid_after = (
+              after + 2 <= body.length() &&
+              body[after] == b'-' &&
+              body[after + 1] == b'-'
+            ) ||
+            (
+              after + 2 <= body.length() &&
+              body[after] == b'\r' &&
+              body[after + 1] == b'\n'
+            ) ||
+            (after < body.length() && body[after] == b'\n') ||
+            after == body.length()
+          if !valid_after {
+            search_from = idx + 1
+            continue
+          }
+          if idx >= pos + 2 && body[idx - 2] == b'\r' && body[idx - 1] == b'\n' {
+            found_delim = Some((idx - 2, idx))
+            break
+          } else if idx >= pos + 1 && body[idx - 1] == b'\n' {
+            found_delim = Some((idx - 1, idx))
+            break
+          } else {
+            search_from = idx + 1
+          }
+        }
+      }
+    }
+    let (part_end, next_delim) = match found_delim {
+      Some(pair) => pair
       None =>
         raise StreamError::StreamReadError("unterminated multipart segment")
-    }
-    let mut part_end = next_delim
-    if part_end >= pos + 2 &&
-      body[part_end - 2] == b'\r' &&
-      body[part_end - 1] == b'\n' {
-      part_end = part_end - 2
-    } else if part_end >= pos + 1 && body[part_end - 1] == b'\n' {
-      part_end = part_end - 1
     }
     let part = body[pos:part_end]
     let header_scan_limit = if max_part_headers_bytes > 0 &&

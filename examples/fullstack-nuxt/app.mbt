@@ -1,20 +1,4 @@
 ///|
-pub(all) struct DemoPost {
-  id : Int32
-  slug : String
-  title : String
-}
-
-///|
-fn post_to_json(post : DemoPost) -> Json {
-  Json::object({
-    "id": Json::number(post.id.to_double()),
-    "slug": Json::string(post.slug),
-    "title": Json::string(post.title),
-  })
-}
-
-///|
 fn slugify_title(raw : String) -> String {
   let sb = StringBuilder(capacity=raw.length())
   let mut last_dash = true
@@ -42,18 +26,6 @@ fn slugify_title(raw : String) -> String {
 }
 
 ///|
-fn json_response(status~ : Int32 = 200, body : Json) -> @http.Response {
-  let headers = @http.Headers::Headers()
-  headers.set("content-type", "application/json; charset=utf-8")
-  headers.set("cache-control", "no-store")
-  @http.Response::Response(
-    status~,
-    headers~,
-    body=@http.Body::Text(body.stringify()),
-  )
-}
-
-///|
 pub fn api_info() -> @ciallo.OpenApiInfo {
   @ciallo.OpenApiInfo::OpenApiInfo(
     title="Ciallo + Nuxt 4 Fullstack Demo API",
@@ -71,14 +43,11 @@ pub fn build_api_plugin() -> @ciallo.App raise @ciallo.AppBuildError {
   let api = @ciallo.App::App()
 
   ignore(
-    api.get(
+    api.get_typed(
       "/api/posts",
-      _ctx => {
-        let items : Array[Json] = []
-        for p in posts {
-          items.push(post_to_json(p))
-        }
-        json_response(Json::object({ "posts": Json::array(items) }))
+      ctx => {
+        ctx.set_header("cache-control", "no-store")
+        PostListResp::{ posts: posts.copy(), }
       },
       options=@ciallo.RouteOptions::RouteOptions(
         operation_id="listPosts",
@@ -89,23 +58,21 @@ pub fn build_api_plugin() -> @ciallo.App raise @ciallo.AppBuildError {
   )
 
   ignore(
-    api.post(
+    api.post_typed(
       "/api/posts",
-      ctx => {
-        let parsed = ctx.json()
-        let title = match parsed {
-          Object(obj) =>
-            match obj.get("title") {
-              Some(String(t)) => t.trim().to_owned()
-              _ => ""
-            }
-          _ => ""
-        }
+      status=201,
+      (ctx, req : CreatePostReq) => {
+        let title = req.title.trim().to_owned()
         if title.is_empty() {
-          raise @ciallo.HttpError::bad_request(
-            "Field 'title' must be a non-empty string",
-          )
+          raise @ciallo.HttpError::unprocessable([
+            {
+              path: "/title",
+              message: "Field 'title' must not be whitespace only",
+              expected: "non-empty string",
+            },
+          ])
         }
+        ctx.set_header("cache-control", "no-store")
         let next_id = posts.length() + 1
         let created : DemoPost = {
           id: next_id,
@@ -113,13 +80,7 @@ pub fn build_api_plugin() -> @ciallo.App raise @ciallo.AppBuildError {
           title,
         }
         posts.push(created)
-        json_response(
-          status=201,
-          Json::object({
-            "post": post_to_json(created),
-            "total_posts": Json::number(posts.length().to_double()),
-          }),
-        )
+        CreatePostResp::{ post: created, total_posts: posts.length(), }
       },
       options=@ciallo.RouteOptions::RouteOptions(
         operation_id="createPost",
@@ -130,15 +91,11 @@ pub fn build_api_plugin() -> @ciallo.App raise @ciallo.AppBuildError {
   )
 
   ignore(
-    api.get(
+    api.get_typed(
       "/api/stats",
-      _ctx => {
-        json_response(
-          Json::object({
-            "total_posts": Json::number(posts.length().to_double()),
-            "runtime": Json::string("ciallo-v0.4"),
-          }),
-        )
+      ctx => {
+        ctx.set_header("cache-control", "no-store")
+        SiteStatsResp::{ total_posts: posts.length(), runtime: "ciallo-v0.4", }
       },
       options=@ciallo.RouteOptions::RouteOptions(
         operation_id="getSiteStats",
@@ -151,7 +108,7 @@ pub fn build_api_plugin() -> @ciallo.App raise @ciallo.AppBuildError {
   ignore(
     api.post(
       "/api/session",
-      _ctx => {
+      ctx => {
         let cookie = @http.Cookie::Cookie(
           "session",
           "ciallo-demo-user",
@@ -161,27 +118,24 @@ pub fn build_api_plugin() -> @ciallo.App raise @ciallo.AppBuildError {
             same_site=@http.SameSite::Lax,
           ),
         )
-        let headers = @http.Headers::Headers()
-        headers.set("content-type", "application/json; charset=utf-8")
-        @http.Response::Response(
-          status=200,
-          headers~,
-          cookies=[cookie],
-          body=@http.Body::Text("{\"authenticated\":true}"),
+        ctx.set_cookie(cookie)
+        ctx.json_response(
+          ToJson::to_json(SessionStatusResp::{ authenticated: true, }),
         )
       },
       options=@ciallo.RouteOptions::RouteOptions(
         operation_id="loginDemoSession",
         summary="Set demo session cookie to demonstrate SWR anti-cache-poisoning bypass",
         tags=["session"],
+        response_schema=@schema.schema_ref_of((None : SessionStatusResp?)),
       ),
     ),
   )
 
   ignore(
-    api.delete(
+    api.delete_typed(
       "/api/session",
-      _ctx => {
+      ctx => {
         let clear = @http.Cookie::Cookie(
           "session",
           "",
@@ -192,14 +146,8 @@ pub fn build_api_plugin() -> @ciallo.App raise @ciallo.AppBuildError {
             same_site=@http.SameSite::Lax,
           ),
         )
-        let headers = @http.Headers::Headers()
-        headers.set("content-type", "application/json; charset=utf-8")
-        @http.Response::Response(
-          status=200,
-          headers~,
-          cookies=[clear],
-          body=@http.Body::Text("{\"authenticated\":false}"),
-        )
+        ctx.set_cookie(clear)
+        SessionStatusResp::{ authenticated: false, }
       },
       options=@ciallo.RouteOptions::RouteOptions(
         operation_id="logoutDemoSession",
@@ -214,7 +162,7 @@ pub fn build_api_plugin() -> @ciallo.App raise @ciallo.AppBuildError {
 
 ///|
 /// Builds the cross-target (`native` + `js`, zero `#cfg`) Ciallo + Nuxt 4 fullstack app.
-/// Includes CompressBundle, interactive REST API, OpenAPI 3.1 `/openapi.json`, Scalar `/docs`,
+/// Includes CompressBundle, interactive typed REST API, OpenAPI 3.1 `/openapi.json`, Scalar `/docs`,
 /// and SsrBundle with privacy-safe SWR on `/` and immutable static serving on `/_nuxt/*`.
 pub fn build_fullstack_app(
   ssr_engine~ : &@ssr.SsrEngine,
@@ -233,26 +181,34 @@ pub fn build_fullstack_app(
     .use_plugin(api)
 
   ignore(
-    app.get("/openapi.json", _ctx => {
-      let headers = @http.Headers::Headers()
-      headers.set("content-type", "application/json; charset=utf-8")
-      @http.Response::Response(
-        status=200,
-        headers~,
-        body=@http.Body::Text(openapi_json),
-      )
-    }),
+    app.get(
+      "/openapi.json",
+      _ctx => {
+        let headers = @http.Headers::Headers()
+        headers.set("content-type", "application/json; charset=utf-8")
+        @http.Response::Response(
+          status=200,
+          headers~,
+          body=@http.Body::Text(openapi_json),
+        )
+      },
+      options=@ciallo.RouteOptions::RouteOptions(hide_from_openapi=true),
+    ),
   )
   ignore(
-    app.get("/docs", _ctx => {
-      let headers = @http.Headers::Headers()
-      headers.set("content-type", "text/html; charset=utf-8")
-      @http.Response::Response(
-        status=200,
-        headers~,
-        body=@http.Body::Text(docs_html),
-      )
-    }),
+    app.get(
+      "/docs",
+      _ctx => {
+        let headers = @http.Headers::Headers()
+        headers.set("content-type", "text/html; charset=utf-8")
+        @http.Response::Response(
+          status=200,
+          headers~,
+          body=@http.Body::Text(docs_html),
+        )
+      },
+      options=@ciallo.RouteOptions::RouteOptions(hide_from_openapi=true),
+    ),
   )
 
   app.use_bundle(

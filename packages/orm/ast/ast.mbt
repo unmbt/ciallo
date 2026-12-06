@@ -121,6 +121,49 @@ pub fn[Table] TableRef::effective_name(self : TableRef[Table]) -> String {
 }
 
 ///|
+/// Window function specifications for `Expr::Window`.
+#derive(Debug, Eq)
+pub(all) enum WindowFunc {
+  RowNumber
+  Rank
+  DenseRank
+  Lag(expr~ : Expr, offset~ : Int32?)
+  Lead(expr~ : Expr, offset~ : Int32?)
+  Agg(func~ : AggFunc, expr~ : Expr?)
+}
+
+///|
+/// Row-level locking clause for `SelectAst` (compiled on PostgreSQL/MySQL; omitted on SQLite).
+#derive(Debug, Eq)
+pub(all) enum LockMode {
+  ForUpdate
+  ForUpdateSkipLocked
+  ForUpdateNoWait
+  ForShare
+  ForShareSkipLocked
+}
+
+///|
+/// Common Table Expression (`WITH` / `WITH RECURSIVE`) clause for `SelectAst`.
+#derive(Debug, Eq)
+pub(all) struct CteClause {
+  name : String
+  columns : Array[String]
+  query : SelectAst
+  recursive : Bool
+}
+
+///|
+pub fn CteClause::CteClause(
+  name~ : String,
+  query~ : SelectAst,
+  columns~ : Array[String] = [],
+  recursive~ : Bool = false,
+) -> CteClause {
+  { name, columns, query, recursive, }
+}
+
+///|
 /// SQL 布尔条件与标量表达式 AST
 #derive(Debug, Eq)
 pub(all) enum Expr {
@@ -135,6 +178,14 @@ pub(all) enum Expr {
   Or(Array[Expr])
   Not(Expr)
   Agg(func~ : AggFunc, expr~ : Expr?)
+  Exists(subquery~ : SelectAst, negated~ : Bool)
+  InSubquery(expr~ : Expr, subquery~ : SelectAst, negated~ : Bool)
+  ScalarSubquery(SelectAst)
+  Window(
+    func~ : WindowFunc,
+    partition_by~ : Array[Expr],
+    order_by~ : Array[OrderBy],
+  )
 }
 
 ///|
@@ -554,8 +605,43 @@ pub(all) struct JoinTableMeta {
 }
 
 ///|
+pub fn exists(subquery : SelectAst) -> Expr {
+  Exists(subquery~, negated=false)
+}
+
+///|
+pub fn not_exists(subquery : SelectAst) -> Expr {
+  Exists(subquery~, negated=true)
+}
+
+///|
+pub fn in_subquery(expr : Expr, subquery : SelectAst) -> Expr {
+  InSubquery(expr~, subquery~, negated=false)
+}
+
+///|
+pub fn not_in_subquery(expr : Expr, subquery : SelectAst) -> Expr {
+  InSubquery(expr~, subquery~, negated=true)
+}
+
+///|
+pub fn scalar_subquery(subquery : SelectAst) -> Expr {
+  ScalarSubquery(subquery)
+}
+
+///|
+pub fn window_expr(
+  func~ : WindowFunc,
+  partition_by~ : Array[Expr] = [],
+  order_by~ : Array[OrderBy] = [],
+) -> Expr {
+  Window(func~, partition_by~, order_by~)
+}
+
+///|
 #derive(Debug, Eq)
 pub(all) struct SelectAst {
+  ctes : Array[CteClause]
   columns : Array[SelectColumn]
   from_table : String
   from_alias : String?
@@ -570,12 +656,14 @@ pub(all) struct SelectAst {
   limit : Int32?
   offset : Int32?
   distinct : Bool
+  lock_mode : LockMode?
 }
 
 ///|
 pub fn SelectAst::SelectAst(
   from_table~ : String,
   from_alias? : String,
+  ctes~ : Array[CteClause] = [],
   columns~ : Array[SelectColumn] = [],
   soft_delete_col? : String,
   tenant_col? : String,
@@ -588,8 +676,10 @@ pub fn SelectAst::SelectAst(
   limit? : Int32,
   offset? : Int32,
   distinct~ : Bool = false,
+  lock_mode? : LockMode,
 ) -> SelectAst {
   {
+    ctes,
     columns,
     from_table,
     from_alias,
@@ -604,6 +694,7 @@ pub fn SelectAst::SelectAst(
     limit,
     offset,
     distinct,
+    lock_mode,
   }
 }
 
@@ -618,7 +709,17 @@ pub(all) enum ConflictAction {
 #derive(Debug, Eq)
 pub(all) struct OnConflict {
   target_columns : Array[String]
+  target_where : Expr?
   action : ConflictAction
+}
+
+///|
+pub fn OnConflict::OnConflict(
+  target_columns~ : Array[String],
+  action~ : ConflictAction,
+  target_where? : Expr,
+) -> OnConflict {
+  { target_columns, target_where, action, }
 }
 
 ///|

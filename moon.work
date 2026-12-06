@@ -22,6 +22,8 @@ members = [
   "./packages/kit-actuator",
   "./packages/kit-otel",
   "./packages/kit-queue",
+  "./packages/kit-queue-redis",
+  "./packages/kit-queue-outbox",
   "./packages/kit-static",
   "./packages/kit-compress",
   "./packages/mcp",
@@ -34,4 +36,5 @@ members = [
   "./examples/cf-worker",
   "./examples/fullstack-rabbita",
   "./examples/fullstack-ssr",
+  "./examples/enterprise-fullstack",
 ]

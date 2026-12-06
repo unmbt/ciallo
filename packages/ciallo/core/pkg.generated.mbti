@@ -86,8 +86,10 @@ pub fn[Frame : @json.ToJson + @schema.Schema] App::get_sse_typed(Self, StringVie
 pub fn[Resp : @json.ToJson + @schema.Schema] App::get_typed(Self, StringView, status? : Int32, options? : RouteOptions, async (Context) -> Resp) -> Self raise AppBuildError
 pub fn App::guard_group(Self, prefix? : String, before_handle? : Array[async (Context) -> @http.Response?], params_schema? : @schema.SchemaNode, query_schema? : @schema.SchemaNode, bearer_auth? : Bool, (Self) -> Unit raise AppBuildError) -> Self raise AppBuildError
 pub fn App::health_checks(Self) -> Array[&@runtime.HealthCheck]
+pub fn App::mount(Self, StringView, Self) -> Self raise AppBuildError
 pub fn App::on_after_handle(Self, scope? : Scope, async (Context, @http.Response) -> @http.Response) -> Self raise AppBuildError
 pub fn App::on_after_response(Self, scope? : Scope, async (Context, @http.Response) -> Unit) -> Self raise AppBuildError
+pub fn App::on_around(Self, scope? : Scope, async (Context, async (Context) -> @http.Response) -> @http.Response) -> Self raise AppBuildError
 pub fn App::on_before_handle(Self, scope? : Scope, async (Context) -> @http.Response?) -> Self raise AppBuildError
 pub fn App::on_error(Self, scope? : Scope, async (Context, Error) -> @http.Response?) -> Self raise AppBuildError
 pub fn App::on_map_response(Self, scope? : Scope, async (Context, @http.Response) -> @http.Response) -> Self raise AppBuildError
@@ -146,6 +148,7 @@ pub fn Context::header(Self, StringView) -> String?
 pub async fn Context::json(Self, max_bytes? : Int64) -> @json.Json
 pub async fn[T : @json.FromJson + @schema.Schema] Context::json_as(Self, max_bytes? : Int64) -> T
 pub fn Context::json_response(Self, @json.Json, status? : Int32) -> @http.Response
+pub fn Context::multipart_reader(Self, limits? : @http.MultipartLimits) -> @http.MultipartReader raise HttpError
 pub fn Context::ndjson(Self, async () -> @json.Json?) -> @http.Response
 pub fn Context::no_content(Self) -> @http.Response
 pub fn[T : @json.ToJson + @schema.Schema] Context::ok(Self, T) -> @http.Response
@@ -221,15 +224,19 @@ pub(all) struct RouteOptions {
   params_schema : @schema.SchemaNode?
   query_schema : @schema.SchemaNode?
   body_schema : @schema.SchemaNode?
+  request_body : @openapi.RequestBodySpec?
   response_schema : @schema.SchemaNode?
   response_kind : @openapi.ResponseKind?
   error_responses : Array[@openapi.ResponseSpec]
   bearer_auth : Bool
+  security : Array[@openapi.SecurityRequirement]
+  hide_from_openapi : Bool
   allow_sparse_fields : Bool
   before_handle : Array[async (Context) -> @http.Response?]
+  around : Array[async (Context, async (Context) -> @http.Response) -> @http.Response]
   after_handle : Array[async (Context, @http.Response) -> @http.Response]
 }
-pub fn RouteOptions::RouteOptions(operation_id? : String, status? : Int32, summary? : String, description? : String, tags? : Array[String], deprecated? : Bool, max_body_bytes? : Int64, sse_heartbeat_ms? : Int32, params_schema? : @schema.SchemaNode, query_schema? : @schema.SchemaNode, body_schema? : @schema.SchemaNode, response_schema? : @schema.SchemaNode, response_kind? : @openapi.ResponseKind, error_responses? : Array[@openapi.ResponseSpec], bearer_auth? : Bool, allow_sparse_fields? : Bool, before_handle? : Array[async (Context) -> @http.Response?], after_handle? : Array[async (Context, @http.Response) -> @http.Response]) -> Self
+pub fn RouteOptions::RouteOptions(operation_id? : String, status? : Int32, summary? : String, description? : String, tags? : Array[String], deprecated? : Bool, max_body_bytes? : Int64, sse_heartbeat_ms? : Int32, params_schema? : @schema.SchemaNode, query_schema? : @schema.SchemaNode, body_schema? : @schema.SchemaNode, request_body? : @openapi.RequestBodySpec, response_schema? : @schema.SchemaNode, response_kind? : @openapi.ResponseKind, error_responses? : Array[@openapi.ResponseSpec], bearer_auth? : Bool, security? : Array[@openapi.SecurityRequirement], hide_from_openapi? : Bool, allow_sparse_fields? : Bool, before_handle? : Array[async (Context) -> @http.Response?], around? : Array[async (Context, async (Context) -> @http.Response) -> @http.Response], after_handle? : Array[async (Context, @http.Response) -> @http.Response]) -> Self
 pub fn[P : @schema.Schema] RouteOptions::with_params(Self, P?) -> Self
 pub fn[Q : @schema.Schema] RouteOptions::with_query(Self, Q?) -> Self
 
@@ -259,6 +266,8 @@ pub(all) struct TraceSummary {
 }
 
 // Type aliases
+pub type AroundHook = async (Context, async (Context) -> @http.Response) -> @http.Response
+
 pub type ContextHook = async (Context) -> Unit
 
 pub type EarlyHook = async (Context) -> @http.Response?
@@ -266,6 +275,8 @@ pub type EarlyHook = async (Context) -> @http.Response?
 pub type ErrorMapper = async (Context, Error) -> @http.Response?
 
 pub type Handler = async (Context) -> @http.Response
+
+pub type Next = async (Context) -> @http.Response
 
 pub type ResponseHook = async (Context, @http.Response) -> @http.Response
 

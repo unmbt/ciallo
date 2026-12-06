@@ -33,6 +33,11 @@ import {
   "unmbt/ciallo-driver-pg" @pg,
 } for "test"
 
+#cfg(target = "native")
+import {
+  "moonbitlang/core/env",
+} for "test"
+
 supported_targets = "-all+native+js+wasm"
 
 options(
@@ -52,5 +57,6 @@ options(
     "nonce_wasm.mbt": [ "wasm" ],
     "transport_js.mbt": [ "js" ],
     "pg_js_test.mbt": [ "js" ],
+    "live_postgres_test.mbt": [ "native" ],
   },
 )

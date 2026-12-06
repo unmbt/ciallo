@@ -170,10 +170,20 @@ export function createClient(options: ClientOptions) {
       if (qs.length > 0) url += "?" + qs;
     }
     const headers: Record<string, string> = { ...(options.headers ?? {}), ...(reqOpts?.headers ?? {}) };
-    let payload: string | undefined = undefined;
+    let payload: BodyInit | undefined = undefined;
     if (body !== undefined) {
-      headers["content-type"] = "application/json";
-      payload = JSON.stringify(body);
+      if (typeof FormData !== "undefined" && body instanceof FormData) {
+        for (const k of Object.keys(headers)) {
+          if (k.toLowerCase() === "content-type") delete headers[k];
+        }
+        payload = body;
+      } else if (body instanceof URLSearchParams) {
+        headers["content-type"] = "application/x-www-form-urlencoded";
+        payload = body;
+      } else {
+        headers["content-type"] = "application/json";
+        payload = JSON.stringify(body);
+      }
     }
     const resp = await fetchImpl(url, { method, headers, body: payload, signal: reqOpts?.signal });
     if (!resp.ok) {

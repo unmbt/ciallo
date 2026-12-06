@@ -616,12 +616,16 @@ pub(all) struct RouteOptions {
   params_schema : @schema.SchemaNode?
   query_schema : @schema.SchemaNode?
   body_schema : @schema.SchemaNode?
+  request_body : @openapi.RequestBodySpec?
   response_schema : @schema.SchemaNode?
   response_kind : @openapi.ResponseKind?
   error_responses : Array[@openapi.ResponseSpec]
   bearer_auth : Bool
+  security : Array[@openapi.SecurityRequirement]
+  hide_from_openapi : Bool
   allow_sparse_fields : Bool
   before_handle : Array[async (Context) -> @http.Response?]
+  around : Array[AroundHook]
   after_handle : Array[async (Context, @http.Response) -> @http.Response]
 }
 
@@ -638,12 +642,16 @@ pub fn RouteOptions::RouteOptions(
   params_schema? : @schema.SchemaNode,
   query_schema? : @schema.SchemaNode,
   body_schema? : @schema.SchemaNode,
+  request_body? : @openapi.RequestBodySpec,
   response_schema? : @schema.SchemaNode,
   response_kind? : @openapi.ResponseKind,
   error_responses~ : Array[@openapi.ResponseSpec] = [],
   bearer_auth~ : Bool = false,
+  security~ : Array[@openapi.SecurityRequirement] = [],
+  hide_from_openapi~ : Bool = false,
   allow_sparse_fields~ : Bool = false,
   before_handle~ : Array[async (Context) -> @http.Response?] = [],
+  around~ : Array[AroundHook] = [],
   after_handle~ : Array[async (Context, @http.Response) -> @http.Response] = [],
 ) -> RouteOptions {
   {
@@ -658,12 +666,16 @@ pub fn RouteOptions::RouteOptions(
     params_schema,
     query_schema,
     body_schema,
+    request_body,
     response_schema,
     response_kind,
     error_responses: error_responses.copy(),
     bearer_auth,
+    security: security.copy(),
+    hide_from_openapi,
     allow_sparse_fields,
     before_handle: before_handle.copy(),
+    around: around.copy(),
     after_handle: after_handle.copy(),
   }
 }
@@ -713,6 +725,12 @@ pub fn AppOptions::AppOptions(
 
 ///|
 pub type Handler = async (Context) -> @http.Response
+
+///|
+pub type Next = async (Context) -> @http.Response
+
+///|
+pub type AroundHook = async (Context, Next) -> @http.Response
 
 ///|
 pub type EarlyHook = async (Context) -> @http.Response?

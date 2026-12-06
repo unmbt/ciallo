@@ -4,6 +4,7 @@ package "unmbt/ciallo/schema"
 import {
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
+  "unmbt/ciallo-id",
 }
 
 // Values
@@ -127,9 +128,13 @@ pub(all) enum SchemaNode {
   Object(fields~ : Array[ObjectField], additional_properties~ : Bool, schema_id~ : String?, meta~ : SchemaMeta)
   Enum(values~ : Array[String], meta~ : SchemaMeta)
   Union(variants~ : Array[SchemaNode], discriminator~ : String?, meta~ : SchemaMeta)
+  AllOf(schemas~ : Array[SchemaNode], meta~ : SchemaMeta)
+  OneOf(variants~ : Array[SchemaNode], meta~ : SchemaMeta)
   Nullable(SchemaNode)
   Ref(SchemaRef)
 }
+pub fn SchemaNode::all_of(Array[Self], meta? : SchemaMeta) -> Self
+pub fn SchemaNode::any_of(Array[Self], meta? : SchemaMeta) -> Self
 pub fn SchemaNode::array(Self, min_items? : Int32, max_items? : Int32, meta? : SchemaMeta) -> Self
 pub fn SchemaNode::boolean(meta? : SchemaMeta) -> Self
 pub fn SchemaNode::empty() -> Self
@@ -138,6 +143,7 @@ pub fn SchemaNode::integer(min? : Int64, max? : Int64, meta? : SchemaMeta) -> Se
 pub fn SchemaNode::nullable(Self) -> Self
 pub fn SchemaNode::number(min? : Double, max? : Double, meta? : SchemaMeta) -> Self
 pub fn SchemaNode::object(Array[ObjectField], additional_properties? : Bool, schema_id? : String, meta? : SchemaMeta) -> Self
+pub fn SchemaNode::one_of(Array[Self], meta? : SchemaMeta) -> Self
 pub fn SchemaNode::record(Self, meta? : SchemaMeta) -> Self
 pub fn SchemaNode::schema_id(Self) -> String?
 pub fn SchemaNode::schema_ref(id~ : String, build~ : () -> Self) -> Self
@@ -174,6 +180,9 @@ pub impl FromParam for Int64
 pub impl FromParam for UInt32
 pub impl FromParam for UInt64
 pub impl FromParam for String
+pub impl FromParam for @ciallo-id.Snowflake
+pub impl FromParam for @ciallo-id.Ulid
+pub impl FromParam for @ciallo-id.Uuid
 
 pub(open) trait Schema {
   fn schema_node(Self?) -> SchemaNode
@@ -194,3 +203,6 @@ pub impl[T : Schema] Schema for ReadOnlyArray[T]
 pub impl[T : Schema] Schema for Array[T]
 pub impl[V : Schema] Schema for Map[String, V]
 pub impl Schema for @json.Json
+pub impl Schema for @ciallo-id.Snowflake
+pub impl Schema for @ciallo-id.Ulid
+pub impl Schema for @ciallo-id.Uuid

@@ -1,6 +1,7 @@
 import {
   "moonbitlang/core/encoding/base64",
   "moonbitlang/core/string",
+  "unmbt/ciallo-id" @id,
 }
 
 import {
@@ -10,3 +11,5 @@ import {
 import {
   "moonbitlang/core/bench",
 } for "wbtest"
+
+supported_targets = "-all+native+js+wasm+wasm-gc"

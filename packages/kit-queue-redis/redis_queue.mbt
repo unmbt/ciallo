@@ -1,4 +1,7 @@
 ///|
+using @queue {type EnqueueOptions, type Job, type QueueError, trait JobQueue}
+
+///|
 /// Production Redis-backed JobQueue using `@redis_client.RedisClient`.
 ///
 /// Reliability guarantees:

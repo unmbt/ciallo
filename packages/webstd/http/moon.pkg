@@ -13,5 +13,8 @@ import {
 
 options(
   "allow-experimental-packages": [ "moonbitlang/core/async" ],
-  targets: { "stream_async_test.mbt": [ "native", "js", "wasm" ] },
+  targets: {
+    "stream_async_test.mbt": [ "native", "js", "wasm" ],
+    "multipart_reader_test.mbt": [ "native", "js", "wasm" ],
+  },
 )

@@ -4,7 +4,6 @@ package "unmbt/ciallo-id"
 import {
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
-  "unmbt/ciallo-data/codec",
 }
 
 // Values
@@ -31,10 +30,6 @@ pub fn Snowflake::to_string(Self) -> String
 pub impl Show for Snowflake
 pub impl @json.FromJson for Snowflake
 pub impl @json.ToJson for Snowflake
-pub impl @unmbt/ciallo-orm/schema.FromSqlValue for Snowflake
-pub impl @unmbt/ciallo-orm/schema.ToSqlValue for Snowflake
-pub impl @unmbt/ciallo/schema.FromParam for Snowflake
-pub impl @unmbt/ciallo/schema.Schema for Snowflake
 
 pub struct SnowflakeGenerator {
   worker_id : Int32
@@ -65,10 +60,6 @@ pub fn Ulid::to_string(Self) -> String
 pub impl Show for Ulid
 pub impl @json.FromJson for Ulid
 pub impl @json.ToJson for Ulid
-pub impl @unmbt/ciallo-orm/schema.FromSqlValue for Ulid
-pub impl @unmbt/ciallo-orm/schema.ToSqlValue for Ulid
-pub impl @unmbt/ciallo/schema.FromParam for Ulid
-pub impl @unmbt/ciallo/schema.Schema for Ulid
 
 pub struct UlidGenerator {
   now_ms : () -> Int64
@@ -94,10 +85,6 @@ pub fn Uuid::version(Self) -> Int32
 pub impl Show for Uuid
 pub impl @json.FromJson for Uuid
 pub impl @json.ToJson for Uuid
-pub impl @unmbt/ciallo-orm/schema.FromSqlValue for Uuid
-pub impl @unmbt/ciallo-orm/schema.ToSqlValue for Uuid
-pub impl @unmbt/ciallo/schema.FromParam for Uuid
-pub impl @unmbt/ciallo/schema.Schema for Uuid
 
 pub struct UuidV7Generator {
   now_ms : () -> Int64

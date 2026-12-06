@@ -60,6 +60,54 @@ pub fn ResponseSpec::ResponseSpec(
 
 ///|
 #derive(Debug, Eq)
+pub(all) enum ApiKeyLocation {
+  Header
+  Query
+  Cookie
+}
+
+///|
+/// OpenAPI 3.1 security scheme definitions (HTTP Bearer, API Key / Cookie, OAuth 2.0, OpenID Connect).
+#non_exhaustive
+#derive(Debug, Eq)
+pub(all) enum SecurityScheme {
+  Bearer(bearer_format~ : String?)
+  ApiKey(name~ : String, location~ : ApiKeyLocation)
+  OAuth2(flows~ : Map[String, Json])
+  OpenIdConnect(open_id_connect_url~ : String)
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct SecurityRequirement {
+  scheme_name : String
+  scheme : SecurityScheme
+  scopes : Array[String]
+}
+
+///|
+pub fn SecurityRequirement::SecurityRequirement(
+  scheme_name~ : String,
+  scheme~ : SecurityScheme,
+  scopes~ : Array[String] = [],
+) -> SecurityRequirement {
+  { scheme_name, scheme, scopes: scopes.copy(), }
+}
+
+///|
+/// OpenAPI 3.1 multi-media request body specification.
+#non_exhaustive
+#derive(Debug, Eq)
+pub(all) enum RequestBodySpec {
+  Json(schema~ : @schema.SchemaNode, required~ : Bool)
+  Multipart(schema~ : @schema.SchemaNode, required~ : Bool)
+  FormUrlEncoded(schema~ : @schema.SchemaNode, required~ : Bool)
+  Raw(content_type~ : String, required~ : Bool)
+  Multi(media_types~ : Map[String, @schema.SchemaNode], required~ : Bool)
+}
+
+///|
+#derive(Debug, Eq)
 pub(all) struct OperationSpec {
   /// 未显式指定时按 method + path 确定性生成（如 "post_users_by_id"）；build_document 检测重复 operation_id 快速报错
   operation_id : String?
@@ -72,8 +120,10 @@ pub(all) struct OperationSpec {
   params_schema : @schema.SchemaNode?
   query_schema : @schema.SchemaNode?
   body_schema : @schema.SchemaNode?
+  request_body : RequestBodySpec?
   responses : Array[ResponseSpec]
   bearer_auth : Bool
+  security : Array[SecurityRequirement]
 }
 
 ///|
@@ -88,8 +138,10 @@ pub fn OperationSpec::OperationSpec(
   params_schema? : @schema.SchemaNode,
   query_schema? : @schema.SchemaNode,
   body_schema? : @schema.SchemaNode,
+  request_body? : RequestBodySpec,
   responses~ : Array[ResponseSpec] = [],
   bearer_auth~ : Bool = false,
+  security~ : Array[SecurityRequirement] = [],
 ) -> OperationSpec {
   {
     operation_id,
@@ -102,8 +154,10 @@ pub fn OperationSpec::OperationSpec(
     params_schema,
     query_schema,
     body_schema,
+    request_body,
     responses: responses.copy(),
     bearer_auth,
+    security: security.copy(),
   }
 }
 
@@ -398,6 +452,28 @@ fn convert_schema(
       apply_meta(obj, meta)
       Json::object(obj)
     }
+    AllOf(schemas~, meta~) => {
+      let obj : Map[String, Json] = Map([
+        (
+          "allOf",
+          Json::array(schemas.map(s => convert_schema(s, components, visiting))),
+        ),
+      ])
+      apply_meta(obj, meta)
+      Json::object(obj)
+    }
+    OneOf(variants~, meta~) => {
+      let obj : Map[String, Json] = Map([
+        (
+          "oneOf",
+          Json::array(
+            variants.map(v => convert_schema(v, components, visiting)),
+          ),
+        ),
+      ])
+      apply_meta(obj, meta)
+      Json::object(obj)
+    }
     Nullable(inner) =>
       Json::object(
         Map([
@@ -516,17 +592,56 @@ fn resolve_node(node : @schema.SchemaNode) -> @schema.SchemaNode {
 }
 
 ///|
+fn security_scheme_to_json(scheme : SecurityScheme) -> Json {
+  match scheme {
+    Bearer(bearer_format~) => {
+      let m : Map[String, Json] = Map([
+        ("type", Json::string("http")),
+        ("scheme", Json::string("bearer")),
+      ])
+      match bearer_format {
+        Some(fmt) => m["bearerFormat"] = Json::string(fmt)
+        None => ()
+      }
+      Json::object(m)
+    }
+    ApiKey(name~, location~) => {
+      let in_str = match location {
+        Header => "header"
+        Query => "query"
+        Cookie => "cookie"
+      }
+      Json::object(
+        Map([
+          ("type", Json::string("apiKey")),
+          ("name", Json::string(name)),
+          ("in", Json::string(in_str)),
+        ]),
+      )
+    }
+    OAuth2(flows~) =>
+      Json::object(
+        Map([("type", Json::string("oauth2")), ("flows", Json::object(flows))]),
+      )
+    OpenIdConnect(open_id_connect_url~) =>
+      Json::object(
+        Map([
+          ("type", Json::string("openIdConnect")),
+          ("openIdConnectUrl", Json::string(open_id_connect_url)),
+        ]),
+      )
+  }
+}
+
+///|
 /// 自动遍历展开 SchemaRef 聚拢至 #/components/schemas/，并附带 x-ciallo-eden 精确类型与流式扩展元数据
 pub fn OpenApiDocument::to_json(self : OpenApiDocument) -> Json {
   let schemas_comp : Map[String, Json] = Map([])
+  let security_schemes_comp : Map[String, Json] = Map([])
   let visiting : Map[String, Bool] = Map([])
   let paths_map : Map[String, Map[String, Json]] = Map([])
-  let mut uses_bearer = false
 
   for op in self.operations {
-    if op.bearer_auth {
-      uses_bearer = true
-    }
     let oa_path = to_openapi_path(op.path)
     let path_item = match paths_map.get(oa_path) {
       Some(m) => m
@@ -556,10 +671,30 @@ pub fn OpenApiDocument::to_json(self : OpenApiDocument) -> Json {
     if op.deprecated {
       op_obj["deprecated"] = Json::boolean(true)
     }
+    let sec_entries : Array[Json] = []
     if op.bearer_auth {
-      op_obj["security"] = Json::array([
-        Json::object(Map([("bearerAuth", Json::array([]))])),
-      ])
+      security_schemes_comp["bearerAuth"] = security_scheme_to_json(
+        SecurityScheme::Bearer(bearer_format=None),
+      )
+      sec_entries.push(Json::object(Map([("bearerAuth", Json::array([]))])))
+    }
+    for req_sec in op.security {
+      security_schemes_comp[req_sec.scheme_name] = security_scheme_to_json(
+        req_sec.scheme,
+      )
+      sec_entries.push(
+        Json::object(
+          Map([
+            (
+              req_sec.scheme_name,
+              Json::array(req_sec.scopes.map(s => Json::string(s))),
+            ),
+          ]),
+        ),
+      )
+    }
+    if !sec_entries.is_empty() {
+      op_obj["security"] = Json::array(sec_entries)
     }
 
     // Parameters (path + query)
@@ -633,28 +768,92 @@ pub fn OpenApiDocument::to_json(self : OpenApiDocument) -> Json {
       op_obj["parameters"] = Json::array(parameters)
     }
 
-    // Request body
-    match op.body_schema {
-      Some(bs) => {
-        let body_json = convert_schema(bs, Some(schemas_comp), visiting)
+    // Request body (prefer structured RequestBodySpec, fallback to legacy body_schema as application/json)
+    match op.request_body {
+      Some(spec) => {
+        let content_map : Map[String, Json] = Map([])
+        let req_flag = match spec {
+          Json(schema~, required~) => {
+            content_map["application/json"] = Json::object(
+              Map([
+                ("schema", convert_schema(schema, Some(schemas_comp), visiting)),
+              ]),
+            )
+            required
+          }
+          Multipart(schema~, required~) => {
+            content_map["multipart/form-data"] = Json::object(
+              Map([
+                ("schema", convert_schema(schema, Some(schemas_comp), visiting)),
+              ]),
+            )
+            required
+          }
+          FormUrlEncoded(schema~, required~) => {
+            content_map["application/x-www-form-urlencoded"] = Json::object(
+              Map([
+                ("schema", convert_schema(schema, Some(schemas_comp), visiting)),
+              ]),
+            )
+            required
+          }
+          Raw(content_type~, required~) => {
+            content_map[content_type] = Json::object(
+              Map([
+                (
+                  "schema",
+                  Json::object(
+                    Map([
+                      ("type", Json::string("string")),
+                      ("format", Json::string("binary")),
+                    ]),
+                  ),
+                ),
+              ]),
+            )
+            required
+          }
+          Multi(media_types~, required~) => {
+            media_types.each((mt, sc) => {
+              content_map[mt] = Json::object(
+                Map([
+                  ("schema", convert_schema(sc, Some(schemas_comp), visiting)),
+                ]),
+              )
+            })
+            required
+          }
+        }
         op_obj["requestBody"] = Json::object(
           Map([
-            ("required", Json::boolean(true)),
-            (
-              "content",
-              Json::object(
-                Map([
-                  (
-                    "application/json",
-                    Json::object(Map([("schema", body_json)])),
-                  ),
-                ]),
-              ),
-            ),
+            ("required", Json::boolean(req_flag)),
+            ("content", Json::object(content_map)),
           ]),
         )
       }
-      None => ()
+      None =>
+        match op.body_schema {
+          Some(bs) => {
+            let body_json = convert_schema(bs, Some(schemas_comp), visiting)
+            op_obj["requestBody"] = Json::object(
+              Map([
+                ("required", Json::boolean(true)),
+                (
+                  "content",
+                  Json::object(
+                    Map([
+                      (
+                        "application/json",
+                        Json::object(Map([("schema", body_json)])),
+                      ),
+                    ]),
+                  ),
+                ),
+              ]),
+            )
+          }
+          None => ()
+        }
     }
 
     // Responses & x-ciallo-eden
@@ -789,20 +988,8 @@ pub fn OpenApiDocument::to_json(self : OpenApiDocument) -> Json {
   if !schemas_comp.is_empty() {
     components_obj["schemas"] = Json::object(schemas_comp)
   }
-  if uses_bearer {
-    components_obj["securitySchemes"] = Json::object(
-      Map([
-        (
-          "bearerAuth",
-          Json::object(
-            Map([
-              ("type", Json::string("http")),
-              ("scheme", Json::string("bearer")),
-            ]),
-          ),
-        ),
-      ]),
-    )
+  if !security_schemes_comp.is_empty() {
+    components_obj["securitySchemes"] = Json::object(security_schemes_comp)
   }
   if !components_obj.is_empty() {
     root["components"] = Json::object(components_obj)

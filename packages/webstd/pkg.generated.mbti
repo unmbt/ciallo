@@ -42,6 +42,8 @@ pub fn percent_encode(StringView) -> String
 
 pub fn poly1305_mac(key~ : BytesView, data~ : BytesView) -> Bytes raise @crypto.CryptoError
 
+pub fn sanitize_filename(StringView) -> String
+
 pub fn sha256(BytesView) -> Bytes
 
 pub fn sha256_hex(BytesView) -> String
@@ -78,6 +80,12 @@ pub using @http {type HeaderError}
 pub using @http {type Headers}
 
 pub using @http {type Method}
+
+pub using @http {type MultipartLimits}
+
+pub using @http {type MultipartPart}
+
+pub using @http {type MultipartReader}
 
 pub using @http {type NdjsonDecoder}
 

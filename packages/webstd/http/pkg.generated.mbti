@@ -12,6 +12,8 @@ pub fn format_set_cookie(StringView, StringView, options? : CookieOptions) -> St
 
 pub fn parse_cookies(StringView) -> Map[String, String]
 
+pub fn sanitize_filename(StringView) -> String
+
 pub fn status_reason(Int32) -> String
 
 // Errors
@@ -144,6 +146,37 @@ pub(all) enum Method {
 }
 pub fn Method::as_str(Self) -> String
 pub fn Method::parse(StringView) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MultipartLimits {
+  max_parts : Int32
+  max_part_headers_bytes : Int32
+  max_part_bytes : Int64?
+  max_preamble_bytes : Int32
+  chunk_buffer_bytes : Int32
+}
+pub fn MultipartLimits::MultipartLimits(max_parts? : Int32, max_part_headers_bytes? : Int32, max_part_bytes? : Int64, max_preamble_bytes? : Int32, chunk_buffer_bytes? : Int32) -> Self
+
+pub struct MultipartPart {
+  name : String
+  filename : String?
+  safe_filename : String?
+  content_type : String
+  headers : Headers
+  // private fields
+}
+pub async fn MultipartPart::drain(Self) -> Unit
+pub async fn MultipartPart::next_chunk(Self) -> Bytes?
+pub async fn MultipartPart::read_all_bytes(Self, max_bytes? : Int64) -> Bytes
+pub async fn MultipartPart::read_all_text(Self, max_bytes? : Int64) -> String
+
+pub struct MultipartReader {
+  // private fields
+}
+pub fn MultipartReader::close(Self, reason? : String) -> Unit
+pub fn MultipartReader::from_body(StringView, Body, limits? : MultipartLimits) -> Self raise StreamError
+pub fn MultipartReader::from_stream(StringView, ByteStream, limits? : MultipartLimits) -> Self raise StreamError
+pub async fn MultipartReader::next_part(Self) -> MultipartPart?
 
 pub struct NdjsonDecoder {
   // private fields

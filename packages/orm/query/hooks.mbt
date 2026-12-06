@@ -8,11 +8,168 @@ pub fn SoftDeleteHook::SoftDeleteHook() -> SoftDeleteHook {
 }
 
 ///|
-pub impl QueryHook for SoftDeleteHook with fn on_before_select(_self, ast, ctx) -> @ast.SelectAst raise @codec.DataError {
-  if ctx.skip_soft_delete {
-    return ast
+fn rewrite_expr_subqueries(
+  expr : @ast.Expr,
+  rewrite_select : (@ast.SelectAst) -> @ast.SelectAst raise @codec.DataError,
+) -> @ast.Expr raise @codec.DataError {
+  match expr {
+    @ast.Expr::Raw(..) | @ast.Expr::Column(..) | @ast.Expr::Param(_) => expr
+    @ast.Expr::Binary(left~, op~, right~) =>
+      @ast.Expr::Binary(
+        left=rewrite_expr_subqueries(left, rewrite_select),
+        op~,
+        right=rewrite_expr_subqueries(right, rewrite_select),
+      )
+    @ast.Expr::Unary(op~, expr=inner) =>
+      @ast.Expr::Unary(op~, expr=rewrite_expr_subqueries(inner, rewrite_select))
+    @ast.Expr::InList(expr=inner, values~, negated~) =>
+      @ast.Expr::InList(
+        expr=rewrite_expr_subqueries(inner, rewrite_select),
+        values~,
+        negated~,
+      )
+    @ast.Expr::Between(expr=inner, low~, high~) =>
+      @ast.Expr::Between(
+        expr=rewrite_expr_subqueries(inner, rewrite_select),
+        low~,
+        high~,
+      )
+    @ast.Expr::And(items) => {
+      let next : Array[@ast.Expr] = Array(capacity=items.length())
+      for item in items {
+        next.push(rewrite_expr_subqueries(item, rewrite_select))
+      }
+      @ast.Expr::And(next)
+    }
+    @ast.Expr::Or(items) => {
+      let next : Array[@ast.Expr] = Array(capacity=items.length())
+      for item in items {
+        next.push(rewrite_expr_subqueries(item, rewrite_select))
+      }
+      @ast.Expr::Or(next)
+    }
+    @ast.Expr::Not(inner) =>
+      @ast.Expr::Not(rewrite_expr_subqueries(inner, rewrite_select))
+    @ast.Expr::Agg(func~, expr=inner_opt) =>
+      match inner_opt {
+        Some(inner) =>
+          @ast.Expr::Agg(
+            func~,
+            expr=Some(rewrite_expr_subqueries(inner, rewrite_select)),
+          )
+        None => expr
+      }
+    @ast.Expr::Exists(subquery~, negated~) =>
+      @ast.Expr::Exists(subquery=rewrite_select(subquery), negated~)
+    @ast.Expr::InSubquery(expr=inner, subquery~, negated~) =>
+      @ast.Expr::InSubquery(
+        expr=rewrite_expr_subqueries(inner, rewrite_select),
+        subquery=rewrite_select(subquery),
+        negated~,
+      )
+    @ast.Expr::ScalarSubquery(subquery) =>
+      @ast.Expr::ScalarSubquery(rewrite_select(subquery))
+    @ast.Expr::Window(func~, partition_by~, order_by~) => {
+      let next_func = match func {
+        @ast.WindowFunc::Lag(expr=e, offset~) =>
+          @ast.WindowFunc::Lag(
+            expr=rewrite_expr_subqueries(e, rewrite_select),
+            offset~,
+          )
+        @ast.WindowFunc::Lead(expr=e, offset~) =>
+          @ast.WindowFunc::Lead(
+            expr=rewrite_expr_subqueries(e, rewrite_select),
+            offset~,
+          )
+        @ast.WindowFunc::Agg(func=af, expr=e_opt) =>
+          @ast.WindowFunc::Agg(
+            func=af,
+            expr=match e_opt {
+              Some(e) => Some(rewrite_expr_subqueries(e, rewrite_select))
+              None => None
+            },
+          )
+        other => other
+      }
+      let next_part : Array[@ast.Expr] = Array(capacity=partition_by.length())
+      for p in partition_by {
+        next_part.push(rewrite_expr_subqueries(p, rewrite_select))
+      }
+      let next_ord : Array[@ast.OrderBy] = Array(capacity=order_by.length())
+      for ob in order_by {
+        next_ord.push({
+          ..ob,
+          expr: rewrite_expr_subqueries(ob.expr, rewrite_select),
+        })
+      }
+      @ast.Expr::Window(
+        func=next_func,
+        partition_by=next_part,
+        order_by=next_ord,
+      )
+    }
   }
-  let mut cur = ast
+}
+
+///|
+fn rewrite_select_children(
+  ast : @ast.SelectAst,
+  rewrite_select : (@ast.SelectAst) -> @ast.SelectAst raise @codec.DataError,
+) -> @ast.SelectAst raise @codec.DataError {
+  let next_ctes : Array[@ast.CteClause] = Array(capacity=ast.ctes.length())
+  for cte in ast.ctes {
+    next_ctes.push({ ..cte, query: rewrite_select(cte.query), })
+  }
+  let next_cols = Array(capacity=ast.columns.length())
+  for col in ast.columns {
+    next_cols.push({
+      ..col,
+      expr: rewrite_expr_subqueries(col.expr, rewrite_select),
+    })
+  }
+  let next_joins : Array[@ast.JoinClause] = Array(capacity=ast.joins.length())
+  for j in ast.joins {
+    next_joins.push({ ..j, on: rewrite_expr_subqueries(j.on, rewrite_select), })
+  }
+  let next_where = match ast.where_clause {
+    Some(w) => Some(rewrite_expr_subqueries(w, rewrite_select))
+    None => None
+  }
+  let next_group : Array[@ast.Expr] = Array(capacity=ast.group_by.length())
+  for g in ast.group_by {
+    next_group.push(rewrite_expr_subqueries(g, rewrite_select))
+  }
+  let next_having = match ast.having {
+    Some(h) => Some(rewrite_expr_subqueries(h, rewrite_select))
+    None => None
+  }
+  let next_order : Array[@ast.OrderBy] = Array(capacity=ast.order_by.length())
+  for ob in ast.order_by {
+    next_order.push({
+      ..ob,
+      expr: rewrite_expr_subqueries(ob.expr, rewrite_select),
+    })
+  }
+  {
+    ..ast,
+    ctes: next_ctes,
+    columns: next_cols,
+    joins: next_joins,
+    where_clause: next_where,
+    group_by: next_group,
+    having: next_having,
+    order_by: next_order,
+  }
+}
+
+///|
+fn rewrite_soft_delete_select(
+  ast : @ast.SelectAst,
+  ctx : QueryContext,
+) -> @ast.SelectAst raise @codec.DataError {
+  let mut cur = rewrite_select_children(ast, sub => {
+    rewrite_soft_delete_select(sub, ctx)
+  })
   match cur.soft_delete_col {
     None => ()
     Some(col) => {
@@ -55,20 +212,65 @@ pub impl QueryHook for SoftDeleteHook with fn on_before_select(_self, ast, ctx) 
 }
 
 ///|
+pub impl QueryHook for SoftDeleteHook with fn on_before_select(_self, ast, ctx) -> @ast.SelectAst raise @codec.DataError {
+  if ctx.skip_soft_delete {
+    return ast
+  }
+  rewrite_soft_delete_select(ast, ctx)
+}
+
+///|
+pub impl QueryHook for SoftDeleteHook with fn on_before_update(_self, ast, ctx) -> @ast.UpdateAst raise @codec.DataError {
+  if ctx.skip_soft_delete {
+    return ast
+  }
+  let next_assigns : Array[(String, @ast.Expr)] = Array(
+    capacity=ast.assignments.length(),
+  )
+  for pair in ast.assignments {
+    let (col, expr) = pair
+    next_assigns.push(
+      (
+        col,
+        rewrite_expr_subqueries(expr, sub => {
+          rewrite_soft_delete_select(sub, ctx)
+        }),
+      ),
+    )
+  }
+  let next_where = match ast.where_clause {
+    Some(w) =>
+      Some(
+        rewrite_expr_subqueries(w, sub => rewrite_soft_delete_select(sub, ctx)),
+      )
+    None => None
+  }
+  { ..ast, assignments: next_assigns, where_clause: next_where, }
+}
+
+///|
 pub impl QueryHook for SoftDeleteHook with fn on_before_delete(_self, ast, ctx) -> DeleteRewrite raise @codec.DataError {
   if ctx.skip_soft_delete {
     return KeepDelete(ast)
   }
-  match ast.soft_delete_col {
-    None => KeepDelete(ast)
+  let next_where = match ast.where_clause {
+    Some(w) =>
+      Some(
+        rewrite_expr_subqueries(w, sub => rewrite_soft_delete_select(sub, ctx)),
+      )
+    None => None
+  }
+  let scoped_ast : @ast.DeleteAst = { ..ast, where_clause: next_where, }
+  match scoped_ast.soft_delete_col {
+    None => KeepDelete(scoped_ast)
     Some(col) => {
       let now_val = ctx.now_micros.unwrap_or(@async.now() * 1000L)
       let upd = @ast.UpdateAst::UpdateAst(
-        table=ast.table,
-        tenant_col?=ast.tenant_col,
+        table=scoped_ast.table,
+        tenant_col?=scoped_ast.tenant_col,
         assignments=[(col, @ast.Expr::Param(@schema.SqlValue::Int64(now_val)))],
-        where_clause?=ast.where_clause,
-        returning=ast.returning,
+        where_clause?=scoped_ast.where_clause,
+        returning=scoped_ast.returning,
       )
       RewriteToSoftUpdate(upd)
     }
@@ -106,11 +308,13 @@ fn require_tenant_id(
 }
 
 ///|
-pub impl QueryHook for TenantHook with fn on_before_select(_self, ast, ctx) -> @ast.SelectAst raise @codec.DataError {
-  if ctx.skip_tenant {
-    return ast
-  }
-  let mut cur = ast
+fn rewrite_tenant_select(
+  ast : @ast.SelectAst,
+  ctx : QueryContext,
+) -> @ast.SelectAst raise @codec.DataError {
+  let mut cur = rewrite_select_children(ast, sub => {
+    rewrite_tenant_select(sub, ctx)
+  })
   match cur.tenant_col {
     None => ()
     Some(col) => {
@@ -154,6 +358,14 @@ pub impl QueryHook for TenantHook with fn on_before_select(_self, ast, ctx) -> @
     }
   }
   cur
+}
+
+///|
+pub impl QueryHook for TenantHook with fn on_before_select(_self, ast, ctx) -> @ast.SelectAst raise @codec.DataError {
+  if ctx.skip_tenant {
+    return ast
+  }
+  rewrite_tenant_select(ast, ctx)
 }
 
 ///|
@@ -201,20 +413,42 @@ pub impl QueryHook for TenantHook with fn on_before_update(_self, ast, ctx) -> @
   if ctx.skip_tenant {
     return ast
   }
-  match ast.tenant_col {
-    None => ast
+  let next_assigns : Array[(String, @ast.Expr)] = Array(
+    capacity=ast.assignments.length(),
+  )
+  for pair in ast.assignments {
+    let (col, expr) = pair
+    next_assigns.push(
+      (
+        col,
+        rewrite_expr_subqueries(expr, sub => rewrite_tenant_select(sub, ctx)),
+      ),
+    )
+  }
+  let next_where = match ast.where_clause {
+    Some(w) =>
+      Some(rewrite_expr_subqueries(w, sub => rewrite_tenant_select(sub, ctx)))
+    None => None
+  }
+  let cur : @ast.UpdateAst = {
+    ..ast,
+    assignments: next_assigns,
+    where_clause: next_where,
+  }
+  match cur.tenant_col {
+    None => cur
     Some(col) => {
-      let tid = require_tenant_id(ast.table, ctx)
+      let tid = require_tenant_id(cur.table, ctx)
       let cond = @ast.Expr::Binary(
-        left=@ast.Expr::Column(table=ast.table, name=col),
+        left=@ast.Expr::Column(table=cur.table, name=col),
         op=@ast.BinaryOp::Eq,
         right=@ast.Expr::Param(@schema.SqlValue::Text(tid)),
       )
-      let merged = match ast.where_clause {
+      let merged = match cur.where_clause {
         Some(prev) => Some(prev.and_(cond))
         None => Some(cond)
       }
-      { ..ast, where_clause: merged, }
+      { ..cur, where_clause: merged, }
     }
   }
 }
@@ -224,20 +458,26 @@ pub impl QueryHook for TenantHook with fn on_before_delete(_self, ast, ctx) -> D
   if ctx.skip_tenant {
     return KeepDelete(ast)
   }
-  match ast.tenant_col {
-    None => KeepDelete(ast)
+  let next_where = match ast.where_clause {
+    Some(w) =>
+      Some(rewrite_expr_subqueries(w, sub => rewrite_tenant_select(sub, ctx)))
+    None => None
+  }
+  let cur : @ast.DeleteAst = { ..ast, where_clause: next_where, }
+  match cur.tenant_col {
+    None => KeepDelete(cur)
     Some(col) => {
-      let tid = require_tenant_id(ast.table, ctx)
+      let tid = require_tenant_id(cur.table, ctx)
       let cond = @ast.Expr::Binary(
-        left=@ast.Expr::Column(table=ast.table, name=col),
+        left=@ast.Expr::Column(table=cur.table, name=col),
         op=@ast.BinaryOp::Eq,
         right=@ast.Expr::Param(@schema.SqlValue::Text(tid)),
       )
-      let merged = match ast.where_clause {
+      let merged = match cur.where_clause {
         Some(prev) => Some(prev.and_(cond))
         None => Some(cond)
       }
-      KeepDelete({ ..ast, where_clause: merged, })
+      KeepDelete({ ..cur, where_clause: merged, })
     }
   }
 }

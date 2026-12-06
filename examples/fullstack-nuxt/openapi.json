@@ -1,0 +1,258 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Ciallo + Nuxt 4 Fullstack Demo API",
+    "version": "0.4.0",
+    "description": "Interactive Ciallo API consumed by Nuxt 4 SSR (http://ciallo.internal loopback) and browser Vue 3.5 hydration"
+  },
+  "paths": {
+    "/api/posts": {
+      "get": {
+        "operationId": "listPosts",
+        "summary": "List posts for Nuxt 4 SSR & browser hydration",
+        "tags": [
+          "posts"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostListResp"
+                }
+              }
+            }
+          }
+        },
+        "x-ciallo-eden": {
+          "operationId": "listPosts",
+          "method": "GET",
+          "path": "/api/posts"
+        }
+      },
+      "post": {
+        "operationId": "createPost",
+        "summary": "Create a new post (invalidates interactive list on client)",
+        "tags": [
+          "posts"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePostReq"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatePostResp"
+                }
+              }
+            }
+          }
+        },
+        "x-ciallo-eden": {
+          "operationId": "createPost",
+          "method": "POST",
+          "path": "/api/posts"
+        }
+      }
+    },
+    "/api/stats": {
+      "get": {
+        "operationId": "getSiteStats",
+        "summary": "Get live site statistics for concurrent SSR fetch",
+        "tags": [
+          "stats"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteStatsResp"
+                }
+              }
+            }
+          }
+        },
+        "x-ciallo-eden": {
+          "operationId": "getSiteStats",
+          "method": "GET",
+          "path": "/api/stats"
+        }
+      }
+    },
+    "/api/session": {
+      "post": {
+        "operationId": "loginDemoSession",
+        "summary": "Set demo session cookie to demonstrate SWR anti-cache-poisoning bypass",
+        "tags": [
+          "session"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionStatusResp"
+                }
+              }
+            }
+          }
+        },
+        "x-ciallo-eden": {
+          "operationId": "loginDemoSession",
+          "method": "POST",
+          "path": "/api/session"
+        }
+      },
+      "delete": {
+        "operationId": "logoutDemoSession",
+        "summary": "Clear demo session cookie to re-enable SWR caching",
+        "tags": [
+          "session"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionStatusResp"
+                }
+              }
+            }
+          }
+        },
+        "x-ciallo-eden": {
+          "operationId": "logoutDemoSession",
+          "method": "DELETE",
+          "path": "/api/session"
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "DemoPost": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "format": "int32"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "slug",
+          "title"
+        ],
+        "x-ciallo-schema-id": "DemoPost"
+      },
+      "PostListResp": {
+        "type": "object",
+        "properties": {
+          "posts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DemoPost"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "posts"
+        ],
+        "x-ciallo-schema-id": "PostListResp"
+      },
+      "CreatePostReq": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "title"
+        ],
+        "x-ciallo-schema-id": "CreatePostReq"
+      },
+      "CreatePostResp": {
+        "type": "object",
+        "properties": {
+          "post": {
+            "$ref": "#/components/schemas/DemoPost"
+          },
+          "total_posts": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "post",
+          "total_posts"
+        ],
+        "x-ciallo-schema-id": "CreatePostResp"
+      },
+      "SiteStatsResp": {
+        "type": "object",
+        "properties": {
+          "total_posts": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "format": "int32"
+          },
+          "runtime": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "total_posts",
+          "runtime"
+        ],
+        "x-ciallo-schema-id": "SiteStatsResp"
+      },
+      "SessionStatusResp": {
+        "type": "object",
+        "properties": {
+          "authenticated": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "authenticated"
+        ],
+        "x-ciallo-schema-id": "SessionStatusResp"
+      }
+    }
+  }
+}

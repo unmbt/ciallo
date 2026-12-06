@@ -1,0 +1,22 @@
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/json",
+  "unmbt/ciallo/runtime",
+  "unmbt/ciallo-id" @id,
+  "unmbt/ciallo-queue" @queue,
+  "unmbt/ciallo-orm/dialect",
+  "unmbt/ciallo-orm/driver",
+  "unmbt/ciallo-orm/query",
+  "unmbt/ciallo-orm/schema" @orm_schema,
+}
+
+import {
+  "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-queue-outbox" @queue_outbox,
+} for "test"
+
+supported_targets = "-all+native+js+wasm"
+
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/async" ],
+)

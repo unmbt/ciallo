@@ -26,6 +26,13 @@ pub(all) suberror OpenApiError {
 
 // Types and methods
 #derive(Eq, @debug.Debug)
+pub(all) enum ApiKeyLocation {
+  Header
+  Query
+  Cookie
+}
+
+#derive(Eq, @debug.Debug)
 pub struct OpenApiDocument {
   info : OpenApiInfo
   operations : Array[OperationSpec]
@@ -52,10 +59,22 @@ pub(all) struct OperationSpec {
   params_schema : @schema.SchemaNode?
   query_schema : @schema.SchemaNode?
   body_schema : @schema.SchemaNode?
+  request_body : RequestBodySpec?
   responses : Array[ResponseSpec]
   bearer_auth : Bool
+  security : Array[SecurityRequirement]
 }
-pub fn OperationSpec::OperationSpec(meth~ : @http.Method, path~ : String, operation_id? : String, summary? : String, description? : String, tags? : Array[String], deprecated? : Bool, params_schema? : @schema.SchemaNode, query_schema? : @schema.SchemaNode, body_schema? : @schema.SchemaNode, responses? : Array[ResponseSpec], bearer_auth? : Bool) -> Self
+pub fn OperationSpec::OperationSpec(meth~ : @http.Method, path~ : String, operation_id? : String, summary? : String, description? : String, tags? : Array[String], deprecated? : Bool, params_schema? : @schema.SchemaNode, query_schema? : @schema.SchemaNode, body_schema? : @schema.SchemaNode, request_body? : RequestBodySpec, responses? : Array[ResponseSpec], bearer_auth? : Bool, security? : Array[SecurityRequirement]) -> Self
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum RequestBodySpec {
+  Json(schema~ : @schema.SchemaNode, required~ : Bool)
+  Multipart(schema~ : @schema.SchemaNode, required~ : Bool)
+  FormUrlEncoded(schema~ : @schema.SchemaNode, required~ : Bool)
+  Raw(content_type~ : String, required~ : Bool)
+  Multi(media_types~ : Map[String, @schema.SchemaNode], required~ : Bool)
+}
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)
@@ -74,6 +93,23 @@ pub(all) struct ResponseSpec {
   kind : ResponseKind
 }
 pub fn ResponseSpec::ResponseSpec(status~ : Int32, description~ : String, kind? : ResponseKind) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SecurityRequirement {
+  scheme_name : String
+  scheme : SecurityScheme
+  scopes : Array[String]
+}
+pub fn SecurityRequirement::SecurityRequirement(scheme_name~ : String, scheme~ : SecurityScheme, scopes? : Array[String]) -> Self
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum SecurityScheme {
+  Bearer(bearer_format~ : String?)
+  ApiKey(name~ : String, location~ : ApiKeyLocation)
+  OAuth2(flows~ : Map[String, @json.Json])
+  OpenIdConnect(open_id_connect_url~ : String)
+}
 
 // Type aliases
 
