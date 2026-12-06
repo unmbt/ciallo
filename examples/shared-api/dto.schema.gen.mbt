@@ -45,8 +45,16 @@ pub impl @schema.Schema for CreateTodoReq with fn schema_ref(_proxy) -> @schema.
 }
 
 ///|
+let _ciallo_visiting_CreateTodoReq : Ref[Bool] = { val: false, }
+
+///|
 pub impl @schema.Schema for CreateTodoReq with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  @schema.Schema::contains_dynamic_or_sensitive((None : String?)) || @schema.Schema::contains_dynamic_or_sensitive((None : String?)) || @schema.Schema::contains_dynamic_or_sensitive((None : Priority?))
+  if _ciallo_visiting_CreateTodoReq.val {
+    return false
+  }
+  _ciallo_visiting_CreateTodoReq.val = true
+  defer { _ciallo_visiting_CreateTodoReq.val = false }
+  @schema.Schema::contains_dynamic_or_sensitive((None : Priority?))
 }
 
 ///|
@@ -72,8 +80,16 @@ pub impl @schema.Schema for PatchTodoReq with fn schema_ref(_proxy) -> @schema.S
 }
 
 ///|
+let _ciallo_visiting_PatchTodoReq : Ref[Bool] = { val: false, }
+
+///|
 pub impl @schema.Schema for PatchTodoReq with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  @schema.Schema::contains_dynamic_or_sensitive((None : String?)) || @schema.Schema::contains_dynamic_or_sensitive((None : @schema.Nullable[String]?))
+  if _ciallo_visiting_PatchTodoReq.val {
+    return false
+  }
+  _ciallo_visiting_PatchTodoReq.val = true
+  defer { _ciallo_visiting_PatchTodoReq.val = false }
+  @schema.Schema::contains_dynamic_or_sensitive((None : @schema.Nullable[String]?))
 }
 
 ///|
@@ -101,8 +117,16 @@ pub impl @schema.Schema for TodoOut with fn schema_ref(_proxy) -> @schema.Schema
 }
 
 ///|
+let _ciallo_visiting_TodoOut : Ref[Bool] = { val: false, }
+
+///|
 pub impl @schema.Schema for TodoOut with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  @schema.Schema::contains_dynamic_or_sensitive((None : Int64?)) || @schema.Schema::contains_dynamic_or_sensitive((None : String?)) || @schema.Schema::contains_dynamic_or_sensitive((None : @schema.Nullable[String]?)) || @schema.Schema::contains_dynamic_or_sensitive((None : Priority?))
+  if _ciallo_visiting_TodoOut.val {
+    return false
+  }
+  _ciallo_visiting_TodoOut.val = true
+  defer { _ciallo_visiting_TodoOut.val = false }
+  @schema.Schema::contains_dynamic_or_sensitive((None : @schema.Nullable[String]?)) || @schema.Schema::contains_dynamic_or_sensitive((None : Priority?))
 }
 
 ///|
@@ -129,5 +153,5 @@ pub impl @schema.Schema for StreamToken with fn schema_ref(_proxy) -> @schema.Sc
 
 ///|
 pub impl @schema.Schema for StreamToken with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  @schema.Schema::contains_dynamic_or_sensitive((None : Int32?)) || @schema.Schema::contains_dynamic_or_sensitive((None : String?))
+  false
 }

@@ -1238,7 +1238,10 @@ fn QjsSsrEngine::build_streaming_body(
     let worker = lease.conn()
     let r_opt = active_reader.val
     active_reader.val = None
-    let mut must_taint = taint || cancel_requested.val
+    let mut must_taint = taint ||
+      cancel_requested.val ||
+      worker.slice_timed_out ||
+      worker.interrupt.is_timed_out()
     if must_taint {
       worker.abort_request_and_cancel_reader(
         req_id,

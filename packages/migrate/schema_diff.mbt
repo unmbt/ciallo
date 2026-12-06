@@ -189,13 +189,29 @@ pub(all) struct SchemaDiffResult {
   up_sql : String
   down_sql : String
   has_changes : Bool
+  /// Destructive change warnings (DROP TABLE, DROP COLUMN, suspected rename)
+  destructive_warnings : Array[String]
+}
+
+///|
+pub fn SchemaDiffResult::has_destructive_changes(
+  self : SchemaDiffResult,
+) -> Bool {
+  !self.destructive_warnings.is_empty()
 }
 
 ///|
 fn quote_id(dialect : @dialect.DialectKind, name : String) -> String {
+  let clean = name.replace_all(old="\u0000", new="")
   match dialect {
-    @dialect.DialectKind::MySql => "`\{name}`"
-    _ => "\"\{name}\""
+    @dialect.DialectKind::MySql => {
+      let escaped = clean.replace_all(old="`", new="``")
+      "`\{escaped}`"
+    }
+    _ => {
+      let escaped = clean.replace_all(old="\"", new="\"\"")
+      "\"\{escaped}\""
+    }
   }
 }
 
@@ -425,11 +441,14 @@ pub fn diff_schemas(
 ) -> SchemaDiffResult {
   let up_stmts : Array[String] = []
   let down_stmts : Array[String] = []
+  let destructive_warnings : Array[String] = []
+  let added_tables : Array[String] = []
 
   // 1. 新增表 & 变更已有表
   for nt in next.tables {
     match find_table(prev.tables, nt.name) {
       None => {
+        added_tables.push(nt.name)
         up_stmts.push(render_create_table(dialect, nt))
         for idx in nt.indexes {
           up_stmts.push(render_create_index(dialect, nt.name, idx))
@@ -439,6 +458,61 @@ pub fn diff_schemas(
       }
       Some(pt) => {
         let qt = quote_id(dialect, nt.name)
+        // Collect added/dropped columns for destructive warning detection (including SQLite rebuilds)
+        let added_cols : Array[ColumnDef] = []
+        let dropped_cols : Array[ColumnDef] = []
+        for nc in nt.columns {
+          if find_col(pt.columns, nc.name) is None {
+            added_cols.push(nc)
+          }
+        }
+        for pc in pt.columns {
+          if find_col(nt.columns, pc.name) is None {
+            dropped_cols.push(pc)
+          }
+        }
+        for pc in dropped_cols {
+          let mut suspected_rename : String? = None
+          for nc in added_cols {
+            if nc.sql_type == pc.sql_type {
+              suspected_rename = Some(nc.name)
+              break
+            }
+          }
+          match suspected_rename {
+            Some(new_name) =>
+              destructive_warnings.push(
+                "DROP COLUMN \{nt.name}.\{pc.name} (suspected rename to '\{new_name}'; review before applying to avoid data loss)",
+              )
+            None =>
+              destructive_warnings.push(
+                "DROP COLUMN \{nt.name}.\{pc.name} will permanently delete column data",
+              )
+          }
+        }
+        // Detect destructive column type changes, NOT NULL narrowing, and NOT NULL additions without default
+        for nc in nt.columns {
+          match find_col(pt.columns, nc.name) {
+            None =>
+              if !nc.nullable && nc.default_expr is None {
+                destructive_warnings.push(
+                  "ADD COLUMN \{nt.name}.\{nc.name} is NOT NULL without a DEFAULT (fails if table has existing rows)",
+                )
+              }
+            Some(pc) => {
+              if pc.sql_type != nc.sql_type {
+                destructive_warnings.push(
+                  "ALTER COLUMN \{nt.name}.\{nc.name} TYPE \{pc.sql_type} -> \{nc.sql_type} may truncate or fail data conversion",
+                )
+              }
+              if pc.nullable && !nc.nullable {
+                destructive_warnings.push(
+                  "ALTER COLUMN \{nt.name}.\{nc.name} SET NOT NULL will fail if existing rows contain NULL",
+                )
+              }
+            }
+          }
+        }
         if dialect == @dialect.DialectKind::Sqlite &&
           table_needs_sqlite_rebuild(pt, nt) {
           up_stmts.push(render_sqlite_table_rebuild(pt, nt))
@@ -567,6 +641,16 @@ pub fn diff_schemas(
   // 2. 删除表（将建表与其索引打包为同一逆序单元，确保 down_sql 始终先 CREATE TABLE 再 CREATE INDEX）
   for pt in prev.tables {
     if find_table(next.tables, pt.name) is None {
+      if added_tables.is_empty() {
+        destructive_warnings.push(
+          "DROP TABLE \{pt.name} will permanently delete all rows in table",
+        )
+      } else {
+        let candidates = added_tables.join(", ")
+        destructive_warnings.push(
+          "DROP TABLE \{pt.name} (suspected rename to one of [\{candidates}]; review before applying to avoid data loss)",
+        )
+      }
       let qt = quote_id(dialect, pt.name)
       up_stmts.push("DROP TABLE IF EXISTS \{qt};")
       let restore_parts : Array[String] = [render_create_table(dialect, pt)]
@@ -589,5 +673,6 @@ pub fn diff_schemas(
     up_sql: up_stmts.join("\n\n"),
     down_sql: rev_down.join("\n\n"),
     has_changes: !up_stmts.is_empty(),
+    destructive_warnings,
   }
 }

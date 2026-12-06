@@ -293,3 +293,101 @@ test "review regressions: schema_gen tag collision, eden_mbt keyword/digit/shado
   assert_true(chain_mbt.contains("  Foo3\n"))
   assert_true(chain_mbt.contains("Some(Null) | None => None"))
 }
+
+///|
+test "GEN-02, GEN-03, GEN-04: recursive cycle guard, custom enum ToJson/FromJson, and composite PK CRUD" {
+  // GEN-02: Recursive & mutually recursive structs emit cycle guards in contains_dynamic_or_sensitive
+  let rec_src =
+    #|#ciallo.schema
+    #|pub(all) struct TreeNode {
+    #|  id : Int32
+    #|  children : Array[TreeNode]
+    #|}
+  let rec_gen = @ciallo_gen.generate_schema_source(
+    rec_src,
+    file_name="tree.mbt",
+  )
+  assert_true(rec_gen.contains("_ciallo_visiting_TreeNode"))
+  assert_true(rec_gen.contains("if _ciallo_visiting_TreeNode.val {"))
+  assert_true(
+    rec_gen.contains("defer { _ciallo_visiting_TreeNode.val = false }"),
+  )
+
+  // GEN-03: Enum with #ciallo.serde(tag="type") + #ciallo.rename generates matching ToJson & FromJson,
+  // including Nullable[T]? PATCH tri-state preservation and unit-only enums with tag="$tag"
+  let custom_enum_src =
+    #|#ciallo.schema
+    #|#ciallo.serde(tag = "type")
+    #|pub(all) enum AuditEvent {
+    #|  /// #ciallo.rename("user_created")
+    #|  UserCreated(id~ : Int32, note~ : @schema.Nullable[String]?)
+    #|  Ping
+    #|}
+    #|
+    #|#ciallo.schema
+    #|#ciallo.serde(tag = "$tag")
+    #|pub(all) enum UnitTaggedStatus {
+    #|  Ok
+    #|  Fail
+    #|}
+  let enum_gen = @ciallo_gen.generate_schema_source(
+    custom_enum_src,
+    file_name="audit.mbt",
+  )
+  assert_true(enum_gen.contains("pub impl ToJson for AuditEvent"))
+  assert_true(enum_gen.contains("pub impl FromJson for AuditEvent"))
+  assert_true(enum_gen.contains("\"type\", Json::string(\"user_created\")"))
+  assert_true(enum_gen.contains("Some(String(\"user_created\")) =>"))
+  // Nullable[String]? must NOT collapse Some(Null) into None
+  assert_false(enum_gen.contains("Some(Null) | None => None"))
+  assert_true(enum_gen.contains("pub impl ToJson for UnitTaggedStatus"))
+  assert_true(enum_gen.contains("pub impl FromJson for UnitTaggedStatus"))
+  // Combining #ciallo.serde(tag=...) with #derive(ToJson, FromJson) must be rejected at codegen time
+  let conflict_enum_src =
+    #|#ciallo.schema
+    #|#ciallo.serde(tag = "type")
+    #|#derive(ToJson, FromJson)
+    #|pub(all) enum BadEvent {
+    #|  Ping
+    #|}
+  try
+    ignore(
+      @ciallo_gen.generate_schema_source(conflict_enum_src, file_name="bad.mbt"),
+    )
+  catch {
+    @ciallo_gen.GenError::InvalidSource(message~, ..) =>
+      assert_true(message.contains("remove #derive(ToJson, FromJson)"))
+    other => fail("expected InvalidSource, got \{Repr(other)}")
+  } noraise {
+    _ =>
+      fail(
+        "expected InvalidSource when #derive(ToJson, FromJson) conflicts with #ciallo.serde",
+      )
+  }
+
+  // GEN-04: Composite PK generates *_by_pk requiring ALL PK columns in @ast.Expr::And([...])
+  let comp_pk_src =
+    #|#orm.table(name="org_members")
+    #|pub(all) struct OrgMember {
+    #|  /// #orm.pk
+    #|  tenant_id : Int64
+    #|  /// #orm.pk
+    #|  user_id : Int64
+    #|  role : String
+    #|}
+  let comp_gen = @ciallo_gen.generate_orm_source(
+    comp_pk_src,
+    file_name="org_member.mbt",
+  )
+  assert_false(comp_gen.contains("find_org_member_by_id"))
+  assert_false(comp_gen.contains("update_org_member_by_id"))
+  assert_false(comp_gen.contains("delete_org_member_by_id"))
+  assert_true(comp_gen.contains("find_org_member_by_pk"))
+  assert_true(comp_gen.contains("update_org_member_by_pk"))
+  assert_true(comp_gen.contains("delete_org_member_by_pk"))
+  assert_true(
+    comp_gen.contains(
+      "@ast.Expr::And([org_member_col_tenant_id.eq(tenant_id), org_member_col_user_id.eq(user_id)])",
+    ),
+  )
+}

@@ -139,6 +139,7 @@ priv struct SqliteTx {
   driver : SqliteDriver
   conn : SqliteConn
   lease : @pool.Lease[SqliteConn]?
+  restore_fk_on_close : Bool
   mut closed : Bool
 }
 
@@ -209,6 +210,17 @@ impl @driver.SqlTx for SqliteTx with fn commit(self) -> Unit raise @codec.DataEr
           }
       }
     }
+    if self.restore_fk_on_close {
+      @async.protect_from_cancel(() => {
+        ignore(self.conn.execute("PRAGMA foreign_keys = ON;", []))
+      }) catch {
+        _ =>
+          match self.lease {
+            Some(lease) => lease.mark_tainted()
+            None => ()
+          }
+      }
+    }
     match self.lease {
       Some(lease) => {
         let was_cancelled = @async.is_being_cancelled()
@@ -241,6 +253,17 @@ impl @driver.SqlTx for SqliteTx with fn rollback(self) -> Unit raise @codec.Data
       match self.lease {
         Some(lease) => lease.mark_tainted()
         None => ()
+      }
+    }
+    if self.restore_fk_on_close {
+      @async.protect_from_cancel(() => {
+        ignore(self.conn.execute("PRAGMA foreign_keys = ON;", []))
+      }) catch {
+        _ =>
+          match self.lease {
+            Some(lease) => lease.mark_tainted()
+            None => ()
+          }
       }
     }
     match self.lease {
@@ -321,13 +344,32 @@ pub impl @driver.SqlDriver for SqliteDriver with fn execute(self, sql, params) -
 }
 
 ///|
-pub impl @driver.SqlDriver for SqliteDriver with fn begin_tx(self) -> &@driver.SqlTx raise @codec.DataError {
+async fn SqliteDriver::begin_tx_internal(
+  self : SqliteDriver,
+  disable_fk : Bool,
+) -> &@driver.SqlTx raise @codec.DataError {
   self.acquire_tx_lock()
   errdefer self.release_tx_lock()
   match self.shared_mem_conn {
     Some(conn) => {
+      if disable_fk {
+        ignore(conn.execute("PRAGMA foreign_keys = OFF;", []))
+      }
+      errdefer (if disable_fk {
+        @async.protect_from_cancel(() => {
+          ignore(conn.execute("PRAGMA foreign_keys = ON;", []))
+        }) catch {
+          _ => ()
+        }
+      })
       ignore(conn.execute("BEGIN IMMEDIATE", []))
-      let tx : SqliteTx = { driver: self, conn, lease: None, closed: false, }
+      let tx : SqliteTx = {
+        driver: self,
+        conn,
+        lease: None,
+        restore_fk_on_close: disable_fk,
+        closed: false,
+      }
       tx as &@driver.SqlTx
     }
     None => {
@@ -341,21 +383,42 @@ pub impl @driver.SqlDriver for SqliteDriver with fn begin_tx(self) -> &@driver.S
           lease.mark_tainted()
         }
         @async.protect_from_cancel(() => {
+          if disable_fk {
+            ignore(lease.conn().execute("PRAGMA foreign_keys = ON;", [])) catch {
+              _ => lease.mark_tainted()
+            }
+          }
           self.writer_pool.release(lease, skip_replenish=was_cancelled)
         }) catch {
           _ => ()
         }
       })
       let conn = lease.conn()
+      if disable_fk {
+        ignore(conn.execute("PRAGMA foreign_keys = OFF;", []))
+      }
       ignore(conn.execute("BEGIN IMMEDIATE", []))
       handed_off = true
       let tx : SqliteTx = {
         driver: self,
         conn,
         lease: Some(lease),
+        restore_fk_on_close: disable_fk,
         closed: false,
       }
       tx as &@driver.SqlTx
     }
   }
+}
+
+///|
+pub impl @driver.SqlDriver for SqliteDriver with fn begin_tx(self) -> &@driver.SqlTx raise @codec.DataError {
+  self.begin_tx_internal(false)
+}
+
+///|
+/// DATA-05: Executes `PRAGMA foreign_keys = OFF` and `BEGIN IMMEDIATE` on the
+/// exact same physical writer connection under `tx_lock`, restoring `ON` on close.
+pub impl @driver.SqlDriver for SqliteDriver with fn begin_tx_sqlite_no_fk(self) -> &@driver.SqlTx raise @codec.DataError {
+  self.begin_tx_internal(true)
 }

@@ -23,15 +23,123 @@ pub(open) trait SqlDriver {
   async fn execute(Self, sql : String, params : Array[@schema.SqlValue]) -> ExecResult raise @codec.DataError
   async fn begin_tx(Self) -> &SqlTx raise @codec.DataError
   async fn acquire_advisory_lock(Self, lock_id : Int64) -> (async () -> Unit) raise @codec.DataError = _
+  fn max_bind_params(Self) -> Int32 = _
+  /// Starts a transaction with SQLite `PRAGMA foreign_keys = OFF` executed on the
+  /// exact same physical connection before `BEGIN` and restored to `ON` after `COMMIT`/`ROLLBACK`.
+  async fn begin_tx_sqlite_no_fk(Self) -> &SqlTx raise @codec.DataError = _
+}
+
+///|
+impl SqlDriver with fn max_bind_params(self) -> Int32 {
+  match self.dialect() {
+    @dialect.DialectKind::Sqlite => 32766
+    @dialect.DialectKind::Postgres | @dialect.DialectKind::MySql => 65535
+  }
+}
+
+///|
+priv struct RestoreFkTx {
+  inner : &SqlTx
+  restore : async () -> Unit
+  mut restored : Bool
+}
+
+///|
+impl SqlTx for RestoreFkTx with fn dialect(self) -> @dialect.DialectKind {
+  self.inner.dialect()
+}
+
+///|
+impl SqlTx for RestoreFkTx with fn query_rows(self, sql, params) -> Array[
+  @schema.SqlRow,
+] raise @codec.DataError {
+  self.inner.query_rows(sql, params)
+}
+
+///|
+impl SqlTx for RestoreFkTx with fn execute(self, sql, params) -> ExecResult raise @codec.DataError {
+  self.inner.execute(sql, params)
+}
+
+///|
+impl SqlTx for RestoreFkTx with fn savepoint(self, name) -> Unit raise @codec.DataError {
+  self.inner.savepoint(name)
+}
+
+///|
+impl SqlTx for RestoreFkTx with fn release_savepoint(self, name) -> Unit raise @codec.DataError {
+  self.inner.release_savepoint(name)
+}
+
+///|
+impl SqlTx for RestoreFkTx with fn rollback_to_savepoint(self, name) -> Unit raise @codec.DataError {
+  self.inner.rollback_to_savepoint(name)
+}
+
+///|
+impl SqlTx for RestoreFkTx with fn is_buffered_batch(self) -> Bool {
+  self.inner.is_buffered_batch()
+}
+
+///|
+impl SqlTx for RestoreFkTx with fn max_bind_params(self) -> Int32 {
+  self.inner.max_bind_params()
+}
+
+///|
+impl SqlTx for RestoreFkTx with fn commit(self) -> Unit raise @codec.DataError {
+  defer (if !self.restored {
+    self.restored = true
+    @async.protect_from_cancel(() => (self.restore)()) catch {
+      _ => ()
+    }
+  })
+  self.inner.commit()
+}
+
+///|
+impl SqlTx for RestoreFkTx with fn rollback(self) -> Unit raise @codec.DataError {
+  defer (if !self.restored {
+    self.restored = true
+    @async.protect_from_cancel(() => (self.restore)()) catch {
+      _ => ()
+    }
+  })
+  self.inner.rollback()
+}
+
+///|
+impl SqlDriver with fn begin_tx_sqlite_no_fk(self) -> &SqlTx raise @codec.DataError {
+  if self.dialect() != @dialect.DialectKind::Sqlite {
+    return self.begin_tx()
+  }
+  ignore(self.execute("PRAGMA foreign_keys = OFF;", []))
+  let restore : async () -> Unit = () => {
+    ignore(self.execute("PRAGMA foreign_keys = ON;", [])) catch {
+      _ => ()
+    }
+  }
+  errdefer (@async.protect_from_cancel(() => restore()) catch { _ => () })
+  let inner = self.begin_tx()
+  let wrapped : RestoreFkTx = { inner, restore, restored: false, }
+  wrapped as &SqlTx
 }
 
 ///|
 impl SqlDriver with fn acquire_advisory_lock(self, lock_id) -> (async () -> Unit) raise @codec.DataError {
   match self.dialect() {
     @dialect.DialectKind::Postgres => {
-      ignore(self.query_rows("SELECT pg_advisory_lock(\{lock_id})", []))
+      ignore(
+        self.query_rows("SELECT pg_advisory_lock($1::bigint)", [
+          @schema.SqlValue::Int64(lock_id),
+        ]),
+      )
       () => {
-        ignore(self.query_rows("SELECT pg_advisory_unlock(\{lock_id})", [])) catch {
+        ignore(
+          self.query_rows("SELECT pg_advisory_unlock($1::bigint)", [
+            @schema.SqlValue::Int64(lock_id),
+          ]),
+        ) catch {
           _ => ()
         }
       }
@@ -54,11 +162,20 @@ pub(open) trait SqlTx {
   async fn commit(Self) -> Unit raise @codec.DataError
   async fn rollback(Self) -> Unit raise @codec.DataError
   fn is_buffered_batch(Self) -> Bool = _
+  fn max_bind_params(Self) -> Int32 = _
 }
 
 ///|
 impl SqlTx with fn is_buffered_batch(_self) -> Bool {
   false
+}
+
+///|
+impl SqlTx with fn max_bind_params(self) -> Int32 {
+  match self.dialect() {
+    @dialect.DialectKind::Sqlite => 32766
+    @dialect.DialectKind::Postgres | @dialect.DialectKind::MySql => 65535
+  }
 }
 
 ///|
@@ -83,6 +200,15 @@ pub(open) trait SqlExecutor {
   async fn exec_insert_ast(Self, ast : @ast.InsertAst, loc : SourceLoc) -> ExecResult raise @codec.DataError = _
   async fn exec_update_ast(Self, ast : @ast.UpdateAst, loc : SourceLoc) -> ExecResult raise @codec.DataError = _
   async fn exec_delete_ast(Self, ast : @ast.DeleteAst, loc : SourceLoc) -> ExecResult raise @codec.DataError = _
+  fn max_bind_params(Self) -> Int32 = _
+}
+
+///|
+impl SqlExecutor with fn max_bind_params(self) -> Int32 {
+  match self.dialect() {
+    @dialect.DialectKind::Sqlite => 32766
+    @dialect.DialectKind::Postgres | @dialect.DialectKind::MySql => 65535
+  }
 }
 
 ///|

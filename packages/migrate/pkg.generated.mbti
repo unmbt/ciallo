@@ -110,7 +110,9 @@ pub(all) struct SchemaDiffResult {
   up_sql : String
   down_sql : String
   has_changes : Bool
+  destructive_warnings : Array[String]
 }
+pub fn SchemaDiffResult::has_destructive_changes(Self) -> Bool
 
 #derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
 pub(all) struct SchemaSnapshot {

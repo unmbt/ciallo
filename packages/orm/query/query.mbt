@@ -179,6 +179,11 @@ pub impl @driver.SqlExecutor for Db with fn dialect(self) -> @dialect.DialectKin
 }
 
 ///|
+pub impl @driver.SqlExecutor for Db with fn max_bind_params(self) -> Int32 {
+  self.driver.max_bind_params()
+}
+
+///|
 pub impl @driver.SqlExecutor for Db with fn exec_query_rows(
   self,
   sql,
@@ -267,10 +272,52 @@ pub impl @driver.SqlExecutor for Db with fn exec_select_ast(self, ast, loc) -> A
 }
 
 ///|
+async fn[E : @driver.SqlExecutor] exec_rewritten_insert_chunked(
+  exec : E,
+  dialect : @dialect.DialectKind,
+  rewritten : @ast.InsertAst,
+  loc : SourceLoc,
+) -> @driver.ExecResult raise @codec.DataError {
+  let col_count = rewritten.columns.length()
+  let row_count = rewritten.values.length()
+  let max_params = exec.max_bind_params()
+  if row_count <= 1 ||
+    col_count <= 0 ||
+    max_params <= 0 ||
+    row_count <= max_params / col_count {
+    let compiled = @dialect.compile_insert(dialect, rewritten)
+    return exec.exec_mutate(compiled.sql, compiled.params, loc)
+  }
+  let max_rows = max_params / col_count
+  let step = if max_rows < 1 { 1 } else { max_rows }
+  let mut total_affected = 0L
+  let mut last_id : Int64? = None
+  let mut offset = 0
+  while offset < row_count {
+    let end = if offset + step < row_count { offset + step } else { row_count }
+    let chunk : Array[Array[@schema.SqlValue]] = Array(capacity=end - offset)
+    for i in offset..<end {
+      chunk.push(rewritten.values[i])
+    }
+    let chunk_ast = { ..rewritten, values: chunk, }
+    let compiled = @dialect.compile_insert(dialect, chunk_ast)
+    let res = exec.exec_mutate(compiled.sql, compiled.params, loc)
+    total_affected = total_affected + res.rows_affected
+    if res.last_insert_id is Some(_) {
+      last_id = res.last_insert_id
+    }
+    offset = end
+  }
+  @driver.ExecResult::ExecResult(
+    rows_affected=total_affected,
+    last_insert_id?=last_id,
+  )
+}
+
+///|
 pub impl @driver.SqlExecutor for Db with fn exec_insert_ast(self, ast, loc) -> @driver.ExecResult raise @codec.DataError {
   let rewritten = run_insert_hooks(self.hooks, ast, self.default_ctx)
-  let compiled = @dialect.compile_insert(self.driver.dialect(), rewritten)
-  self.exec_mutate(compiled.sql, compiled.params, loc)
+  exec_rewritten_insert_chunked(self, self.driver.dialect(), rewritten, loc)
 }
 
 ///|
@@ -339,6 +386,11 @@ pub fn DbTx::dialect(self : DbTx) -> @dialect.DialectKind {
 ///|
 pub impl @driver.SqlExecutor for DbTx with fn dialect(self) -> @dialect.DialectKind {
   self.raw.dialect()
+}
+
+///|
+pub impl @driver.SqlExecutor for DbTx with fn max_bind_params(self) -> Int32 {
+  self.raw.max_bind_params()
 }
 
 ///|
@@ -449,8 +501,7 @@ pub impl @driver.SqlExecutor for DbTx with fn exec_insert_ast(self, ast, loc) ->
     raise @codec.DataError::TxAlreadyClosed
   }
   let rewritten = run_insert_hooks(self.hooks, ast, self.default_ctx)
-  let compiled = @dialect.compile_insert(self.raw.dialect(), rewritten)
-  self.exec_mutate(compiled.sql, compiled.params, loc)
+  exec_rewritten_insert_chunked(self, self.raw.dialect(), rewritten, loc)
 }
 
 ///|

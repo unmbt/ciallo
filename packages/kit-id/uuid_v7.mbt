@@ -137,12 +137,12 @@ pub fn Uuid::timestamp_ms(self : Uuid) -> Int64 {
 }
 
 ///|
-/// Monotonic RFC 9562 UUIDv7 generator with injectable millisecond clock and PRNG seed.
+/// Monotonic RFC 9562 UUIDv7 generator with injectable millisecond clock and ChaCha20 CSPRNG.
 pub struct UuidV7Generator {
   now_ms : () -> Int64
   mut last_ms : Int64
   mut seq : Int32
-  mut rng_state : UInt64
+  priv csprng : ChaChaCsprng
 }
 
 ///|
@@ -150,22 +150,17 @@ pub fn UuidV7Generator::UuidV7Generator(
   now_ms~ : () -> Int64,
   seed? : UInt64,
 ) -> UuidV7Generator {
-  let raw_seed = match seed {
-    Some(s) => s
-    None => host_random_u64()
+  {
+    now_ms,
+    last_ms: -1L,
+    seq: 0,
+    csprng: ChaChaCsprng::from_host_or_seed(seed, 0x55554944U),
   }
-  let init_seed = if raw_seed == 0UL { 0x9e3779b97f4a7c15UL } else { raw_seed }
-  { now_ms, last_ms: -1L, seq: 0, rng_state: init_seed, }
 }
 
 ///|
 fn UuidV7Generator::next_u64(self : UuidV7Generator) -> UInt64 {
-  let mut x = self.rng_state
-  x = x ^ (x >> 12)
-  x = x ^ (x << 25)
-  x = x ^ (x >> 27)
-  self.rng_state = x
-  x * 0x2545F4914F6CDD1DUL
+  self.csprng.next_u64()
 }
 
 ///|

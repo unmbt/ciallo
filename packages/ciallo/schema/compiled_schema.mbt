@@ -180,6 +180,7 @@ fn validate_compiled_rec(
   node : CompiledNode,
   path : String,
   issues : Array[ValidationIssue],
+  ignore_additional~ : Bool = false,
 ) -> Unit {
   match node {
     Any => ()
@@ -463,6 +464,7 @@ fn validate_compiled_rec(
               items,
               append_pointer(path, i.to_string()),
               issues,
+              ignore_additional~,
             )
           }
         }
@@ -478,6 +480,7 @@ fn validate_compiled_rec(
               val_schema,
               append_pointer(path, k),
               issues,
+              ignore_additional~,
             )
           })
         _ =>
@@ -494,6 +497,7 @@ fn validate_compiled_rec(
                   f.schema,
                   append_pointer(path, f.name),
                   issues,
+                  ignore_additional~,
                 )
               None =>
                 if f.required {
@@ -505,7 +509,7 @@ fn validate_compiled_rec(
                 }
             }
           }
-          if !additional_properties {
+          if !additional_properties && !ignore_additional {
             map.each((k, _v) => {
               if !field_index.contains(k) {
                 issues.push({
@@ -546,7 +550,13 @@ fn validate_compiled_rec(
                 Some(String(tag_val)) =>
                   match tag_index.get(tag_val) {
                     Some(selected) => {
-                      validate_compiled_rec(value, selected, path, issues)
+                      validate_compiled_rec(
+                        value,
+                        selected,
+                        path,
+                        issues,
+                        ignore_additional~,
+                      )
                       return
                     }
                     None => {
@@ -581,7 +591,7 @@ fn validate_compiled_rec(
       let mut matched = false
       for variant in variants {
         let trial : Array[ValidationIssue] = []
-        validate_compiled_rec(value, variant, path, trial)
+        validate_compiled_rec(value, variant, path, trial, ignore_additional~)
         if trial.is_empty() {
           matched = true
           break
@@ -598,11 +608,13 @@ fn validate_compiled_rec(
     Nullable(inner) =>
       match value {
         Null => ()
-        other => validate_compiled_rec(other, inner, path, issues)
+        other =>
+          validate_compiled_rec(other, inner, path, issues, ignore_additional~)
       }
     RefSlot(slot) =>
       match slot.target {
-        Some(target) => validate_compiled_rec(value, target, path, issues)
+        Some(target) =>
+          validate_compiled_rec(value, target, path, issues, ignore_additional~)
         None => ()
       }
   }
@@ -617,6 +629,43 @@ pub fn CompiledSchema::validate(
   let issues : Array[ValidationIssue] = []
   validate_compiled_rec(value, self.root, "", issues)
   issues
+}
+
+///|
+fn compiled_variant_match_score(value : Json, node : CompiledNode) -> Int32 {
+  match (value, node) {
+    (_, RefSlot(slot)) =>
+      match slot.target {
+        Some(target) => compiled_variant_match_score(value, target)
+        None => 0
+      }
+    (Null, Nullable(_)) => 0
+    (other, Nullable(inner)) => compiled_variant_match_score(other, inner)
+    (Object(map), Object(fields~, ..)) => {
+      let mut score = 0
+      for f in fields {
+        if map.contains(f.name) {
+          score += 1
+        }
+      }
+      score
+    }
+    (_, Union(variants~, ..)) => {
+      let mut best = 0
+      for sub in variants {
+        let trial : Array[ValidationIssue] = []
+        validate_compiled_rec(value, sub, "", trial, ignore_additional=true)
+        if trial.is_empty() {
+          let s = compiled_variant_match_score(value, sub)
+          if s > best {
+            best = s
+          }
+        }
+      }
+      best
+    }
+    _ => 0
+  }
 }
 
 ///|
@@ -677,14 +726,28 @@ fn normalize_compiled_rec(value : Json, node : CompiledNode) -> Json {
           }
         _ => ()
       }
+      let mut best_variant : CompiledNode? = None
+      let mut best_score = -1
       for variant in variants {
         let trial : Array[ValidationIssue] = []
-        validate_compiled_rec(value, variant, "", trial)
+        validate_compiled_rec(value, variant, "", trial, ignore_additional=true)
         if trial.is_empty() {
-          return normalize_compiled_rec(value, variant)
+          let score = compiled_variant_match_score(value, variant)
+          if score > best_score {
+            best_score = score
+            best_variant = Some(variant)
+          }
         }
       }
-      value
+      match best_variant {
+        Some(selected) => normalize_compiled_rec(value, selected)
+        None =>
+          match value {
+            Object(_) => Json::object(Map([]))
+            Array(_) => Json::array([])
+            other => other
+          }
+      }
     }
     _ => value
   }

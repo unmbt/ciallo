@@ -305,24 +305,18 @@ pub fn SseDecoder::feed(
 
 ///|
 pub fn SseDecoder::finish(self : SseDecoder) -> Array[SseEvent] {
-  let out : Array[SseEvent] = []
-  if !self.bom_checked && !self.bom_buf.is_empty() {
-    self.bom_checked = true
-    for prev in self.bom_buf {
-      self.pending.push(prev)
-    }
-    self.bom_buf.clear()
-  }
-  if !self.pending.is_empty() {
-    let line_bytes = bytes_from_slice(self.pending, 0, self.pending.length())
-    self.pending.clear()
-    self.process_line(line_bytes, out) catch {
-      _ => ()
-    }
-  }
+  // WHATWG HTML §9.2.6: an event not terminated by a blank line before EOF
+  // is incomplete and must be discarded rather than dispatched.
+  self.bom_checked = true
+  self.bom_buf.clear()
+  self.pending.clear()
   self.pending_cr = false
-  self.dispatch(out)
-  out
+  self.cur_event = None
+  self.cur_data.clear()
+  self.has_data = false
+  self.cur_retry = None
+  self.cur_event_bytes = 0
+  []
 }
 
 ///|
@@ -374,7 +368,16 @@ fn NdjsonDecoder::process_byte(
     self.pending.clear()
     parse_ndjson_line(line_bytes, out)
   } else if b == b'\r' {
-    // Allow trailing CR right before LF without counting CR toward max_line_bytes
+    // Allow at most a single trailing CR right before LF without counting it toward
+    // max_line_bytes, while preventing unbounded CR-only streams from causing OOM.
+    let eff_len = self.pending.length()
+    if self.max_line_bytes > 0 {
+      let prev_is_cr = eff_len > 0 && self.pending[eff_len - 1] == b'\r'
+      if eff_len > self.max_line_bytes ||
+        (prev_is_cr && eff_len >= self.max_line_bytes) {
+        raise StreamError::PayloadTooLarge(self.max_line_bytes.to_int64())
+      }
+    }
     self.pending.push(b)
   } else {
     let eff_len = self.pending.length()

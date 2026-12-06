@@ -295,3 +295,103 @@ async test "RedisClient Auto-Pipeline strips interleaved RESP3 Push frames witho
   assert_eq(b, Some("val-2"))
   assert_eq(pushes.length(), 2)
 }
+
+///|
+priv struct SlowHangingTransport {
+  mut closed : Bool
+  gate : @async.Cond
+  released : Bool
+}
+
+///|
+impl @client.RedisTransport for SlowHangingTransport with fn send_raw(
+  self,
+  _payload,
+) -> Unit raise @codec.DataError {
+  if self.closed {
+    raise @codec.DataError::ConnectionFailed("closed")
+  }
+}
+
+///|
+impl @client.RedisTransport for SlowHangingTransport with fn recv_resp(self) -> @resp.RespValue raise @codec.DataError {
+  while !self.released && !self.closed {
+    self.gate.wait()
+  }
+  if self.closed {
+    raise @codec.DataError::ConnectionFailed("closed")
+  }
+  @resp.RespValue::SimpleString("STALE")
+}
+
+///|
+impl @client.RedisTransport for SlowHangingTransport with fn close(self) -> Unit {
+  self.closed = true
+  self.gate.broadcast()
+}
+
+///|
+async test "DATA-01: Leader cancellation wakes followers, poisons & closes transport, and blocks stateful commands" {
+  let srv = MockRedisServer::new()
+  let safe_redis = @client.RedisClient::from_transport(
+    srv as &@client.RedisTransport,
+  )
+  // Stateful / blocking commands must be rejected on multiplexed RedisClient
+  try ignore(safe_redis.send_command([b"MULTI"])) catch {
+    @codec.DataError::ProtocolError(_) => ()
+    other => fail("expected ProtocolError for MULTI, got \{Repr(other)}")
+  } noraise {
+    _ => fail("expected ProtocolError for MULTI")
+  }
+  try ignore(safe_redis.send_command([b"BLPOP", b"q", b"0"])) catch {
+    @codec.DataError::ProtocolError(_) => ()
+    other => fail("expected ProtocolError for BLPOP, got \{Repr(other)}")
+  } noraise {
+    _ => fail("expected ProtocolError for BLPOP")
+  }
+
+  // Leader cancels mid-flight: follower MUST wake with error (no deadlock) and transport MUST close (no data bleed)
+  let slow : SlowHangingTransport = {
+    closed: false,
+    gate: @async.Cond::Cond(),
+    released: false,
+  }
+  let redis = @client.RedisClient::from_transport(
+    slow as &@client.RedisTransport,
+  )
+  let follower_failed = Ref(false)
+  @async.with_task_group(group => {
+    let leader = group.spawn(allow_failure=true, () => {
+      ignore(redis.get("k1")) catch {
+        _ => ()
+      }
+    })
+    let follower = group.spawn(allow_failure=true, () => {
+      try ignore(redis.get("k2")) catch {
+        @codec.DataError::ConnectionFailed(_) => follower_failed.val = true
+        _ => ()
+      } noraise {
+        _ => ()
+      }
+    })
+    @async.sleep(20)
+    leader.cancel()
+    let waited = @async.with_timeout_opt(500, () => {
+      ignore(follower.wait()) catch {
+        _ => ()
+      }
+    })
+    assert_true(waited is Some(_))
+  })
+  assert_true(slow.closed)
+  assert_true(follower_failed.val)
+
+  // Subsequent request on poisoned non-reconnectable transport must fail fast instead of reading stale frames
+  try ignore(redis.get("k3")) catch {
+    @codec.DataError::ConnectionFailed(_) => ()
+    other =>
+      fail("expected ConnectionFailed on poisoned client, got \{Repr(other)}")
+  } noraise {
+    _ => fail("expected ConnectionFailed on poisoned client")
+  }
+}

@@ -970,3 +970,34 @@ async test "Abandoned Body::stream_with_cleanup is cancelled when AfterHandle or
   assert_eq(r2.status, 500)
   assert_eq(map_cleanups.val, 1)
 }
+
+///|
+async test "CORE-01: strict_trailing_slash_redirect collapses leading slashes to prevent open redirect" {
+  let app = @core.App::App(
+    options=@core.AppOptions::AppOptions(strict_trailing_slash_redirect=true),
+  ).get("/users", _ctx => @http.Response::text("ok"))
+  let r_open = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="//evil.com/phish/?x=1"),
+  )
+  assert_eq(r_open.status, 308)
+  assert_eq(r_open.headers.get("location"), Some("/evil.com/phish?x=1"))
+
+  let r_slashes = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="///"),
+  )
+  assert_eq(r_slashes.status, 308)
+  assert_eq(r_slashes.headers.get("location"), Some("/"))
+
+  // Backslash and ASCII control chars (e.g. `/\evil.com/`, `/\t/evil.com/`) must NEVER emit 308 open redirect
+  let r_bs = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/\\evil.com/"),
+  )
+  assert_not_eq(r_bs.status, 308)
+  assert_eq(r_bs.headers.get("location"), None)
+
+  let r_tab = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/\t/evil.com/"),
+  )
+  assert_not_eq(r_tab.status, 308)
+  assert_eq(r_tab.headers.get("location"), None)
+}

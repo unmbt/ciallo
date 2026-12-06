@@ -38,6 +38,14 @@ extern "js" fn js_req_headers_flat(req : JsRequest) -> FixedArray[String] =
   #| }
 
 ///|
+extern "js" fn js_req_has_signal(req : JsRequest) -> Bool =
+  #| (req) => !!(req && req.signal)
+
+///|
+extern "js" fn js_req_signal(req : JsRequest) -> @js_async.AbortSignal =
+  #| (req) => req.signal
+
+///|
 extern "js" fn js_req_has_body(req : JsRequest) -> Bool =
   #| (req) => req.body != null
 
@@ -158,7 +166,10 @@ fn flatten_response_headers(resp : @http.Response) -> FixedArray[String] {
 }
 
 ///|
-fn js_request_to_webstd(js_req : JsRequest) -> @http.Request raise {
+fn js_request_to_webstd(
+  js_req : JsRequest,
+  reader_ref : Ref[@js_async.ReadableStream?],
+) -> @http.Request raise {
   let meth = @http.Method::parse(js_req_method(js_req))
   let url = js_req_url(js_req)
   let flat = js_req_headers_flat(js_req)
@@ -169,30 +180,43 @@ fn js_request_to_webstd(js_req : JsRequest) -> @http.Request raise {
     i = i + 2
   }
   let body : @http.Body = if js_req_has_body(js_req) {
-    let reader = @js_async.ReadableStream::from_js(js_req_body_stream(js_req))
+    // Lazily acquire ReadableStream reader on first chunk read so early-aborted
+    // requests (e.g. 401/429) never leak background stream readers.
+    let closed_ref : Ref[Bool] = { val: false, }
     @http.Body::Stream(
-      @http.ByteStream::ByteStream(next_chunk=() => reader.read(), cancel=_ => {
-        reader.close()
-      }),
+      @http.ByteStream::ByteStream(
+        next_chunk=() => {
+          if closed_ref.val {
+            return None
+          }
+          let reader = match reader_ref.val {
+            Some(r) => r
+            None => {
+              let r = @js_async.ReadableStream::from_js(
+                js_req_body_stream(js_req),
+              )
+              reader_ref.val = Some(r)
+              r
+            }
+          }
+          reader.read()
+        },
+        cancel=_ => {
+          closed_ref.val = true
+          match reader_ref.val {
+            Some(r) => {
+              reader_ref.val = None
+              r.close()
+            }
+            None => ()
+          }
+        },
+      ),
     )
   } else {
     @http.Body::Empty
   }
   @http.Request::Request(meth~, url~, headers~, body~)
-}
-
-///|
-fn is_safe_ip_token_js(s : String) -> Bool {
-  if s.is_empty() || s.length() > 128 {
-    return false
-  }
-  for ch in s {
-    let c = ch.to_int()
-    if c <= 32 || c >= 127 {
-      return false
-    }
-  }
-  true
 }
 
 ///|
@@ -209,7 +233,7 @@ fn normalize_forwarded_ip_js(raw : String) -> String? {
     match v.find("]") {
       Some(close_idx) if close_idx > 1 => {
         let inner = v[1:close_idx].to_owned()
-        if is_safe_ip_token_js(inner) {
+        if is_valid_ip_literal_js(inner) {
           Some(inner)
         } else {
           None
@@ -229,7 +253,7 @@ fn normalize_forwarded_ip_js(raw : String) -> String? {
       }
       None => v
     }
-    if is_safe_ip_token_js(stripped) {
+    if is_valid_ip_literal_js(stripped) {
       Some(stripped)
     } else {
       None
@@ -295,10 +319,12 @@ fn extract_js_client_ip(
   headers : @http.Headers,
   socket_addr : String,
   trust_proxy : Bool,
+  proxy_header_strategy : ProxyHeaderStrategy,
+  trusted_proxy_cidrs : Array[String],
   trusted_proxy_hops : Int32,
   real_ip_header : String?,
 ) -> String {
-  if trust_proxy {
+  if trust_proxy && is_trusted_proxy_peer_js(socket_addr, trusted_proxy_cidrs) {
     // 1. Highest priority: explicit edge/proxy real IP header (e.g. CF-Connecting-IP / Fly-Client-IP / X-Real-IP)
     match real_ip_header {
       Some(hdr_name) if !hdr_name.trim().is_empty() =>
@@ -313,50 +339,62 @@ fn extract_js_client_ip(
       _ => ()
     }
     if trusted_proxy_hops > 0 {
-      // 2. RFC 7239 Forwarded: for=... (quote-aware, right-to-left by trusted_proxy_hops).
-      //    Never fall through to X-Forwarded-For when Forwarded is present with unknown/_hidden.
-      match headers.get("forwarded") {
-        Some(fwd) => {
-          let hops = split_proxy_hops_js(fwd)
-          if !hops.is_empty() {
-            let idx = pick_trusted_hop_index_js(
-              hops.length(),
-              trusted_proxy_hops,
-            )
-            for part in split_quoted_delim_js(hops[idx], ';') {
-              match part.find("=") {
-                Some(eq_idx) =>
-                  if part[:eq_idx].trim().to_lower() == "for" {
-                    match
-                      normalize_forwarded_ip_js(part[eq_idx + 1:].to_owned()) {
-                      Some(ip) => return ip
-                      None => return socket_addr
+      let allow_forwarded = match proxy_header_strategy {
+        ForwardedOnly | ForwardedThenXForwarded => true
+        _ => false
+      }
+      let allow_x_forwarded = match proxy_header_strategy {
+        XForwardedOnly | ForwardedThenXForwarded => true
+        _ => false
+      }
+      if allow_forwarded {
+        // 2. RFC 7239 Forwarded: for=... (quote-aware, right-to-left by trusted_proxy_hops).
+        //    Never fall through to X-Forwarded-For when Forwarded is present with unknown/_hidden.
+        match headers.get("forwarded") {
+          Some(fwd) => {
+            let hops = split_proxy_hops_js(fwd)
+            if !hops.is_empty() {
+              let idx = pick_trusted_hop_index_js(
+                hops.length(),
+                trusted_proxy_hops,
+              )
+              for part in split_quoted_delim_js(hops[idx], ';') {
+                match part.find("=") {
+                  Some(eq_idx) =>
+                    if part[:eq_idx].trim().to_lower() == "for" {
+                      match
+                        normalize_forwarded_ip_js(part[eq_idx + 1:].to_owned()) {
+                        Some(ip) => return ip
+                        None => return socket_addr
+                      }
                     }
-                  }
+                  None => ()
+                }
+              }
+              return socket_addr
+            }
+          }
+          None => ()
+        }
+      }
+      if allow_x_forwarded {
+        // 3. X-Forwarded-For (right-to-left by trusted_proxy_hops, immune to spoofed leftmost hops)
+        match headers.get("x-forwarded-for") {
+          Some(xff) => {
+            let hops = split_proxy_hops_js(xff)
+            if !hops.is_empty() {
+              let idx = pick_trusted_hop_index_js(
+                hops.length(),
+                trusted_proxy_hops,
+              )
+              match normalize_forwarded_ip_js(hops[idx]) {
+                Some(ip) => return ip
                 None => ()
               }
             }
-            return socket_addr
           }
+          None => ()
         }
-        None => ()
-      }
-      // 3. X-Forwarded-For (right-to-left by trusted_proxy_hops, immune to spoofed leftmost hops)
-      match headers.get("x-forwarded-for") {
-        Some(xff) => {
-          let hops = split_proxy_hops_js(xff)
-          if !hops.is_empty() {
-            let idx = pick_trusted_hop_index_js(
-              hops.length(),
-              trusted_proxy_hops,
-            )
-            match normalize_forwarded_ip_js(hops[idx]) {
-              Some(ip) => return ip
-              None => ()
-            }
-          }
-        }
-        None => ()
       }
     }
   }
@@ -368,12 +406,19 @@ pub fn to_fetch_handler(
   app : @core.App,
   env_mapper? : (JsEnv) -> @runtime.Env,
   trust_proxy~ : Bool = false,
+  proxy_header_strategy~ : ProxyHeaderStrategy = ProxyHeaderStrategy::XForwardedOnly,
+  trusted_proxy_cidrs~ : Array[String] = [],
   trusted_proxy_hops~ : Int32 = 1,
   real_ip_header? : String,
 ) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse] {
   ignore(app.freeze())
   (js_req, js_env, js_ctx) => {
-    @js_async.Promise::from_async(() => {
+    let abort_signal : @js_async.AbortSignal? = if js_req_has_signal(js_req) {
+      Some(js_req_signal(js_req))
+    } else {
+      None
+    }
+    @js_async.Promise::from_async(abort_signal?, () => {
       let base_env = match env_mapper {
         Some(mapper) => mapper(js_env)
         None => @runtime.Env::Env()
@@ -382,7 +427,15 @@ pub fn to_fetch_handler(
         let p = @js_async.Promise::from_async(() => task())
         js_wait_until(js_ctx, p)
       })
-      let web_req = js_request_to_webstd(js_req) catch {
+      let reader_ref : Ref[@js_async.ReadableStream?] = { val: None, }
+      defer (match reader_ref.val {
+        Some(r) => {
+          reader_ref.val = None
+          r.close()
+        }
+        None => ()
+      })
+      let web_req = js_request_to_webstd(js_req, reader_ref) catch {
         _ => {
           let err_resp = @core.HttpError::BadRequest(
             "invalid request URL",
@@ -396,10 +449,16 @@ pub fn to_fetch_handler(
           )
         }
       }
+      let raw_socket_ip = js_req_remote_addr(js_req)
+      let socket_ip = normalize_forwarded_ip_js(raw_socket_ip).unwrap_or(
+        raw_socket_ip,
+      )
       let client_ip = extract_js_client_ip(
         web_req.headers,
-        js_req_remote_addr(js_req),
+        socket_ip,
         trust_proxy,
+        proxy_header_strategy,
+        trusted_proxy_cidrs,
         trusted_proxy_hops,
         real_ip_header,
       )
@@ -441,6 +500,18 @@ pub fn to_fetch_handler(
         }
       }
       let flat = flatten_response_headers(resp)
+      // ADAPT-04: Fetch API strictly forbids non-null body for 1xx/204/205/304 and HEAD
+      let is_null_body_status = (resp.status >= 100 && resp.status < 200) ||
+        resp.status == 204 ||
+        resp.status == 205 ||
+        resp.status == 304
+      if is_null_body_status || web_req.meth == @http.Method::Head {
+        match resp.body {
+          @http.Body::Stream(stream) => (stream.cancel)("null_body_status")
+          _ => ()
+        }
+        return js_make_empty_response(resp.status, flat)
+      }
       match resp.body {
         @http.Body::Empty => js_make_empty_response(resp.status, flat)
         @http.Body::Text(s) => js_make_text_response(resp.status, flat, s)
@@ -448,6 +519,10 @@ pub fn to_fetch_handler(
         @http.Body::Stream(stream) => {
           let (js_stream, writer) = @js_async.JsReadableStream::new_pipe()
           let cancelled = Ref(false)
+          // Transfer request-body reader cleanup ownership to the streaming pump so
+          // pass-through streaming responses are not prematurely closed on handler return.
+          let pump_reader = reader_ref.val
+          reader_ref.val = None
           let cancel_once = () => {
             if !cancelled.val {
               cancelled.val = true
@@ -461,6 +536,10 @@ pub fn to_fetch_handler(
             defer {
               writer.close()
               cancel_once()
+              match pump_reader {
+                Some(r) => r.close()
+                None => ()
+              }
             }
             for ;; {
               if cancelled.val {

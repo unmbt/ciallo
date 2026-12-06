@@ -156,6 +156,8 @@ extern "js" fn js_start_http_server(
   #|   const http = httpMod.default || httpMod;
   #|   const cryptoMod = await import("node:crypto");
   #|   const nodeCrypto = cryptoMod.default || cryptoMod;
+  #|   const streamMod = await import("node:stream");
+  #|   const nodeStream = streamMod.default || streamMod;
   #|   let actualPort = port;
   #|
   #|   // Minimal RFC 6455 server WebSocket framer over Node net.Socket
@@ -380,31 +382,57 @@ extern "js" fn js_start_http_server(
   #|             headers.append(k, String(v));
   #|           }
   #|         }
+  #|         const reqAbort = new AbortController();
+  #|         const onEarlyClose = () => {
+  #|           if (!nodeRes.writableEnded && !reqAbort.signal.aborted) {
+  #|             reqAbort.abort();
+  #|           }
+  #|         };
+  #|         nodeRes.on("close", onEarlyClose);
   #|         let webReq;
   #|         if (method === "GET" || method === "HEAD") {
-  #|           webReq = new Request(url, { method, headers });
+  #|           webReq = new Request(url, { method, headers, signal: reqAbort.signal });
   #|         } else {
-  #|           const reqStream = new ReadableStream({
-  #|             start(controller) {
-  #|               nodeReq.on("data", (chunk) => {
-  #|                 const bytes = chunk instanceof Uint8Array
-  #|                   ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
-  #|                   : new TextEncoder().encode(String(chunk));
-  #|                 try { controller.enqueue(bytes); } catch (_) {}
-  #|               });
-  #|               nodeReq.on("end", () => {
-  #|                 try { controller.close(); } catch (_) {}
-  #|               });
-  #|               nodeReq.on("error", (err) => {
-  #|                 try { controller.error(err); } catch (_) {}
-  #|               });
-  #|             },
-  #|           });
-  #|           webReq = new Request(url, { method, headers, body: reqStream, duplex: "half" });
+  #|           let reqStream;
+  #|           if (nodeStream && nodeStream.Readable && typeof nodeStream.Readable.toWeb === "function") {
+  #|             reqStream = nodeStream.Readable.toWeb(nodeReq);
+  #|           } else {
+  #|             nodeReq.pause();
+  #|             reqStream = new ReadableStream({
+  #|               start(controller) {
+  #|                 nodeReq.on("data", (chunk) => {
+  #|                   nodeReq.pause();
+  #|                   const bytes = chunk instanceof Uint8Array
+  #|                     ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+  #|                     : new TextEncoder().encode(String(chunk));
+  #|                   try { controller.enqueue(bytes); } catch (_) {}
+  #|                 });
+  #|                 nodeReq.on("end", () => {
+  #|                   try { controller.close(); } catch (_) {}
+  #|                 });
+  #|                 nodeReq.on("error", (err) => {
+  #|                   try { controller.error(err); } catch (_) {}
+  #|                 });
+  #|               },
+  #|               pull() {
+  #|                 nodeReq.resume();
+  #|               },
+  #|               cancel() {
+  #|                 nodeReq.destroy();
+  #|               },
+  #|             });
+  #|           }
+  #|           webReq = new Request(url, { method, headers, body: reqStream, duplex: "half", signal: reqAbort.signal });
   #|         }
   #|         const remoteAddr = nodeReq.socket && nodeReq.socket.remoteAddress ? String(nodeReq.socket.remoteAddress) : "";
   #|         if (remoteAddr) webReq.__cialloRemoteAddr = remoteAddr;
-  #|         const webResp = await handler(webReq, getEnv(), makeExecCtx());
+  #|         let webResp;
+  #|         try {
+  #|           webResp = await handler(webReq, getEnv(), makeExecCtx());
+  #|         } finally {
+  #|           nodeRes.off("close", onEarlyClose);
+  #|         }
+  #|         if (nodeRes.writableEnded || nodeRes.destroyed) return;
   #|         const outHeaders = {};
   #|         webResp.headers.forEach((v, k) => {
   #|           if (k.toLowerCase() !== "set-cookie") {
@@ -458,6 +486,7 @@ extern "js" fn js_start_http_server(
   #|         }
   #|         if (!nodeRes.writableEnded) nodeRes.end();
   #|       } catch (err) {
+  #|         if (nodeRes.writableEnded || nodeRes.destroyed) return;
   #|         if (!nodeRes.headersSent) {
   #|           nodeRes.writeHead(500, { "content-type": "text/plain" });
   #|         }
@@ -591,6 +620,8 @@ pub(all) struct JsServeOptions {
   host : String
   port : Int32
   trust_proxy : Bool
+  proxy_header_strategy : ProxyHeaderStrategy
+  trusted_proxy_cidrs : Array[String]
   trusted_proxy_hops : Int32
   real_ip_header : String?
   install_signal_handlers : Bool
@@ -602,6 +633,8 @@ pub fn JsServeOptions::JsServeOptions(
   host~ : String = "127.0.0.1",
   port~ : Int32 = 8080,
   trust_proxy~ : Bool = false,
+  proxy_header_strategy~ : ProxyHeaderStrategy = ProxyHeaderStrategy::XForwardedOnly,
+  trusted_proxy_cidrs~ : Array[String] = [],
   trusted_proxy_hops~ : Int32 = 1,
   real_ip_header? : String,
   install_signal_handlers~ : Bool = false,
@@ -611,6 +644,8 @@ pub fn JsServeOptions::JsServeOptions(
     host,
     port,
     trust_proxy,
+    proxy_header_strategy,
+    trusted_proxy_cidrs,
     trusted_proxy_hops,
     real_ip_header,
     install_signal_handlers,
@@ -629,6 +664,8 @@ pub async fn serve(
   env_mapper? : (JsEnv) -> @runtime.Env,
   on_listen? : (Int32) -> Unit,
   trust_proxy~ : Bool = false,
+  proxy_header_strategy~ : ProxyHeaderStrategy = ProxyHeaderStrategy::XForwardedOnly,
+  trusted_proxy_cidrs~ : Array[String] = [],
   trusted_proxy_hops~ : Int32 = 1,
   real_ip_header? : String,
   install_signal_handlers~ : Bool = false,
@@ -646,6 +683,14 @@ pub async fn serve(
   let eff_trust_proxy = match options {
     Some(o) => o.trust_proxy
     None => trust_proxy
+  }
+  let eff_proxy_strategy = match options {
+    Some(o) => o.proxy_header_strategy
+    None => proxy_header_strategy
+  }
+  let eff_trusted_cidrs = match options {
+    Some(o) => o.trusted_proxy_cidrs
+    None => trusted_proxy_cidrs
   }
   let eff_trusted_hops = match options {
     Some(o) => o.trusted_proxy_hops
@@ -696,6 +741,8 @@ pub async fn serve(
     app,
     env_mapper?,
     trust_proxy=eff_trust_proxy,
+    proxy_header_strategy=eff_proxy_strategy,
+    trusted_proxy_cidrs=eff_trusted_cidrs,
     trusted_proxy_hops=eff_trusted_hops,
     real_ip_header?=eff_real_ip_header,
   )

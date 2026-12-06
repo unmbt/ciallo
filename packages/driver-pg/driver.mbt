@@ -277,6 +277,11 @@ pub async fn PgConnection::run_extended(
   if self.closed {
     raise @codec.DataError::ConnectionFailed("PostgreSQL connection is closed")
   }
+  if !self.wire_synced {
+    raise @codec.DataError::ConnectionFailed(
+      "PostgreSQL connection wire protocol is desynchronized",
+    )
+  }
   let encoded_params : Array[Bytes?] = params.map(@proto.encode_sql_param)
   let cached = self.stmt_cache.get(sql)
   let frames : Array[Bytes] = []
@@ -432,24 +437,33 @@ pub async fn PgConnection::run_extended(
 }
 
 ///|
-/// Runs a simple SQL command (e.g., `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`).
-pub async fn PgConnection::run_simple(
+/// Runs a simple SQL command and returns the `CommandComplete` tag (e.g. `"COMMIT"`, `"ROLLBACK"`).
+async fn PgConnection::run_simple_tag(
   self : PgConnection,
   sql : String,
-) -> Unit raise @codec.DataError {
+) -> String raise @codec.DataError {
   if self.closed {
     raise @codec.DataError::ConnectionFailed("PostgreSQL connection is closed")
   }
+  if !self.wire_synced {
+    raise @codec.DataError::ConnectionFailed(
+      "PostgreSQL connection wire protocol is desynchronized",
+    )
+  }
+  self.wire_synced = false
   self.transport.write_all(@proto.encode_simple_query(sql))
   let mut first_err : @codec.DataError? = None
+  let mut last_tag = ""
   for ;; {
     match self.recv_message() {
+      @proto.BackendMessage::CommandComplete(tag) => last_tag = tag
       @proto.BackendMessage::ErrorResponse(err) =>
         if first_err is None {
           first_err = Some(@proto.map_pg_error(err))
         }
       @proto.BackendMessage::ReadyForQuery(status~) => {
         self.tx_status = status
+        self.wire_synced = true
         break
       }
       _ => ()
@@ -457,8 +471,17 @@ pub async fn PgConnection::run_simple(
   }
   match first_err {
     Some(err) => raise err
-    None => ()
+    None => last_tag
   }
+}
+
+///|
+/// Runs a simple SQL command (e.g., `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`).
+pub async fn PgConnection::run_simple(
+  self : PgConnection,
+  sql : String,
+) -> Unit raise @codec.DataError {
+  ignore(self.run_simple_tag(sql))
 }
 
 ///|
@@ -486,8 +509,6 @@ pub struct PgDriver {
   priv config : PgConfig
   priv connector : PgConnector
   priv pool : @pool.Pool[PgConnection]
-  priv mut active_txs : Int32
-  priv tx_cond : @async.Cond
 }
 
 ///|
@@ -543,44 +564,7 @@ pub fn PgDriver::with_connector(
     },
     close=conn => conn.close(),
   )
-  { config, connector, pool, active_txs: 0, tx_cond: @async.Cond::Cond(), }
-}
-
-///|
-async fn PgDriver::acquire_tx_slot(
-  self : PgDriver,
-) -> Unit raise @codec.DataError {
-  let limit = self.config.pool.max_connections
-  if limit <= 0 {
-    self.active_txs += 1
-    return
-  }
-  if self.active_txs < limit {
-    self.active_txs += 1
-    return
-  }
-  let got = @async.with_timeout_opt(self.config.pool.acquire_timeout_ms, () => {
-    while self.active_txs >= limit {
-      self.tx_cond.wait()
-    }
-  }) catch {
-    err => raise coerce_pg_data_error(err)
-  }
-  match got {
-    Some(_) => self.active_txs += 1
-    None =>
-      raise @codec.DataError::PoolExhausted(
-        timeout_ms=self.config.pool.acquire_timeout_ms,
-      )
-  }
-}
-
-///|
-fn PgDriver::release_tx_slot(self : PgDriver) -> Unit {
-  if self.active_txs > 0 {
-    self.active_txs -= 1
-  }
-  self.tx_cond.signal()
+  { config, connector, pool, }
 }
 
 ///|
@@ -638,7 +622,7 @@ async fn PgDriver::exec_pooled(
 ///|
 priv struct PgTx {
   driver : PgDriver
-  conn : PgConnection
+  lease : @pool.Lease[PgConnection]
   mut closed : Bool
 }
 
@@ -654,13 +638,15 @@ impl @driver.SqlTx for PgTx with fn query_rows(self, sql, params) -> Array[
   if self.closed {
     raise @codec.DataError::TxAlreadyClosed
   }
+  let conn = self.lease.conn()
   let completed = Ref(false)
-  defer (if !completed.val && !self.conn.wire_synced {
-    @async.protect_from_cancel(() => self.driver.fire_cancel(self.conn)) catch {
+  defer (if !completed.val && !conn.wire_synced {
+    self.lease.mark_tainted()
+    @async.protect_from_cancel(() => self.driver.fire_cancel(conn)) catch {
       _ => ()
     }
   })
-  let (rows, _) = self.conn.run_extended(sql, params)
+  let (rows, _) = conn.run_extended(sql, params)
   completed.val = true
   rows
 }
@@ -670,13 +656,15 @@ impl @driver.SqlTx for PgTx with fn execute(self, sql, params) -> @driver.ExecRe
   if self.closed {
     raise @codec.DataError::TxAlreadyClosed
   }
+  let conn = self.lease.conn()
   let completed = Ref(false)
-  defer (if !completed.val && !self.conn.wire_synced {
-    @async.protect_from_cancel(() => self.driver.fire_cancel(self.conn)) catch {
+  defer (if !completed.val && !conn.wire_synced {
+    self.lease.mark_tainted()
+    @async.protect_from_cancel(() => self.driver.fire_cancel(conn)) catch {
       _ => ()
     }
   })
-  let (_, affected) = self.conn.run_extended(sql, params)
+  let (_, affected) = conn.run_extended(sql, params)
   completed.val = true
   @driver.ExecResult::ExecResult(rows_affected=affected)
 }
@@ -687,7 +675,7 @@ impl @driver.SqlTx for PgTx with fn savepoint(self, name) -> Unit raise @codec.D
     raise @codec.DataError::TxAlreadyClosed
   }
   let safe = validate_pg_ident(name)
-  self.conn.run_simple("SAVEPOINT \{safe}")
+  self.lease.conn().run_simple("SAVEPOINT \{safe}")
 }
 
 ///|
@@ -696,7 +684,7 @@ impl @driver.SqlTx for PgTx with fn release_savepoint(self, name) -> Unit raise 
     raise @codec.DataError::TxAlreadyClosed
   }
   let safe = validate_pg_ident(name)
-  self.conn.run_simple("RELEASE SAVEPOINT \{safe}")
+  self.lease.conn().run_simple("RELEASE SAVEPOINT \{safe}")
 }
 
 ///|
@@ -705,7 +693,7 @@ impl @driver.SqlTx for PgTx with fn rollback_to_savepoint(self, name) -> Unit ra
     raise @codec.DataError::TxAlreadyClosed
   }
   let safe = validate_pg_ident(name)
-  self.conn.run_simple("ROLLBACK TO SAVEPOINT \{safe}")
+  self.lease.conn().run_simple("ROLLBACK TO SAVEPOINT \{safe}")
 }
 
 ///|
@@ -714,13 +702,45 @@ impl @driver.SqlTx for PgTx with fn commit(self) -> Unit raise @codec.DataError 
     raise @codec.DataError::TxAlreadyClosed
   }
   self.closed = true
+  let conn = self.lease.conn()
   defer {
-    @async.protect_from_cancel(() => self.conn.close()) catch {
+    let was_cancelled = @async.is_being_cancelled()
+    if was_cancelled ||
+      !conn.wire_synced ||
+      conn.closed ||
+      conn.tx_status != b'I' {
+      self.lease.mark_tainted()
+    }
+    @async.protect_from_cancel(() => {
+      self.driver.pool.release(self.lease, skip_replenish=was_cancelled)
+    }) catch {
       _ => ()
     }
-    self.driver.release_tx_slot()
   }
-  self.conn.run_simple("COMMIT")
+  // DATA-03: Fail fast if wire is desynchronized or closed before attempting COMMIT
+  if !conn.wire_synced || conn.closed {
+    self.lease.mark_tainted()
+    raise @codec.DataError::ConnectionFailed(
+      "cannot commit PostgreSQL transaction: connection wire protocol is desynchronized or closed",
+    )
+  }
+  // DATA-03: Never allow silent false-success commit when PostgreSQL is in 25P02 aborted state
+  if conn.tx_status == b'E' {
+    ignore(conn.run_simple_tag("ROLLBACK")) catch {
+      _ => self.lease.mark_tainted()
+    }
+    raise @codec.DataError::BackendError(
+      code="25P02",
+      message="cannot commit aborted PostgreSQL transaction (current transaction is aborted, rolled back)",
+    )
+  }
+  let tag = conn.run_simple_tag("COMMIT")
+  if tag.to_upper().has_prefix("ROLLBACK") {
+    raise @codec.DataError::BackendError(
+      code="25P02",
+      message="PostgreSQL rolled back aborted transaction on COMMIT",
+    )
+  }
 }
 
 ///|
@@ -729,13 +749,26 @@ impl @driver.SqlTx for PgTx with fn rollback(self) -> Unit raise @codec.DataErro
     return
   }
   self.closed = true
+  let conn = self.lease.conn()
   defer {
-    @async.protect_from_cancel(() => self.conn.close()) catch {
+    let was_cancelled = @async.is_being_cancelled()
+    if was_cancelled ||
+      !conn.wire_synced ||
+      conn.closed ||
+      conn.tx_status != b'I' {
+      self.lease.mark_tainted()
+    }
+    @async.protect_from_cancel(() => {
+      self.driver.pool.release(self.lease, skip_replenish=was_cancelled)
+    }) catch {
       _ => ()
     }
-    self.driver.release_tx_slot()
   }
-  self.conn.run_simple("ROLLBACK")
+  if !conn.wire_synced || conn.closed {
+    self.lease.mark_tainted()
+    return
+  }
+  conn.run_simple("ROLLBACK")
 }
 
 ///|
@@ -758,19 +791,26 @@ pub impl @driver.SqlDriver for PgDriver with fn execute(self, sql, params) -> @d
 }
 
 ///|
+/// DATA-03: Leases a pooled connection from `self.pool` so transactions reuse
+/// TCP+TLS+SCRAM handshakes and prepared statements while honoring `max_connections`.
 pub impl @driver.SqlDriver for PgDriver with fn begin_tx(self) -> &@driver.SqlTx raise @codec.DataError {
-  self.acquire_tx_slot()
-  errdefer self.release_tx_slot()
-  let transport = (self.connector.open)(self.config)
-  let conn = {
-    errdefer (@async.protect_from_cancel(() => transport.close()) catch {
-      _ => ()
-    })
-    PgConnection::handshake(transport, self.config)
+  let lease = self.pool.acquire() catch {
+    err => raise coerce_pg_data_error(err)
   }
-  errdefer (@async.protect_from_cancel(() => conn.close()) catch { _ => () })
+  let conn = lease.conn()
+  let handed_off = Ref(false)
+  defer (if !handed_off.val {
+    let was_cancelled = @async.is_being_cancelled()
+    lease.mark_tainted()
+    @async.protect_from_cancel(() => {
+      self.pool.release(lease, skip_replenish=was_cancelled)
+    }) catch {
+      _ => ()
+    }
+  })
   conn.run_simple("BEGIN")
-  let tx : PgTx = { driver: self, conn, closed: false, }
+  handed_off.val = true
+  let tx : PgTx = { driver: self, lease, closed: false, }
   tx as &@driver.SqlTx
 }
 
@@ -790,7 +830,11 @@ pub impl @driver.SqlDriver for PgDriver with fn acquire_advisory_lock(
     PgConnection::handshake(transport, self.config)
   }
   errdefer (@async.protect_from_cancel(() => conn.close()) catch { _ => () })
-  ignore(conn.run_extended("SELECT pg_advisory_lock(\{lock_id})", []))
+  ignore(
+    conn.run_extended("SELECT pg_advisory_lock($1::bigint)", [
+      @orm_schema.SqlValue::Int64(lock_id),
+    ]),
+  )
   let released = Ref(false)
   () => {
     if released.val {
@@ -799,7 +843,11 @@ pub impl @driver.SqlDriver for PgDriver with fn acquire_advisory_lock(
     released.val = true
     @async.protect_from_cancel(() => {
       defer (@async.protect_from_cancel(() => conn.close()) catch { _ => () })
-      ignore(conn.run_extended("SELECT pg_advisory_unlock(\{lock_id})", [])) catch {
+      ignore(
+        conn.run_extended("SELECT pg_advisory_unlock($1::bigint)", [
+          @orm_schema.SqlValue::Int64(lock_id),
+        ]),
+      ) catch {
         _ => ()
       }
     }) catch {

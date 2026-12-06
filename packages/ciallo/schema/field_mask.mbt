@@ -304,14 +304,12 @@ pub fn project_json(
         }
         other => other
       }
-    Union(variants~, ..) => {
-      for variant in variants {
-        if validate_json(value, variant).is_empty() {
-          return project_json(value, variant, mask)
-        }
+    Union(variants~, discriminator~, ..) =>
+      match
+        select_union_variant_for_normalization(value, variants, discriminator) {
+        Some(selected) => project_json(value, selected, mask)
+        None => normalize_json(value, schema)
       }
-      normalize_json(value, schema)
-    }
     _ => normalize_json(value, schema)
   }
 }

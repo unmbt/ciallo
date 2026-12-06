@@ -24,12 +24,48 @@ fn is_internal_loopback_url(url : @url.Url) -> Bool {
 }
 
 ///|
+
+///|
+fn is_hop_by_hop_or_unsafe_loopback_header(name : String) -> Bool {
+  match name.to_lower() {
+    "accept-encoding"
+    | "host"
+    | "content-length"
+    | "transfer-encoding"
+    | "connection"
+    | "keep-alive"
+    | "upgrade"
+    | "te"
+    | "proxy-connection"
+    | "proxy-authorization" => true
+    _ => false
+  }
+}
+
+///|
+fn merge_loopback_cookies(
+  resp : @http.Response,
+  collected : Array[@http.Cookie],
+) -> @http.Response {
+  if collected.is_empty() {
+    return resp
+  }
+  let merged = resp.cookies.copy()
+  for c in collected {
+    if !merged.contains(c) {
+      merged.push(c)
+    }
+  }
+  { ..resp, cookies: merged, }
+}
+
+///|
 fn build_render_context(
   app_ctx : @core.Context,
   parent_req : @http.Request,
   max_loopback_depth : Int32,
   reset_depth~ : Bool = false,
-) -> SsrRenderContext {
+) -> (SsrRenderContext, Array[@http.Cookie]) {
   let depth = if reset_depth {
     0
   } else {
@@ -45,6 +81,7 @@ fn build_render_context(
   } else {
     app_ctx.env()
   }
+  let collected_cookies : Array[@http.Cookie] = []
   let loopback_fetch : async (@http.Request) -> @http.Response raise SsrError = sub_req => {
     if !is_internal_loopback_url(sub_req.url) {
       raise SsrError::UpstreamFailure(
@@ -55,7 +92,14 @@ fn build_render_context(
       raise SsrError::LoopbackDepthExceeded(max_depth=max_loopback_depth)
     }
     let next_depth = depth + 1
-    let headers = sub_req.headers.clone()
+    // SSR-01: Strip accept-encoding & hop-by-hop/framing headers so internal routes never
+    // return compressed bytes or mismatched Content-Length/Host to in-process SSR engines.
+    let headers = @http.Headers::Headers()
+    for pair in sub_req.headers.entries() {
+      if !is_hop_by_hop_or_unsafe_loopback_header(pair.0) {
+        headers.append(pair.0, pair.1)
+      }
+    }
     headers.set(LOOPBACK_DEPTH_HEADER, next_depth.to_string())
     if !headers.has("cookie") {
       let all_cookies = parent_req.headers.get_all("cookie")
@@ -94,14 +138,26 @@ fn build_render_context(
       body: sub_req.body,
     }
     let child_env = base_env.with_binding(loopback_depth_key, next_depth)
-    app_ctx
-    .app()
-    .fetch(internal_req, env=child_env, exec_ctx=app_ctx.exec_ctx()) catch {
-      err =>
-        raise SsrError::UpstreamFailure(
-          "in-process loopback fetch failed: \{err}",
-        )
+    let sub_resp = app_ctx
+      .app()
+      .fetch(internal_req, env=child_env, exec_ctx=app_ctx.exec_ctx()) catch {
+        err =>
+          raise SsrError::UpstreamFailure(
+            "in-process loopback fetch failed: \{err}",
+          )
+      }
+    // SSR-01: Propagate Set-Cookie headers / structured cookies emitted by internal API calls
+    // (e.g., single-use refresh token rotation) back to the outer SSR HTML response.
+    for c in sub_resp.cookies {
+      collected_cookies.push(c)
     }
+    for raw_sc in sub_resp.headers.get_all("set-cookie") {
+      match @http.Cookie::parse_set_cookie(raw_sc) {
+        Some(c) => collected_cookies.push(c)
+        None => ()
+      }
+    }
+    sub_resp
   }
-  { app_ctx, loopback_fetch, }
+  ({ app_ctx, loopback_fetch, }, collected_cookies)
 }

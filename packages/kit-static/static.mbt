@@ -120,6 +120,46 @@ fn strip_mount_prefix(normalized_path : String, prefix : String) -> String? {
 }
 
 ///|
+fn raw_path_matches_prefix(raw_path : String, prefix : String) -> Bool {
+  if prefix == "/" {
+    return true
+  }
+  raw_path == prefix || raw_path.has_prefix("\{prefix}/")
+}
+
+///|
+fn last_segment_has_extension(path : String) -> Bool {
+  let len = path.length()
+  let mut i = len - 1
+  while i >= 0 {
+    let cu = path.code_unit_at(i)
+    if cu == '/' {
+      return false
+    }
+    if cu == '.' {
+      // Treat hidden dotfile without extension as no extension; `.js`, `.css`, `.png` etc. have extension
+      return i > 0 && path.code_unit_at(i - 1) != '/' && i < len - 1
+    }
+    i = i - 1
+  }
+  false
+}
+
+///|
+fn accepts_html_fallback(req : @http.Request) -> Bool {
+  match req.headers.get("accept") {
+    None => true
+    Some(raw) => {
+      let lower = raw.to_lower()
+      lower.is_empty() ||
+      lower.contains("text/html") ||
+      lower.contains("*/*") ||
+      lower.contains("text/*")
+    }
+  }
+}
+
+///|
 /// Attempts to serve a `GET`/`HEAD` request from `source` according to `options`.
 /// Returns `None` when the method is not `GET`/`HEAD`, the path does not match `prefix`,
 /// or no asset exists (allowing downstream API routes to handle the request).
@@ -129,10 +169,25 @@ pub async fn serve_static_request(
   source : &AssetSource,
   options~ : StaticOptions = StaticOptions::StaticOptions(),
 ) -> @http.Response? {
+  serve_static_request_internal(req, source, options, include_fallback=true)
+}
+
+///|
+async fn serve_static_request_internal(
+  req : @http.Request,
+  source : &AssetSource,
+  options : StaticOptions,
+  include_fallback~ : Bool,
+) -> @http.Response? {
   if req.meth != @http.Method::Get && req.meth != @http.Method::Head {
     return None
   }
   let raw_path = req.url.path
+  // KIT-04: Match mount prefix BEFORE global path validation so unrelated API routes
+  // are never blocked by static path normalization rules.
+  if !raw_path_matches_prefix(raw_path, options.prefix) {
+    return None
+  }
   let normalized = match @vfs.safe_normalize_path(raw_path[:]) {
     Some(p) => p
     None =>
@@ -158,7 +213,7 @@ pub async fn serve_static_request(
       _ => ()
     }
   }
-  if asset is None {
+  if asset is None && include_fallback {
     match options.fallback_file {
       Some(fb) =>
         match @vfs.safe_normalize_path(fb[:]) {
@@ -184,7 +239,9 @@ pub async fn serve_static_request(
 }
 
 ///|
-/// `CapabilityBundle` mounting static asset serving onto Stage 1 (`on_request`).
+/// `CapabilityBundle` mounting static asset serving onto Stage 1 (`on_request`)
+/// and (when `fallback_file` is configured) SPA fallback onto `App::fallback`
+/// so API routes are NEVER shadowed by SPA HTML fallback.
 pub struct StaticBundle {
   source : &AssetSource
   options : StaticOptions
@@ -207,7 +264,55 @@ pub impl @core.CapabilityBundle for StaticBundle with fn meta(_self) -> @core.Pl
 pub impl @core.CapabilityBundle for StaticBundle with fn install(self, app) -> Unit raise @core.AppBuildError {
   let source = self.source
   let options = self.options
+  // Stage 1: serve real static assets & directory index only (never swallow API routes!)
   ignore(
-    app.on_request(ctx => serve_static_request(ctx.request(), source, options~)),
+    app.on_request(ctx => {
+      serve_static_request_internal(
+        ctx.request(),
+        source,
+        options,
+        include_fallback=false,
+      )
+    }),
   )
+  // Stage 5 fallback: serve SPA fallback_file ONLY for unmatched HTML navigation requests under prefix
+  match options.fallback_file {
+    Some(fb) =>
+      ignore(
+        app.fallback(ctx => {
+          let req = ctx.request()
+          if (req.meth == @http.Method::Get || req.meth == @http.Method::Head) &&
+            raw_path_matches_prefix(req.url.path, options.prefix) &&
+            accepts_html_fallback(req) {
+            match @vfs.safe_normalize_path(req.url.path[:]) {
+              Some(norm_path) =>
+                if !last_segment_has_extension(norm_path) {
+                  match @vfs.safe_normalize_path(fb[:]) {
+                    Some(fb_norm) =>
+                      match source.load_asset(fb_norm) {
+                        Some(found) =>
+                          return @vfs.serve_embedded_asset(
+                            req,
+                            found,
+                            default_cache_control=options.cache_control,
+                            immutable_prefixes=options.immutable_prefixes,
+                            precompressed=options.precompressed,
+                          )
+                        None => ()
+                      }
+                    None => ()
+                  }
+                }
+              None =>
+                return @http.Response::text(
+                  "invalid static asset path",
+                  status=400,
+                )
+            }
+          }
+          raise @core.HttpError::not_found("Route not found: \{req.url.path}")
+        }),
+      )
+    None => ()
+  }
 }

@@ -365,3 +365,68 @@ async test "JS serve() runs Lifecycle::run_background() tasks and stops cleanly 
   assert_true(ticks.val >= 1)
   srv.close(shutdown_timeout_ms=1000)
 }
+
+///|
+extern "js" fn js_fetch_with_abort_after(
+  url : String,
+  delay_ms : Int32,
+) -> @js_async.Promise[Bool] =
+  #| async (url, delayMs) => {
+  #|   const ac = new AbortController();
+  #|   setTimeout(() => ac.abort(), delayMs);
+  #|   try {
+  #|     await fetch(url, { signal: ac.signal });
+  #|     return false;
+  #|   } catch (_) {
+  #|     return true;
+  #|   }
+  #| }
+
+///|
+extern "js" fn js_fetch_status(
+  url : String,
+  meth : String,
+) -> @js_async.Promise[Int32] =
+  #| async (url, meth) => {
+  #|   const r = await fetch(url, { method: meth });
+  #|   return r.status | 0;
+  #| }
+
+///|
+async test "ADAPT-03 & ADAPT-04: JS 204/304/HEAD null-body guard, signal abort propagation, and XForwardedOnly default" {
+  let cancelled = Ref(false)
+  let app = @core.App::App()
+    .get("/no-content", _ctx => @http.Response::text("", status=204))
+    .get("/not-modified", _ctx => @http.Response::text("", status=304))
+    .get("/hello", _ctx => @http.Response::text("hello"))
+    .get("/slow", _ctx => {
+      defer (if @async.is_being_cancelled() { cancelled.val = true })
+      @async.sleep(5000)
+      @http.Response::text("done")
+    })
+    .get("/ip", ctx => {
+      @http.Response::text(ctx.get(@core.remote_addr_key).unwrap_or("none"))
+    })
+  let srv = @ciallo_js.serve(
+    app,
+    options=@ciallo_js.JsServeOptions::JsServeOptions(
+      host="127.0.0.1",
+      port=0,
+      trust_proxy=true,
+      trusted_proxy_cidrs=["127.0.0.0/8", "::1/128"],
+    ),
+  )
+  let base = "http://127.0.0.1:\{srv.port()}"
+  // 204, 304, and HEAD must not throw TypeError in Web Fetch Response constructor
+  assert_eq(js_fetch_status("\{base}/no-content", "GET").wait(), 204)
+  assert_eq(js_fetch_status("\{base}/not-modified", "GET").wait(), 304)
+  assert_eq(js_fetch_status("\{base}/hello", "HEAD").wait(), 200)
+
+  // Client abort propagates cancellation into App::fetch coroutine
+  let aborted = js_fetch_with_abort_after("\{base}/slow", 30).wait()
+  assert_true(aborted)
+  @async.sleep(50)
+  assert_true(cancelled.val)
+
+  srv.close(shutdown_timeout_ms=1000)
+}

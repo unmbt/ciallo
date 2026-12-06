@@ -4,9 +4,9 @@
 pub fn outbox_table_ddl(dialect : @dialect.DialectKind) -> String {
   match dialect {
     Postgres =>
-      "CREATE TABLE IF NOT EXISTS _ciallo_outbox (id TEXT PRIMARY KEY, queue TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', available_at_ms BIGINT NOT NULL DEFAULT 0, locked_at_ms BIGINT, created_at_ms BIGINT NOT NULL);\nCREATE INDEX IF NOT EXISTS idx_ciallo_outbox_poll ON _ciallo_outbox (status, available_at_ms, created_at_ms);"
+      "CREATE TABLE IF NOT EXISTS _ciallo_outbox (id TEXT PRIMARY KEY, queue TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', available_at_ms BIGINT NOT NULL DEFAULT 0, locked_at_ms BIGINT, created_at_ms BIGINT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 5, last_error TEXT);\nCREATE INDEX IF NOT EXISTS idx_ciallo_outbox_poll ON _ciallo_outbox (status, available_at_ms, created_at_ms);"
     _ =>
-      "CREATE TABLE IF NOT EXISTS _ciallo_outbox (id TEXT PRIMARY KEY, queue TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', available_at_ms INTEGER NOT NULL DEFAULT 0, locked_at_ms INTEGER, created_at_ms INTEGER NOT NULL);\nCREATE INDEX IF NOT EXISTS idx_ciallo_outbox_poll ON _ciallo_outbox (status, available_at_ms, created_at_ms);"
+      "CREATE TABLE IF NOT EXISTS _ciallo_outbox (id TEXT PRIMARY KEY, queue TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', available_at_ms INTEGER NOT NULL DEFAULT 0, locked_at_ms INTEGER, created_at_ms INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 5, last_error TEXT);\nCREATE INDEX IF NOT EXISTS idx_ciallo_outbox_poll ON _ciallo_outbox (status, available_at_ms, created_at_ms);"
   }
 }
 
@@ -31,12 +31,16 @@ pub struct OutboxQueue {
   clock : &@runtime.Clock
   id_gen : @id.UuidV7Generator
   lease_timeout_ms : Int64
+  max_attempts : Int32
+  base_backoff_ms : Int64
 }
 
 ///|
 pub fn OutboxQueue::OutboxQueue(
   clock~ : &@runtime.Clock = @runtime.SystemClock::SystemClock(),
   lease_timeout_ms~ : Int64 = 300_000L,
+  max_attempts~ : Int32 = 5,
+  base_backoff_ms~ : Int64 = 1_000L,
 ) -> OutboxQueue {
   {
     clock,
@@ -45,6 +49,16 @@ pub fn OutboxQueue::OutboxQueue(
       lease_timeout_ms
     } else {
       300_000L
+    },
+    max_attempts: if max_attempts > 0 {
+      max_attempts
+    } else {
+      5
+    },
+    base_backoff_ms: if base_backoff_ms > 0L {
+      base_backoff_ms
+    } else {
+      1_000L
     },
   }
 }
@@ -57,16 +71,21 @@ pub async fn[E : @driver.SqlExecutor] OutboxQueue::enqueue_in_tx(
   queue~ : String,
   payload~ : Json,
   delay_ms~ : Int64 = 0L,
+  max_attempts? : Int32,
   loc~ : SourceLoc,
 ) -> String raise QueueError {
   let now = self.clock.now_ms()
   let id = self.id_gen.next().to_string()
   let avail = if delay_ms > 0L { now + delay_ms } else { now }
+  let eff_max = match max_attempts {
+    Some(m) if m > 0 => m
+    _ => self.max_attempts
+  }
   let sql = match exec.dialect() {
     Postgres =>
-      "INSERT INTO _ciallo_outbox (id, queue, payload, status, available_at_ms, created_at_ms) VALUES ($1, $2, $3, 'PENDING', $4, $5)"
+      "INSERT INTO _ciallo_outbox (id, queue, payload, status, available_at_ms, created_at_ms, attempts, max_attempts) VALUES ($1, $2, $3, 'PENDING', $4, $5, 0, $6)"
     _ =>
-      "INSERT INTO _ciallo_outbox (id, queue, payload, status, available_at_ms, created_at_ms) VALUES (?, ?, ?, 'PENDING', ?, ?)"
+      "INSERT INTO _ciallo_outbox (id, queue, payload, status, available_at_ms, created_at_ms, attempts, max_attempts) VALUES (?, ?, ?, 'PENDING', ?, ?, 0, ?)"
   }
   let _ = exec.exec_mutate(
     sql,
@@ -76,6 +95,7 @@ pub async fn[E : @driver.SqlExecutor] OutboxQueue::enqueue_in_tx(
       @orm_schema.SqlValue::Text(payload.stringify()),
       @orm_schema.SqlValue::Int64(avail),
       @orm_schema.SqlValue::Int64(now),
+      @orm_schema.SqlValue::Int32(eff_max),
     ],
     loc,
   ) catch {
@@ -101,9 +121,9 @@ pub async fn OutboxQueue::poll_and_dispatch(
   let safe_limit = if limit > 0 { limit } else { 1 }
   let claim_sql = match db.dialect() {
     Postgres =>
-      "UPDATE _ciallo_outbox SET status = 'PROCESSING', locked_at_ms = $1 WHERE id IN (SELECT id FROM _ciallo_outbox WHERE (status = 'PENDING' AND available_at_ms <= $1) OR (status = 'PROCESSING' AND locked_at_ms <= $2) ORDER BY created_at_ms ASC LIMIT $3 FOR UPDATE SKIP LOCKED) RETURNING id, queue, payload, status, created_at_ms"
+      "UPDATE _ciallo_outbox SET status = 'PROCESSING', locked_at_ms = $1, attempts = attempts + 1 WHERE id IN (SELECT id FROM _ciallo_outbox WHERE (status = 'PENDING' AND available_at_ms <= $1) OR (status = 'PROCESSING' AND locked_at_ms <= $2) ORDER BY created_at_ms ASC LIMIT $3 FOR UPDATE SKIP LOCKED) RETURNING id, queue, payload, status, created_at_ms, attempts, max_attempts"
     _ =>
-      "UPDATE _ciallo_outbox SET status = 'PROCESSING', locked_at_ms = ? WHERE id IN (SELECT id FROM _ciallo_outbox WHERE (status = 'PENDING' AND available_at_ms <= ?) OR (status = 'PROCESSING' AND locked_at_ms <= ?) ORDER BY created_at_ms ASC LIMIT ?) RETURNING id, queue, payload, status, created_at_ms"
+      "UPDATE _ciallo_outbox SET status = 'PROCESSING', locked_at_ms = ?, attempts = attempts + 1 WHERE id IN (SELECT id FROM _ciallo_outbox WHERE (status = 'PENDING' AND available_at_ms <= ?) OR (status = 'PROCESSING' AND locked_at_ms <= ?) ORDER BY created_at_ms ASC LIMIT ?) RETURNING id, queue, payload, status, created_at_ms, attempts, max_attempts"
   }
   let claim_params : Array[@orm_schema.SqlValue] = match db.dialect() {
     Postgres =>
@@ -125,15 +145,33 @@ pub async fn OutboxQueue::poll_and_dispatch(
   }
   let done_sql = match db.dialect() {
     Postgres =>
-      "UPDATE _ciallo_outbox SET status = 'DISPATCHED', locked_at_ms = NULL WHERE id = $1"
+      "UPDATE _ciallo_outbox SET status = 'DISPATCHED', locked_at_ms = NULL WHERE id = $1 AND status = 'PROCESSING' AND locked_at_ms = $2"
     _ =>
-      "UPDATE _ciallo_outbox SET status = 'DISPATCHED', locked_at_ms = NULL WHERE id = ?"
+      "UPDATE _ciallo_outbox SET status = 'DISPATCHED', locked_at_ms = NULL WHERE id = ? AND status = 'PROCESSING' AND locked_at_ms = ?"
   }
   let release_sql = match db.dialect() {
     Postgres =>
-      "UPDATE _ciallo_outbox SET status = 'PENDING', locked_at_ms = NULL WHERE id = $1"
+      "UPDATE _ciallo_outbox SET status = 'PENDING', locked_at_ms = NULL WHERE id = $1 AND status = 'PROCESSING' AND locked_at_ms = $2"
     _ =>
-      "UPDATE _ciallo_outbox SET status = 'PENDING', locked_at_ms = NULL WHERE id = ?"
+      "UPDATE _ciallo_outbox SET status = 'PENDING', locked_at_ms = NULL WHERE id = ? AND status = 'PROCESSING' AND locked_at_ms = ?"
+  }
+  let release_untouched_sql = match db.dialect() {
+    Postgres =>
+      "UPDATE _ciallo_outbox SET status = 'PENDING', locked_at_ms = NULL, attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END WHERE id = $1 AND status = 'PROCESSING' AND locked_at_ms = $2"
+    _ =>
+      "UPDATE _ciallo_outbox SET status = 'PENDING', locked_at_ms = NULL, attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END WHERE id = ? AND status = 'PROCESSING' AND locked_at_ms = ?"
+  }
+  let retry_backoff_sql = match db.dialect() {
+    Postgres =>
+      "UPDATE _ciallo_outbox SET status = 'PENDING', locked_at_ms = NULL, available_at_ms = $2, last_error = $3 WHERE id = $1 AND status = 'PROCESSING' AND locked_at_ms = $4"
+    _ =>
+      "UPDATE _ciallo_outbox SET status = 'PENDING', locked_at_ms = NULL, available_at_ms = ?, last_error = ? WHERE id = ? AND status = 'PROCESSING' AND locked_at_ms = ?"
+  }
+  let dlq_sql = match db.dialect() {
+    Postgres =>
+      "UPDATE _ciallo_outbox SET status = 'DEAD_LETTERED', locked_at_ms = NULL, last_error = $2 WHERE id = $1 AND status = 'PROCESSING' AND locked_at_ms = $3"
+    _ =>
+      "UPDATE _ciallo_outbox SET status = 'DEAD_LETTERED', locked_at_ms = NULL, last_error = ? WHERE id = ? AND status = 'PROCESSING' AND locked_at_ms = ?"
   }
   // Collect all claimed IDs up front so any error/decode failure/cancellation releases EVERY undispatched row
   let claimed_ids : Array[String?] = []
@@ -142,20 +180,30 @@ pub async fn OutboxQueue::poll_and_dispatch(
     claimed_ids.push(cid)
   }
   let mut completed_idx = 0
+  let mut dispatch_started_idx = -1
   defer (if completed_idx < claimed_ids.length() {
     @async.protect_from_cancel(() => {
       for j in completed_idx..<claimed_ids.length() {
         match claimed_ids[j] {
-          Some(rem_id) =>
+          Some(rem_id) => {
+            let sql_to_run = if j > dispatch_started_idx {
+              release_untouched_sql
+            } else {
+              release_sql
+            }
             ignore(
               db.exec_mutate(
-                release_sql,
-                [@orm_schema.SqlValue::Text(rem_id)],
+                sql_to_run,
+                [
+                  @orm_schema.SqlValue::Text(rem_id),
+                  @orm_schema.SqlValue::Int64(now),
+                ],
                 loc,
               ) catch {
                 _ => @driver.ExecResult::ExecResult()
               },
             )
+          }
           None => ()
         }
       }
@@ -181,17 +229,112 @@ pub async fn OutboxQueue::poll_and_dispatch(
     let created_at_ms : Int64 = row.decode_by_name("created_at_ms") catch {
       err => raise QueueError::BackendFailure("\{Repr(err)}")
     }
-    let payload = @json.parse(raw_payload) catch {
-      err => raise QueueError::BackendFailure(err.to_string())
+    let attempts : Int32 = row.decode_by_name("attempts") catch { _ => 1 }
+    let row_max_attempts : Int32 = row.decode_by_name("max_attempts") catch {
+      _ => self.max_attempts
     }
-    let rec : OutboxRecord = { id, queue, payload, status, created_at_ms, }
-    dispatch(rec) catch {
-      err => raise QueueError::BackendFailure(err.to_string())
+    // KIT-03: Dead-letter crashing poison rows BEFORE invoking dispatch() when reclaimed past max_attempts
+    if attempts > row_max_attempts {
+      let crash_msg = "exceeded max_attempts (\{row_max_attempts}) after repeated worker crash or lease expiry"
+      let dlq_params : Array[@orm_schema.SqlValue] = match db.dialect() {
+        Postgres =>
+          [
+            @orm_schema.SqlValue::Text(id),
+            @orm_schema.SqlValue::Text(crash_msg),
+            @orm_schema.SqlValue::Int64(now),
+          ]
+        _ =>
+          [
+            @orm_schema.SqlValue::Text(crash_msg),
+            @orm_schema.SqlValue::Text(id),
+            @orm_schema.SqlValue::Int64(now),
+          ]
+      }
+      ignore(db.exec_mutate(dlq_sql, dlq_params, loc)) catch {
+        err => raise QueueError::BackendFailure("\{Repr(err)}")
+      }
+      completed_idx = i + 1
+      continue
     }
-    let _ = db.exec_mutate(done_sql, [@orm_schema.SqlValue::Text(id)], loc) catch {
-      err => raise QueueError::BackendFailure("\{Repr(err)}")
+    let payload_res : Result[Json, String] = Ok(@json.parse(raw_payload)) catch {
+      err => Err(err.to_string())
     }
-    dispatched = dispatched + 1
+    dispatch_started_idx = i
+    let dispatch_err : String? = match payload_res {
+      Err(parse_err) => Some("invalid payload JSON: \{parse_err}")
+      Ok(payload) => {
+        let rec : OutboxRecord = { id, queue, payload, status, created_at_ms, }
+        let res : Result[Unit, String] = Ok(dispatch(rec)) catch {
+          err => Err(err.to_string())
+        }
+        match res {
+          Ok(_) => None
+          Err(e) => Some(e)
+        }
+      }
+    }
+    match dispatch_err {
+      None => {
+        let _ = db.exec_mutate(
+          done_sql,
+          [@orm_schema.SqlValue::Text(id), @orm_schema.SqlValue::Int64(now)],
+          loc,
+        ) catch {
+          err => raise QueueError::BackendFailure("\{Repr(err)}")
+        }
+        dispatched = dispatched + 1
+      }
+      Some(err_msg) =>
+        // KIT-03: Isolate poison row with exponential backoff or DEAD_LETTERED instead of hot-looping
+        if attempts >= row_max_attempts {
+          let dlq_params : Array[@orm_schema.SqlValue] = match db.dialect() {
+            Postgres =>
+              [
+                @orm_schema.SqlValue::Text(id),
+                @orm_schema.SqlValue::Text(err_msg),
+                @orm_schema.SqlValue::Int64(now),
+              ]
+            _ =>
+              [
+                @orm_schema.SqlValue::Text(err_msg),
+                @orm_schema.SqlValue::Text(id),
+                @orm_schema.SqlValue::Int64(now),
+              ]
+          }
+          ignore(db.exec_mutate(dlq_sql, dlq_params, loc)) catch {
+            err => raise QueueError::BackendFailure("\{Repr(err)}")
+          }
+        } else {
+          let exp = if attempts <= 1 {
+            0
+          } else if attempts - 1 > 10 {
+            10
+          } else {
+            attempts - 1
+          }
+          let backoff_ms = self.base_backoff_ms << exp
+          let next_avail = self.clock.now_ms() + backoff_ms
+          let retry_params : Array[@orm_schema.SqlValue] = match db.dialect() {
+            Postgres =>
+              [
+                @orm_schema.SqlValue::Text(id),
+                @orm_schema.SqlValue::Int64(next_avail),
+                @orm_schema.SqlValue::Text(err_msg),
+                @orm_schema.SqlValue::Int64(now),
+              ]
+            _ =>
+              [
+                @orm_schema.SqlValue::Int64(next_avail),
+                @orm_schema.SqlValue::Text(err_msg),
+                @orm_schema.SqlValue::Text(id),
+                @orm_schema.SqlValue::Int64(now),
+              ]
+          }
+          ignore(db.exec_mutate(retry_backoff_sql, retry_params, loc)) catch {
+            err => raise QueueError::BackendFailure("\{Repr(err)}")
+          }
+        }
+    }
     completed_idx = i + 1
   }
   dispatched

@@ -95,6 +95,7 @@ fn validate_rec(
   schema : SchemaNode,
   path : String,
   issues : Array[ValidationIssue],
+  ignore_additional~ : Bool = false,
 ) -> Unit {
   match schema {
     Any => ()
@@ -376,6 +377,7 @@ fn validate_rec(
               items,
               append_pointer(path, i.to_string()),
               issues,
+              ignore_additional~,
             )
           }
         }
@@ -386,7 +388,13 @@ fn validate_rec(
       match value {
         Object(map) =>
           map.each((k, v) => {
-            validate_rec(v, val_schema, append_pointer(path, k), issues)
+            validate_rec(
+              v,
+              val_schema,
+              append_pointer(path, k),
+              issues,
+              ignore_additional~,
+            )
           })
         _ =>
           issues.push({ path, message: "expected object", expected: "record", })
@@ -394,13 +402,20 @@ fn validate_rec(
     Object(fields~, additional_properties~, ..) =>
       match value {
         Object(map) =>
-          if !additional_properties {
+          if !additional_properties && !ignore_additional {
             let known : Map[String, Bool] = Map([])
             for f in fields {
               known[f.name] = true
               let child_path = append_pointer(path, f.name)
               match map.get(f.name) {
-                Some(v) => validate_rec(v, f.schema, child_path, issues)
+                Some(v) =>
+                  validate_rec(
+                    v,
+                    f.schema,
+                    child_path,
+                    issues,
+                    ignore_additional~,
+                  )
                 None =>
                   if f.required {
                     issues.push({
@@ -424,7 +439,14 @@ fn validate_rec(
             for f in fields {
               let child_path = append_pointer(path, f.name)
               match map.get(f.name) {
-                Some(v) => validate_rec(v, f.schema, child_path, issues)
+                Some(v) =>
+                  validate_rec(
+                    v,
+                    f.schema,
+                    child_path,
+                    issues,
+                    ignore_additional~,
+                  )
                 None =>
                   if f.required {
                     issues.push({
@@ -481,7 +503,13 @@ fn validate_rec(
                   Some(String(tag_val)) =>
                     match tag_map.get(tag_val) {
                       Some(selected) => {
-                        validate_rec(value, selected, path, issues)
+                        validate_rec(
+                          value,
+                          selected,
+                          path,
+                          issues,
+                          ignore_additional~,
+                        )
                         return
                       }
                       None => {
@@ -518,7 +546,7 @@ fn validate_rec(
       let mut matched = false
       for variant in variants {
         let trial : Array[ValidationIssue] = []
-        validate_rec(value, variant, path, trial)
+        validate_rec(value, variant, path, trial, ignore_additional~)
         if trial.is_empty() {
           matched = true
           break
@@ -535,9 +563,9 @@ fn validate_rec(
     Nullable(inner) =>
       match value {
         Null => ()
-        other => validate_rec(other, inner, path, issues)
+        other => validate_rec(other, inner, path, issues, ignore_additional~)
       }
-    Ref(r) => validate_rec(value, r.resolve(), path, issues)
+    Ref(r) => validate_rec(value, r.resolve(), path, issues, ignore_additional~)
   }
 }
 
@@ -753,6 +781,89 @@ pub fn coerce_query_params(
 }
 
 ///|
+fn schema_variant_match_score(value : Json, schema : SchemaNode) -> Int32 {
+  match (value, schema) {
+    (_, Ref(r)) => schema_variant_match_score(value, r.resolve())
+    (Null, Nullable(_)) => 0
+    (other, Nullable(inner)) => schema_variant_match_score(other, inner)
+    (Object(map), Object(fields~, ..)) => {
+      let mut score = 0
+      for f in fields {
+        if map.contains(f.name) {
+          score += 1
+        }
+      }
+      score
+    }
+    (_, Union(variants~, ..)) => {
+      let mut best = 0
+      for sub in variants {
+        let trial : Array[ValidationIssue] = []
+        validate_rec(value, sub, "", trial, ignore_additional=true)
+        if trial.is_empty() {
+          let s = schema_variant_match_score(value, sub)
+          if s > best {
+            best = s
+          }
+        }
+      }
+      best
+    }
+    _ => 0
+  }
+}
+
+///|
+fn select_union_variant_for_normalization(
+  value : Json,
+  variants : Array[SchemaNode],
+  discriminator : String?,
+) -> SchemaNode? {
+  match (discriminator, value) {
+    (Some(tag_prop), Object(map)) => {
+      let tag_map : Map[String, SchemaNode] = Map([])
+      let mut all_tagged = !variants.is_empty()
+      for variant in variants {
+        match extract_variant_discriminator_value(variant, tag_prop) {
+          Some(tag_val) =>
+            if tag_map.contains(tag_val) {
+              all_tagged = false
+            } else {
+              tag_map[tag_val] = variant
+            }
+          None => all_tagged = false
+        }
+      }
+      if all_tagged {
+        match map.get(tag_prop) {
+          Some(String(tag_val)) =>
+            match tag_map.get(tag_val) {
+              Some(selected) => return Some(selected)
+              None => ()
+            }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let mut best_variant : SchemaNode? = None
+  let mut best_score = -1
+  for variant in variants {
+    let trial : Array[ValidationIssue] = []
+    validate_rec(value, variant, "", trial, ignore_additional=true)
+    if trial.is_empty() {
+      let score = schema_variant_match_score(value, variant)
+      if score > best_score {
+        best_score = score
+        best_variant = Some(variant)
+      }
+    }
+  }
+  best_variant
+}
+
+///|
 /// 响应脱敏（Exact Mirror Normalization）：按 SchemaNode 树递归剔除未在 Object Schema 声明的多余字段（如 passwordHash）
 pub fn normalize_json(value : Json, schema : SchemaNode) -> Json {
   match schema {
@@ -802,42 +913,17 @@ pub fn normalize_json(value : Json, schema : SchemaNode) -> Json {
         }
         other => other
       }
-    Union(variants~, discriminator~, ..) => {
-      match (discriminator, value) {
-        (Some(tag_prop), Object(map)) => {
-          let tag_map : Map[String, SchemaNode] = Map([])
-          let mut all_tagged = !variants.is_empty()
-          for variant in variants {
-            match extract_variant_discriminator_value(variant, tag_prop) {
-              Some(tag_val) =>
-                if tag_map.contains(tag_val) {
-                  all_tagged = false
-                } else {
-                  tag_map[tag_val] = variant
-                }
-              None => all_tagged = false
-            }
+    Union(variants~, discriminator~, ..) =>
+      match
+        select_union_variant_for_normalization(value, variants, discriminator) {
+        Some(selected) => normalize_json(value, selected)
+        None =>
+          match value {
+            Object(_) => Json::object(Map([]))
+            Array(_) => Json::array([])
+            other => other
           }
-          if all_tagged {
-            match map.get(tag_prop) {
-              Some(String(tag_val)) =>
-                match tag_map.get(tag_val) {
-                  Some(selected) => return normalize_json(value, selected)
-                  None => ()
-                }
-              _ => ()
-            }
-          }
-        }
-        _ => ()
       }
-      for variant in variants {
-        if validate_json(value, variant).is_empty() {
-          return normalize_json(value, variant)
-        }
-      }
-      value
-    }
     _ => value
   }
 }

@@ -106,6 +106,13 @@ pub impl RedisTransport for UpstashHttpTransport with fn send_raw(self, payload)
   if self.closed {
     raise @codec.DataError::ConnectionFailed("UpstashHttpTransport is closed")
   }
+  // DATA-01: Clear any stale replies from a prior cancelled/aborted pipeline before sending
+  self.replies.clear()
+  self.read_idx = 0
+  errdefer {
+    self.replies.clear()
+    self.read_idx = 0
+  }
   let decoder = @resp.RespDecoder::RespDecoder()
   decoder.feed(payload[:])
   let cmds : Array[Json] = []

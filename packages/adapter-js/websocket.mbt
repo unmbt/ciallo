@@ -262,6 +262,8 @@ pub fn to_fetch_handler_with_ws(
   ws_routes~ : Map[String, JsWsHandler],
   env_mapper? : (JsEnv) -> @runtime.Env,
   trust_proxy~ : Bool = false,
+  proxy_header_strategy~ : ProxyHeaderStrategy = ProxyHeaderStrategy::XForwardedOnly,
+  trusted_proxy_cidrs~ : Array[String] = [],
   trusted_proxy_hops~ : Int32 = 1,
   real_ip_header? : String,
 ) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse] {
@@ -269,6 +271,8 @@ pub fn to_fetch_handler_with_ws(
     app,
     env_mapper?,
     trust_proxy~,
+    proxy_header_strategy~,
+    trusted_proxy_cidrs~,
     trusted_proxy_hops~,
     real_ip_header?,
   )

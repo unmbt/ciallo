@@ -208,18 +208,50 @@ fn[B : RespByteSource] decode_utf8_slice(
 }
 
 ///|
+let max_resp_bulk_bytes : Int32 = 67_108_864
+
+///|
+let max_resp_line_bytes : Int32 = 1_048_576
+
+///|
+let max_resp_elements : Int32 = 1_048_576
+
+///|
+let max_resp_depth : Int32 = 64
+
+///|
 fn[B : RespByteSource] parse_resp_at(
   buf : B,
   offset : Int32,
+  depth~ : Int32 = 0,
 ) -> (RespValue, Int32)? raise @codec.DataError {
+  if depth > max_resp_depth {
+    raise @codec.DataError::ProtocolError(
+      "RESP nesting depth exceeds limit (\{max_resp_depth})",
+    )
+  }
   let buf_len = buf.byte_len()
   if offset >= buf_len {
     return None
   }
   let prefix = buf.byte_at(offset)
   let line_end = match find_crlf(buf, offset + 1) {
-    Some(e) => e
-    None => return None
+    Some(e) => {
+      if e - (offset + 1) > max_resp_line_bytes {
+        raise @codec.DataError::ProtocolError(
+          "RESP line length exceeds limit (\{max_resp_line_bytes})",
+        )
+      }
+      e
+    }
+    None => {
+      if buf_len - (offset + 1) > max_resp_line_bytes {
+        raise @codec.DataError::ProtocolError(
+          "unterminated RESP line exceeds limit (\{max_resp_line_bytes})",
+        )
+      }
+      return None
+    }
   }
   let next = line_end + 2
   match prefix {
@@ -269,6 +301,11 @@ fn[B : RespByteSource] parse_resp_at(
       if blen < 0 {
         return Some((RespValue::Null, next))
       }
+      if blen > max_resp_bulk_bytes {
+        raise @codec.DataError::ProtocolError(
+          "RESP bulk string length \{blen} exceeds limit (\{max_resp_bulk_bytes})",
+        )
+      }
       if buf_len - next < 2 || blen > buf_len - next - 2 {
         return None
       }
@@ -292,6 +329,11 @@ fn[B : RespByteSource] parse_resp_at(
       if count < 0 {
         return Some((RespValue::Null, next))
       }
+      if count > max_resp_elements {
+        raise @codec.DataError::ProtocolError(
+          "RESP aggregate element count \{count} exceeds limit (\{max_resp_elements})",
+        )
+      }
       // Fast-fail incomplete frames before allocating: every RESP element is at least 3 bytes (e.g. `_\r\n`)
       let rem_bytes = buf_len - next
       if count > rem_bytes / 3 {
@@ -301,7 +343,7 @@ fn[B : RespByteSource] parse_resp_at(
       let items : Array[RespValue] = Array(capacity=cap)
       let mut pos = next
       for _ in 0..<count {
-        match parse_resp_at(buf, pos) {
+        match parse_resp_at(buf, pos, depth=depth + 1) {
           None => return None
           Some((v, np)) => {
             items.push(v)
@@ -329,6 +371,11 @@ fn[B : RespByteSource] parse_resp_at(
       if count < 0 {
         return Some((RespValue::Null, next))
       }
+      if count > max_resp_elements {
+        raise @codec.DataError::ProtocolError(
+          "RESP3 map entry count \{count} exceeds limit (\{max_resp_elements})",
+        )
+      }
       // Fast-fail incomplete frames before allocating: every map entry is at least 6 bytes (key + value)
       let rem_bytes = buf_len - next
       if count > rem_bytes / 6 {
@@ -338,11 +385,11 @@ fn[B : RespByteSource] parse_resp_at(
       let entries : Array[(RespValue, RespValue)] = Array(capacity=cap)
       let mut pos = next
       for _ in 0..<count {
-        let (k, p1) = match parse_resp_at(buf, pos) {
+        let (k, p1) = match parse_resp_at(buf, pos, depth=depth + 1) {
           None => return None
           Some(r) => r
         }
-        let (v, p2) = match parse_resp_at(buf, p1) {
+        let (v, p2) = match parse_resp_at(buf, p1, depth=depth + 1) {
           None => return None
           Some(r) => r
         }
@@ -371,6 +418,11 @@ fn[B : RespByteSource] parse_resp_at(
           "negative RESP3 blob error length",
         )
       }
+      if blen > max_resp_bulk_bytes {
+        raise @codec.DataError::ProtocolError(
+          "RESP3 blob error length \{blen} exceeds limit (\{max_resp_bulk_bytes})",
+        )
+      }
       if buf_len - next < 2 || blen > buf_len - next - 2 {
         return None
       }
@@ -394,6 +446,11 @@ fn[B : RespByteSource] parse_resp_at(
       if blen < 4 {
         raise @codec.DataError::ProtocolError(
           "RESP3 verbatim string must be at least 4 bytes (enc:)",
+        )
+      }
+      if blen > max_resp_bulk_bytes {
+        raise @codec.DataError::ProtocolError(
+          "RESP3 verbatim string length \{blen} exceeds limit (\{max_resp_bulk_bytes})",
         )
       }
       if buf_len - next < 2 || blen > buf_len - next - 2 {
@@ -426,20 +483,25 @@ fn[B : RespByteSource] parse_resp_at(
       if count < 0 {
         raise @codec.DataError::ProtocolError("negative RESP3 attribute length")
       }
+      if count > max_resp_elements {
+        raise @codec.DataError::ProtocolError(
+          "RESP3 attribute entry count \{count} exceeds limit (\{max_resp_elements})",
+        )
+      }
       let mut pos = next
       for _ in 0..<count {
-        let (_k, p1) = match parse_resp_at(buf, pos) {
+        let (_k, p1) = match parse_resp_at(buf, pos, depth=depth + 1) {
           None => return None
           Some(r) => r
         }
-        let (_v, p2) = match parse_resp_at(buf, p1) {
+        let (_v, p2) = match parse_resp_at(buf, p1, depth=depth + 1) {
           None => return None
           Some(r) => r
         }
         pos = p2
       }
       // Transparently parse and return the attached main value frame
-      parse_resp_at(buf, pos)
+      parse_resp_at(buf, pos, depth=depth + 1)
     }
     _ =>
       raise @codec.DataError::ProtocolError(

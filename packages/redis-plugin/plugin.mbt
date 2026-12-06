@@ -69,6 +69,20 @@ pub impl @runtime.KvStore for RedisKvStore with fn put(
 }
 
 ///|
+/// Atomic Redis `SET key value [EX ttl_sec] NX` for distributed locks & idempotency.
+pub impl @runtime.KvStore for RedisKvStore with fn put_if_absent(
+  self,
+  key,
+  value,
+  ttl_sec?,
+) -> Bool raise @runtime.RuntimeError {
+  let res = self.client.set(self.scoped_key(key), value, ex?=ttl_sec, nx=true) catch {
+    err => raise map_redis_to_runtime_err(err)
+  }
+  res is Some(_)
+}
+
+///|
 pub impl @runtime.KvStore for RedisKvStore with fn delete(self, key) -> Unit raise @runtime.RuntimeError {
   ignore(
     self.client.del([self.scoped_key(key)]) catch {

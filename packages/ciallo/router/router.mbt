@@ -413,16 +413,70 @@ fn effective_path_end(path : StringView) -> Int32 {
 }
 
 ///|
+fn decode_wildcard_path(raw : StringView) -> String raise @url.UrlError {
+  if raw.is_empty() {
+    return ""
+  }
+  let sb = StringBuilder(capacity=raw.length())
+  let len = raw.length()
+  let mut pos = 0
+  while pos <= len {
+    let mut slash = pos
+    while slash < len && raw.code_unit_at(slash) != '/' {
+      slash = slash + 1
+    }
+    let decoded_seg = @url.percent_decode(raw[pos:slash])
+    if decoded_seg.contains("/") {
+      raise @url.UrlError::InvalidPercentEncoding(
+        "encoded slash '%2F' is forbidden in wildcard path segment",
+      )
+    }
+    if pos > 0 {
+      sb.write_char('/')
+    }
+    sb.write_string(decoded_seg)
+    if slash >= len {
+      break
+    }
+    pos = slash + 1
+  }
+  sb.to_string()
+}
+
+///|
 fn[T] match_node_cursor(
   node : RouteNode[T],
   meth : @http.Method,
   path : StringView,
   pos : Int32,
   end : Int32,
-  raw_params : Ref[Array[(String, Int32, Int32)]?],
+  raw_params : Ref[Array[(String, Int32, Int32, Bool)]?],
 ) -> RouteEntry[T]? {
   if pos > end {
-    return lookup_handler(node, meth)
+    match lookup_handler(node, meth) {
+      Some(entry) => return Some(entry)
+      None => ()
+    }
+    match node.wildcard_child {
+      Some((wname, child)) =>
+        match lookup_handler(child, meth) {
+          Some(entry) => {
+            let arr = match raw_params.val {
+              Some(a) => a
+              None => {
+                let a : Array[(String, Int32, Int32, Bool)] = []
+                raw_params.val = Some(a)
+                a
+              }
+            }
+            arr.push((wname, end, end, true))
+            return Some(entry)
+          }
+          None => ()
+        }
+      None => ()
+    }
+    return None
   }
   let mut slash = pos
   while slash < end && path.code_unit_at(slash) != '/' {
@@ -445,12 +499,12 @@ fn[T] match_node_cursor(
         let arr = match raw_params.val {
           Some(a) => a
           None => {
-            let a : Array[(String, Int32, Int32)] = []
+            let a : Array[(String, Int32, Int32, Bool)] = []
             raw_params.val = Some(a)
             a
           }
         }
-        arr.push((pname, pos, slash))
+        arr.push((pname, pos, slash, false))
         match match_node_cursor(child, meth, path, next_pos, end, raw_params) {
           Some(found) => return Some(found)
           None => ignore(arr.pop())
@@ -467,12 +521,12 @@ fn[T] match_node_cursor(
           let arr = match raw_params.val {
             Some(a) => a
             None => {
-              let a : Array[(String, Int32, Int32)] = []
+              let a : Array[(String, Int32, Int32, Bool)] = []
               raw_params.val = Some(a)
               a
             }
           }
-          arr.push((wname, pos, end))
+          arr.push((wname, pos, end, true))
           return Some(entry)
         }
         None => ()
@@ -493,7 +547,7 @@ pub fn[T] Router::match_route(
     return None
   }
   let start_pos = if end <= 1 { end + 1 } else { 1 }
-  let raw_params : Ref[Array[(String, Int32, Int32)]?] = { val: None, }
+  let raw_params : Ref[Array[(String, Int32, Int32, Bool)]?] = { val: None, }
   match match_node_cursor(self.root, meth, path, start_pos, end, raw_params) {
     None => None
     Some(entry) => {
@@ -502,7 +556,11 @@ pub fn[T] Router::match_route(
         Some(captured) => {
           let out : Array[(String, String)] = Array(capacity=captured.length())
           for item in captured {
-            let decoded = @url.percent_decode(path[item.1:item.2])
+            let decoded = if item.3 {
+              decode_wildcard_path(path[item.1:item.2])
+            } else {
+              @url.percent_decode(path[item.1:item.2])
+            }
             out.push((item.0, decoded))
           }
           out
@@ -527,6 +585,11 @@ fn[T] collect_methods_cursor(
 ) -> Unit {
   if pos > end {
     node.handlers.each((m, _) => if !out.contains(m) { out.push(m) })
+    match node.wildcard_child {
+      Some((_, child)) =>
+        child.handlers.each((m, _) => if !out.contains(m) { out.push(m) })
+      None => ()
+    }
     return
   }
   let mut slash = pos

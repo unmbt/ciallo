@@ -1,4 +1,14 @@
 ///|
+fn init {
+  let seq : Ref[Int32] = { val: 1, }
+  @id.set_wasm_entropy_source(() => {
+    let s = seq.val
+    seq.val = s + 1
+    Bytes::makei(44, i => ((i * 29 + s * 13 + 5) & 0xFF).to_byte())
+  })
+}
+
+///|
 async test "MemoryJobQueue supports delayed delivery, retries, idempotency, and DLQ" {
   let clock = @runtime.FixedClock::FixedClock(
     start_micros=1000000L,
@@ -287,7 +297,9 @@ async test "RedisJobQueue uses UUIDv7, SET NX dedup, delayed ZSET, LMOVE process
   assert_true(all_cmds.contains("ZADD"))
   assert_true(all_cmds.contains("ciallo:q:{mail}:delayed"))
   assert_true(all_cmds.contains("EVAL"))
-  assert_true(all_cmds.contains("LMOVE"))
+  assert_true(all_cmds.contains("LPOP"))
+  assert_true(all_cmds.contains("\"attempts\":"))
+  assert_true(all_cmds.contains("_lease"))
   assert_true(all_cmds.contains("ciallo:q:{mail}:processing"))
   assert_true(all_cmds.contains("ciallo:q:{mail}:leases"))
   assert_true(all_cmds.contains("LREM"))

@@ -574,10 +574,12 @@ fn QjsWorker::clear_als(self : QjsWorker, slice_ms : Int32) -> Unit {
 /// and verifies the worker is genuinely clean (`!exception && !slice_timed_out && !is_job_pending`).
 /// Returns `false` if the worker must be tainted & destroyed rather than reused.
 fn QjsWorker::reset_request_state(self : QjsWorker, req_id : Int32) -> Bool {
-  if self.destroyed {
+  // SSR-02: Once a CPU slice timed out (even if JS caught InternalError: interrupted
+  // inside try/catch and returned a fallback response), the worker's module globals may
+  // be half-mutated; NEVER clear `slice_timed_out` or return a tainted worker to the pool.
+  if self.destroyed || self.slice_timed_out || self.interrupt.is_timed_out() {
     return false
   }
-  self.slice_timed_out = false
   let ok = self.with_cpu_slice(50, () => {
     let id_val = self.ctx.new_int32(req_id)
     defer id_val.destroy()

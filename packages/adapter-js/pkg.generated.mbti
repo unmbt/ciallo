@@ -13,11 +13,11 @@ import {
 // Values
 pub fn fetch_http_client(timeout_ms? : Int32) -> FetchHttpClient
 
-pub async fn serve(@core.App, host? : String, port? : Int32, env_mapper? : (JsEnv) -> @runtime.Env, on_listen? : (Int32) -> Unit, trust_proxy? : Bool, trusted_proxy_hops? : Int32, real_ip_header? : String, install_signal_handlers? : Bool, shutdown_timeout_ms? : Int32, options? : JsServeOptions) -> JsHttpServer
+pub async fn serve(@core.App, host? : String, port? : Int32, env_mapper? : (JsEnv) -> @runtime.Env, on_listen? : (Int32) -> Unit, trust_proxy? : Bool, proxy_header_strategy? : ProxyHeaderStrategy, trusted_proxy_cidrs? : Array[String], trusted_proxy_hops? : Int32, real_ip_header? : String, install_signal_handlers? : Bool, shutdown_timeout_ms? : Int32, options? : JsServeOptions) -> JsHttpServer
 
-pub fn to_fetch_handler(@core.App, env_mapper? : (JsEnv) -> @runtime.Env, trust_proxy? : Bool, trusted_proxy_hops? : Int32, real_ip_header? : String) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse]
+pub fn to_fetch_handler(@core.App, env_mapper? : (JsEnv) -> @runtime.Env, trust_proxy? : Bool, proxy_header_strategy? : ProxyHeaderStrategy, trusted_proxy_cidrs? : Array[String], trusted_proxy_hops? : Int32, real_ip_header? : String) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse]
 
-pub fn to_fetch_handler_with_ws(@core.App, ws_routes~ : Map[String, JsWsHandler], env_mapper? : (JsEnv) -> @runtime.Env, trust_proxy? : Bool, trusted_proxy_hops? : Int32, real_ip_header? : String) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse]
+pub fn to_fetch_handler_with_ws(@core.App, ws_routes~ : Map[String, JsWsHandler], env_mapper? : (JsEnv) -> @runtime.Env, trust_proxy? : Bool, proxy_header_strategy? : ProxyHeaderStrategy, trusted_proxy_cidrs? : Array[String], trusted_proxy_hops? : Int32, real_ip_header? : String) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse]
 
 pub fn to_queue_handler(async (CfQueueEntry, @runtime.Env, @runtime.ExecutionContext) -> QueueAction, env_mapper? : (JsEnv) -> @runtime.Env) -> (JsQueueBatch, JsEnv, JsExecutionContext) -> @js_async.Promise[Unit]
 
@@ -78,12 +78,14 @@ pub(all) struct JsServeOptions {
   host : String
   port : Int32
   trust_proxy : Bool
+  proxy_header_strategy : ProxyHeaderStrategy
+  trusted_proxy_cidrs : Array[String]
   trusted_proxy_hops : Int32
   real_ip_header : String?
   install_signal_handlers : Bool
   shutdown_timeout_ms : Int32
 }
-pub fn JsServeOptions::JsServeOptions(host? : String, port? : Int32, trust_proxy? : Bool, trusted_proxy_hops? : Int32, real_ip_header? : String, install_signal_handlers? : Bool, shutdown_timeout_ms? : Int32) -> Self
+pub fn JsServeOptions::JsServeOptions(host? : String, port? : Int32, trust_proxy? : Bool, proxy_header_strategy? : ProxyHeaderStrategy, trusted_proxy_cidrs? : Array[String], trusted_proxy_hops? : Int32, real_ip_header? : String, install_signal_handlers? : Bool, shutdown_timeout_ms? : Int32) -> Self
 
 #external
 pub type JsWebSocket
@@ -109,6 +111,14 @@ pub struct JsWsSession {
 }
 pub fn JsWsSession::close(Self, code? : @http.WsCloseCode, reason? : String) -> Unit
 pub fn JsWsSession::send(Self, @http.WsMessage) -> Unit
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum ProxyHeaderStrategy {
+  XForwardedOnly
+  ForwardedOnly
+  ForwardedThenXForwarded
+}
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)

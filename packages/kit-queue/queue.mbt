@@ -30,12 +30,14 @@ pub(all) struct Job {
 
 ///|
 pub fn Job::to_json(self : Job) -> Json {
+  // KIT-03: Serialize `attempts` and `max_attempts` strictly as the first two keys
+  // so Redis Lua scripts can anchor patterns at `^` without ever touching user `payload`.
   let obj : Map[String, Json] = Map([
+    ("attempts", Json::number(self.attempts.to_double())),
+    ("max_attempts", Json::number(self.max_attempts.to_double())),
     ("id", Json::string(self.id)),
     ("queue", Json::string(self.queue)),
     ("payload", self.payload),
-    ("attempts", Json::number(self.attempts.to_double())),
-    ("max_attempts", Json::number(self.max_attempts.to_double())),
     ("available_at_ms", Json::number(self.available_at_ms.to_double())),
   ])
   match self.idempotency_key {

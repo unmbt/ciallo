@@ -25,7 +25,7 @@ pub impl @schema.Schema for PostDto with fn schema_ref(_proxy) -> @schema.Schema
 
 ///|
 pub impl @schema.Schema for PostDto with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  @schema.Schema::contains_dynamic_or_sensitive((None : Int32?)) || @schema.Schema::contains_dynamic_or_sensitive((None : String?)) || @schema.Schema::contains_dynamic_or_sensitive((None : String?))
+  false
 }
 
 ///|
@@ -50,7 +50,15 @@ pub impl @schema.Schema for PostListResp with fn schema_ref(_proxy) -> @schema.S
 }
 
 ///|
+let _ciallo_visiting_PostListResp : Ref[Bool] = { val: false, }
+
+///|
 pub impl @schema.Schema for PostListResp with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
+  if _ciallo_visiting_PostListResp.val {
+    return false
+  }
+  _ciallo_visiting_PostListResp.val = true
+  defer { _ciallo_visiting_PostListResp.val = false }
   @schema.Schema::contains_dynamic_or_sensitive((None : Array[PostDto]?))
 }
 
@@ -78,5 +86,5 @@ pub impl @schema.Schema for SiteStatsResp with fn schema_ref(_proxy) -> @schema.
 
 ///|
 pub impl @schema.Schema for SiteStatsResp with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  @schema.Schema::contains_dynamic_or_sensitive((None : Int32?)) || @schema.Schema::contains_dynamic_or_sensitive((None : String?))
+  false
 }

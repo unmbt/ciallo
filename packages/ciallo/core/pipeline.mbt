@@ -209,6 +209,30 @@ fn strip_trailing_slashes(path : String) -> String {
 }
 
 ///|
+/// Validates and normalizes the redirect path to prevent open redirects:
+/// - Rejects paths containing backslashes (`\`) or ASCII control characters (`<= 0x1F` or `0x7F`),
+///   which WHATWG URL parsers normalize to `/` or strip (e.g. `/\evil.com/`, `/\t/evil.com/`).
+/// - Collapses multiple leading slashes into a single `/` (e.g. `//evil.com/phish/` -> `/evil.com/phish`).
+fn normalize_redirect_path(path : String) -> String? {
+  for i in 0..<path.length() {
+    let cu = path.code_unit_at(i).to_int()
+    if cu == 0x5C || cu <= 0x1F || cu == 0x7F {
+      return None
+    }
+  }
+  let clean = strip_trailing_slashes(path)
+  let mut start = 0
+  while start < clean.length() && clean.code_unit_at(start) == '/' {
+    start = start + 1
+  }
+  if start >= clean.length() {
+    Some("/")
+  } else {
+    Some("/" + clean[start:].to_owned())
+  }
+}
+
+///|
 /// 框架唯一中立调度入口（Total Function：所有异常与校验错误内部收口为标准 @http.Response）
 pub async fn App::fetch(
   self : App,
@@ -301,16 +325,21 @@ pub async fn App::fetch(
     if self.options.strict_trailing_slash_redirect &&
       req.url.path.length() > 1 &&
       req.url.path.has_suffix("/") {
-      let clean_path = strip_trailing_slashes(req.url.path)
-      let target = if req.url.raw_query.is_empty() {
-        clean_path
-      } else {
-        "\{clean_path}?\{req.url.raw_query}"
+      match normalize_redirect_path(req.url.path) {
+        Some(clean_path) => {
+          let target = if req.url.raw_query.is_empty() {
+            clean_path
+          } else {
+            "\{clean_path}?\{req.url.raw_query}"
+          }
+          response_opt = Some(@http.Response::redirect(target, status=308))
+          early_returned = true
+          trace_active = !trace_listeners.is_empty()
+        }
+        None => ()
       }
-      response_opt = Some(@http.Response::redirect(target, status=308))
-      early_returned = true
-      trace_active = !trace_listeners.is_empty()
-    } else {
+    }
+    if !early_returned {
       let match_res = try router.match_route(req.meth, req.url.path) catch {
         err => {
           failed_err = Some(err)

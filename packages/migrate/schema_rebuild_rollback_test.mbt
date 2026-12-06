@@ -151,3 +151,138 @@ async test "rollback_migrations reverts applied migrations in reverse order and 
   assert_true(st[0].applied)
   assert_false(st[1].applied)
 }
+
+///|
+async test "DATA-05: PRAGMA foreign_key_check violation aborts migration and diff_schemas reports destructive warnings" {
+  // 1. diff_schemas flags DROP COLUMN / suspected rename and DROP TABLE
+  let prev : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(name="users", columns=[
+        @migrate.ColumnDef::ColumnDef(
+          name="id",
+          sql_type="BIGINT",
+          primary_key=true,
+        ),
+        @migrate.ColumnDef::ColumnDef(name="old_name", sql_type="TEXT"),
+      ]),
+      @migrate.TableDef::TableDef(name="legacy", columns=[
+        @migrate.ColumnDef::ColumnDef(
+          name="id",
+          sql_type="BIGINT",
+          primary_key=true,
+        ),
+      ]),
+    ],
+  }
+  let next : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(name="users", columns=[
+        @migrate.ColumnDef::ColumnDef(
+          name="id",
+          sql_type="BIGINT",
+          primary_key=true,
+        ),
+        @migrate.ColumnDef::ColumnDef(name="full_name", sql_type="TEXT"),
+      ]),
+    ],
+  }
+  let diff = @migrate.diff_schemas(prev, next)
+  assert_true(diff.has_destructive_changes())
+  assert_eq(diff.destructive_warnings.length(), 3)
+  assert_true(
+    diff.destructive_warnings.iter().any(w => w.contains("suspected rename")),
+  )
+  assert_true(
+    diff.destructive_warnings
+    .iter()
+    .any(w => w.contains("ADD COLUMN users.full_name")),
+  )
+  assert_true(
+    diff.destructive_warnings.iter().any(w => w.contains("DROP TABLE legacy")),
+  )
+
+  // 2. SQLite PRAGMA foreign_key_check returning violation rows must fail & rollback migration
+  let mock = @driver.MemoryMockDriver::MemoryMockDriver(
+    dialect=@dialect.DialectKind::Sqlite,
+  )
+  mock.set_query_handler((sql, _params, _tables) => {
+    if sql.to_upper().contains("FOREIGN_KEY_CHECK") {
+      [
+        @orm_schema.SqlRow::SqlRow(
+          columns=["table", "rowid", "parent", "fkid"],
+          values=[
+            @orm_schema.SqlValue::Text("orders"),
+            @orm_schema.SqlValue::Int64(1L),
+            @orm_schema.SqlValue::Text("users"),
+            @orm_schema.SqlValue::Int64(0L),
+          ],
+        ),
+      ]
+    } else {
+      []
+    }
+  })
+  let bad_mig : @migrate.MigrationFile = {
+    version: "001",
+    name: "bad_fk_rebuild",
+    up_sql: "-- disable fk\nPRAGMA foreign_keys = 0;\nCREATE TABLE t (id INTEGER);\n-- verify fk\nPRAGMA foreign_key_check;\nPRAGMA foreign_keys = 1;",
+    down_sql: None,
+  }
+  try ignore(@migrate.apply_migrations(mock, [bad_mig])) catch {
+    @migrate.MigrateError::ApplyFailed(message~, ..) =>
+      assert_true(message.contains("foreign_key_check"))
+    other => fail("expected MigrateError::ApplyFailed, got \{Repr(other)}")
+  } noraise {
+    _ => fail("expected PRAGMA foreign_key_check violation to abort migration")
+  }
+
+  // Destructive diff warnings must also flag column type changes and NOT NULL narrowing
+  let prev_snap : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(name="accounts", columns=[
+        @migrate.ColumnDef::ColumnDef(
+          name="id",
+          sql_type="INTEGER",
+          nullable=false,
+          primary_key=true,
+        ),
+        @migrate.ColumnDef::ColumnDef(
+          name="balance",
+          sql_type="BIGINT",
+          nullable=true,
+        ),
+      ]),
+    ],
+  }
+  let next_snap : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(name="accounts", columns=[
+        @migrate.ColumnDef::ColumnDef(
+          name="id",
+          sql_type="INTEGER",
+          nullable=false,
+          primary_key=true,
+        ),
+        @migrate.ColumnDef::ColumnDef(
+          name="balance",
+          sql_type="INTEGER",
+          nullable=false,
+        ),
+      ]),
+    ],
+  }
+  let diff_warn = @migrate.diff_schemas(
+    prev_snap,
+    next_snap,
+    dialect=@dialect.DialectKind::Postgres,
+  )
+  assert_true(diff_warn.has_destructive_changes())
+  assert_true(
+    diff_warn.destructive_warnings
+    .iter()
+    .any(w => w.contains("TYPE BIGINT -> INTEGER")),
+  )
+  assert_true(
+    diff_warn.destructive_warnings.iter().any(w => w.contains("SET NOT NULL")),
+  )
+}

@@ -58,6 +58,13 @@ test "Snowflake decomposition and clock rollback guard" {
 
 ///|
 test "default-seeded UuidV7Generator and UlidGenerator produce distinct random bits" {
+  // On Wasm/Wasm-GC targets, register a 44-byte test entropy source (no-op on Native/JS)
+  let seq : Ref[Int32] = { val: 1, }
+  @ciallo_id.set_wasm_entropy_source(() => {
+    let s = seq.val
+    seq.val = s + 1
+    Bytes::makei(44, i => ((i * 31 + s * 17 + 7) & 0xFF).to_byte())
+  })
   let fixed_now = 1735689600123L
   let g1 = @ciallo_id.UuidV7Generator::UuidV7Generator(now_ms=() => fixed_now)
   let g2 = @ciallo_id.UuidV7Generator::UuidV7Generator(now_ms=() => fixed_now)

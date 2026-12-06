@@ -282,6 +282,24 @@ pub(open) trait KvStore {
   async fn get(Self, key : StringView) -> String? raise RuntimeError
   async fn put(Self, key : StringView, value : StringView, ttl_sec? : Int32) -> Unit raise RuntimeError
   async fn delete(Self, key : StringView) -> Unit raise RuntimeError
+  /// Atomic compare-and-insert (`SET NX`). Returns `true` if inserted, `false` if key already exists.
+  async fn put_if_absent(
+    Self,
+    key : StringView,
+    value : StringView,
+    ttl_sec? : Int32,
+  ) -> Bool raise RuntimeError = _
+}
+
+///|
+impl KvStore with fn put_if_absent(self, key, value, ttl_sec?) -> Bool raise RuntimeError {
+  match self.get(key) {
+    Some(_) => false
+    None => {
+      self.put(key, value, ttl_sec?)
+      true
+    }
+  }
 }
 
 ///|
@@ -526,45 +544,129 @@ pub impl Clock for SystemClock with fn now_ms(_self) -> Int64 {
 
 ///|
 pub struct MemoryKv {
-  priv data : Map[String, (String, Int64?)]
+  priv data : Map[String, (String, Int64?, Int64)]
   priv clock : &Clock
-  priv mut write_ops : Int32
+  priv max_entries : Int32
+  priv lru_order : Array[(String, Int64)]
+  priv mut lru_head : Int32
+  priv mut lru_seq : Int64
 }
 
 ///|
 pub fn MemoryKv::MemoryKv(
   clock~ : &Clock = SystemClock::SystemClock(),
+  max_entries~ : Int32 = 10_000,
 ) -> MemoryKv {
-  { data: Map([]), clock, write_ops: 0, }
+  {
+    data: Map([]),
+    clock,
+    max_entries: if max_entries > 0 {
+      max_entries
+    } else {
+      10_000
+    },
+    lru_order: [],
+    lru_head: 0,
+    lru_seq: 0L,
+  }
 }
 
 ///|
-fn MemoryKv::sweep_expired(self : MemoryKv, now_ms : Int64) -> Unit {
-  let expired : Array[String] = []
-  self.data.each((k, entry) => {
-    match entry.1 {
-      Some(exp) if now_ms >= exp => expired.push(k)
-      _ => ()
+fn MemoryKv::compact_lru(self : MemoryKv, now_ms : Int64) -> Unit {
+  let mut write = 0
+  for i in self.lru_head..<self.lru_order.length() {
+    let (cand_key, cand_gen) = self.lru_order[i]
+    match self.data.get(cand_key) {
+      Some((_, exp_opt, cur_gen)) =>
+        if cur_gen == cand_gen {
+          let expired = match exp_opt {
+            Some(exp) => now_ms >= exp
+            None => false
+          }
+          if expired {
+            self.data.remove(cand_key)
+          } else {
+            self.lru_order[write] = (cand_key, cand_gen)
+            write += 1
+          }
+        }
+      None => ()
     }
-  })
-  for k in expired {
-    self.data.remove(k)
+  }
+  self.lru_order.truncate(write)
+  self.lru_head = 0
+}
+
+///|
+fn MemoryKv::next_lru_gen(self : MemoryKv) -> Int64 {
+  self.lru_seq += 1L
+  self.lru_seq
+}
+
+///|
+fn MemoryKv::record_lru(
+  self : MemoryKv,
+  k : String,
+  gen : Int64,
+  now_ms : Int64,
+) -> Unit {
+  self.lru_order.push((k, gen))
+  // KIT-02: Bound lru_order memory even under repeated get()/overwrite put()/delete()
+  // when self.data.length() stays below max_entries (so lru_head stays 0).
+  // Must be called AFTER `self.data[k]` has been updated to `gen` so compaction retains `(k, gen)`.
+  let len = self.lru_order.length()
+  let live = self.data.length()
+  let cap_limit = if self.max_entries < 1_073_741_823 {
+    self.max_entries * 2
+  } else {
+    2_147_483_647
+  }
+  if (self.lru_head > 1024 && self.lru_head * 2 >= len) ||
+    len > cap_limit ||
+    (len > 4096 && len > live * 4 + 64) {
+    self.compact_lru(now_ms)
+  }
+}
+
+///|
+fn MemoryKv::evict_to_capacity(self : MemoryKv, now_ms : Int64) -> Unit {
+  while self.data.length() >= self.max_entries &&
+        self.lru_head < self.lru_order.length() {
+    let (cand_key, cand_gen) = self.lru_order[self.lru_head]
+    self.lru_head += 1
+    match self.data.get(cand_key) {
+      Some((_, exp_opt, cur_gen)) =>
+        if cur_gen == cand_gen ||
+          (match exp_opt {
+            Some(exp) => now_ms >= exp
+            None => false
+          }) {
+          self.data.remove(cand_key)
+        }
+      None => ()
+    }
   }
 }
 
 ///|
 pub impl KvStore for MemoryKv with fn get(self, key) -> String? raise RuntimeError {
   @async.pause()
+  let now_ms = self.clock.now_ms()
   let k = key.to_owned()
   match self.data.get(k) {
     None => None
-    Some((val, exp_opt)) =>
+    Some((val, exp_opt, _)) =>
       match exp_opt {
-        Some(exp) if self.clock.now_ms() >= exp => {
+        Some(exp) if now_ms >= exp => {
           self.data.remove(k)
           None
         }
-        _ => Some(val)
+        _ => {
+          let gen = self.next_lru_gen()
+          self.data[k] = (val, exp_opt, gen)
+          self.record_lru(k, gen, now_ms)
+          Some(val)
+        }
       }
   }
 }
@@ -573,20 +675,54 @@ pub impl KvStore for MemoryKv with fn get(self, key) -> String? raise RuntimeErr
 pub impl KvStore for MemoryKv with fn put(self, key, value, ttl_sec?) -> Unit raise RuntimeError {
   @async.pause()
   let now_ms = self.clock.now_ms()
+  let k = key.to_owned()
   let expires_at : Int64? = match ttl_sec {
     Some(sec) if sec > 0 => Some(now_ms + sec.to_int64() * 1000L)
     Some(_) => {
       // Non-positive TTL immediately expires / removes key
-      self.data.remove(key.to_owned())
+      self.data.remove(k)
       return
     }
     None => None
   }
-  self.data[key.to_owned()] = (value.to_owned(), expires_at)
-  self.write_ops += 1
-  if self.write_ops % 256 == 0 {
-    self.sweep_expired(now_ms)
+  if !self.data.contains(k) {
+    self.evict_to_capacity(now_ms)
   }
+  let gen = self.next_lru_gen()
+  self.data[k] = (value.to_owned(), expires_at, gen)
+  self.record_lru(k, gen, now_ms)
+}
+
+///|
+pub impl KvStore for MemoryKv with fn put_if_absent(self, key, value, ttl_sec?) -> Bool raise RuntimeError {
+  // Check and insert synchronously BEFORE @async.pause() so concurrent coroutines are strictly atomic
+  let now_ms = self.clock.now_ms()
+  let k = key.to_owned()
+  match self.data.get(k) {
+    Some((_, exp_opt, _)) =>
+      match exp_opt {
+        Some(exp) if now_ms >= exp => self.data.remove(k)
+        _ => {
+          @async.pause()
+          return false
+        }
+      }
+    None => ()
+  }
+  let expires_at : Int64? = match ttl_sec {
+    Some(sec) if sec > 0 => Some(now_ms + sec.to_int64() * 1000L)
+    Some(_) => {
+      @async.pause()
+      return true
+    }
+    None => None
+  }
+  self.evict_to_capacity(now_ms)
+  let gen = self.next_lru_gen()
+  self.data[k] = (value.to_owned(), expires_at, gen)
+  self.record_lru(k, gen, now_ms)
+  @async.pause()
+  true
 }
 
 ///|

@@ -32,11 +32,32 @@ jobs:
         id: check-state
         shell: bash
         run: |
-          if [ -f .moonset/release-state.json ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
+          if [ ! -f .moonset/release-state.json ]; then
             echo "present=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          # GOV-01: Only run publish when release-state.json still contains at least one
+          # release tag not yet present in git (prevents stale 25-pkg release-state.json from
+          # blocking or re-running publish while unconsumed changesets await version-pr).
+          has_untagged=$(node -e '
+            const fs = require("fs");
+            const { execFileSync } = require("child_process");
+            const state = JSON.parse(fs.readFileSync(".moonset/release-state.json", "utf8"));
+            const tags = Array.isArray(state.tags) ? state.tags : [];
+            let untagged = false;
+            for (const entry of tags) {
+              const name = entry && entry.name;
+              if (!name) continue;
+              try {
+                execFileSync("git", ["rev-parse", "-q", "--verify", "refs/tags/" + name], { stdio: "ignore" });
+              } catch (_) {
+                untagged = true;
+                break;
+              }
+            }
+            process.stdout.write(untagged ? "true" : "false");
+          ')
+          echo "present=${has_untagged}" >> "$GITHUB_OUTPUT"
       - uses: hustcer/setup-moonbit@v1
         if: steps.check-state.outputs.present == 'true'
         with:

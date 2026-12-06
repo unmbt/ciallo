@@ -25,7 +25,7 @@ pub impl @schema.Schema for ArticleDto with fn schema_ref(_proxy) -> @schema.Sch
 
 ///|
 pub impl @schema.Schema for ArticleDto with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  @schema.Schema::contains_dynamic_or_sensitive((None : Int32?)) || @schema.Schema::contains_dynamic_or_sensitive((None : String?)) || @schema.Schema::contains_dynamic_or_sensitive((None : String?))
+  false
 }
 
 ///|
@@ -52,7 +52,7 @@ pub impl @schema.Schema for CreateArticleReq with fn schema_ref(_proxy) -> @sche
 
 ///|
 pub impl @schema.Schema for CreateArticleReq with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  @schema.Schema::contains_dynamic_or_sensitive((None : String?)) || @schema.Schema::contains_dynamic_or_sensitive((None : String?))
+  false
 }
 
 ///|
@@ -77,6 +77,14 @@ pub impl @schema.Schema for ArticleListResp with fn schema_ref(_proxy) -> @schem
 }
 
 ///|
+let _ciallo_visiting_ArticleListResp : Ref[Bool] = { val: false, }
+
+///|
 pub impl @schema.Schema for ArticleListResp with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
+  if _ciallo_visiting_ArticleListResp.val {
+    return false
+  }
+  _ciallo_visiting_ArticleListResp.val = true
+  defer { _ciallo_visiting_ArticleListResp.val = false }
   @schema.Schema::contains_dynamic_or_sensitive((None : Array[ArticleDto]?))
 }

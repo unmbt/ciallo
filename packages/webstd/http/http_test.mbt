@@ -105,8 +105,8 @@ test "SseDecoder handles chunk splitting and split multi-byte UTF-8" {
   assert_eq(evs2[0].event, Some("msg"))
   assert_eq(evs2[0].data, "你好\nsecond")
   let evs3 = dec.finish()
-  assert_eq(evs3.length(), 1)
-  assert_eq(evs3[0].data, "tail")
+  // WHATWG HTML §9.2.6: incomplete trailing event without blank line is discarded on EOF
+  assert_eq(evs3.length(), 0)
 }
 
 ///|
@@ -199,6 +199,17 @@ test "SseDecoder and NdjsonDecoder enforce bounded buffers, WHATWG lastEventId, 
   } noraise {
     _ => fail("expected PayloadTooLarge for unbounded NDJSON line")
   }
+  // Consecutive CR bytes must also be bounded by max_line_bytes (CORE-03)
+  let nd_cr = @http.NdjsonDecoder::NdjsonDecoder(max_line_bytes=4)
+  try ignore(nd_cr.feed(b"\r\r\r\r\r")) catch {
+    @http.StreamError::PayloadTooLarge(limit) => assert_eq(limit, 4L)
+    other => fail("expected PayloadTooLarge for CR flood, got \{Repr(other)}")
+  } noraise {
+    _ => fail("expected PayloadTooLarge for consecutive CR flood")
+  }
+  // Exact max_line_bytes followed by CRLF remains allowed
+  let nd_crlf = @http.NdjsonDecoder::NdjsonDecoder(max_line_bytes=4)
+  assert_eq(nd_crlf.feed(b"true\r\n"), [true])
 }
 
 ///|

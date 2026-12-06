@@ -55,6 +55,8 @@ pub(open) trait SqlDriver {
   async fn execute(Self, String, Array[@schema.SqlValue]) -> ExecResult raise @codec.DataError
   async fn begin_tx(Self) -> &SqlTx raise @codec.DataError
   async fn acquire_advisory_lock(Self, Int64) -> (async () -> Unit) raise @codec.DataError = _
+  fn max_bind_params(Self) -> Int32 = _
+  async fn begin_tx_sqlite_no_fk(Self) -> &SqlTx raise @codec.DataError = _
 }
 
 pub(open) trait SqlExecutor {
@@ -65,6 +67,7 @@ pub(open) trait SqlExecutor {
   async fn exec_insert_ast(Self, @ast.InsertAst, SourceLoc) -> ExecResult raise @codec.DataError = _
   async fn exec_update_ast(Self, @ast.UpdateAst, SourceLoc) -> ExecResult raise @codec.DataError = _
   async fn exec_delete_ast(Self, @ast.DeleteAst, SourceLoc) -> ExecResult raise @codec.DataError = _
+  fn max_bind_params(Self) -> Int32 = _
 }
 
 pub(open) trait SqlTx {
@@ -77,4 +80,5 @@ pub(open) trait SqlTx {
   async fn commit(Self) -> Unit raise @codec.DataError
   async fn rollback(Self) -> Unit raise @codec.DataError
   fn is_buffered_batch(Self) -> Bool = _
+  fn max_bind_params(Self) -> Int32 = _
 }

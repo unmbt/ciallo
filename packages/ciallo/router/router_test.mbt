@@ -93,3 +93,33 @@ test "allowed_methods, 404 vs 405, and HEAD fallback to GET" {
   assert_true(allowed.contains(@http.Method::Options))
   assert_eq(r.allowed_methods("/missing"), [])
 }
+
+///|
+test "CORE-04: wildcard rejects encoded %2F within segment and matches empty suffix" {
+  let r : @router.Router[String] = @router.Router::Router()
+  r.add(@http.Method::Get, "/files/*path", "files")
+  r.add(@http.Method::Get, "/*root", "root_wild")
+
+  // Empty suffix for /files/*path matches /files with ""
+  let m_files = r.match_route(@http.Method::Get, "/files")
+  guard m_files is Some(found_files) else {
+    fail("expected /files to match /files/*path")
+  }
+  assert_eq(found_files.value, "files")
+  assert_eq(found_files.params.get("path"), Some(""))
+  assert_true(r.allowed_methods("/files").contains(@http.Method::Get))
+
+  // Empty suffix for /*root matches / with ""
+  let m_root = r.match_route(@http.Method::Get, "/")
+  guard m_root is Some(found_root) else { fail("expected / to match /*root") }
+  assert_eq(found_root.value, "root_wild")
+  assert_eq(found_root.params.get("root"), Some(""))
+
+  // Encoded %2F inside wildcard segment is rejected to preserve segment boundaries
+  try r.match_route(@http.Method::Get, "/files/safe%2F..%2Fsecret") catch {
+    @url.UrlError::InvalidPercentEncoding(_) => ()
+    other => fail("expected InvalidPercentEncoding, got \{Repr(other)}")
+  } noraise {
+    _ => fail("expected InvalidPercentEncoding for %2F in wildcard")
+  }
+}

@@ -88,7 +88,10 @@ fn RedisJobQueue::idem_key(
 }
 
 ///|
-/// Atomic Lua: promote due delayed jobs -> ready, then LMOVE ready -> processing and record lease deadline.
+/// Atomic Lua: promote due delayed jobs -> ready, LPOP ready, persist incremented
+/// `attempts` (strictly anchored at start-of-JSON) and unique trailing `_lease` token
+/// (`ARGV[3]`) into processing & leases so crashed workers never reset `attempts` to 0
+/// and user payloads containing `"attempts"`/`"_lease"` are never mutated.
 let redis_poll_lua : String =
   #|local due = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, 32)
   #|for _, item in ipairs(due) do
@@ -96,8 +99,17 @@ let redis_poll_lua : String =
   #|    redis.call('RPUSH', KEYS[2], item)
   #|  end
   #|end
-  #|local job = redis.call('LMOVE', KEYS[2], KEYS[3], 'LEFT', 'RIGHT')
+  #|local job = redis.call('LPOP', KEYS[2])
   #|if job then
+  #|  local bumped, n = string.gsub(job, '^{"attempts":(%d+),', function(v)
+  #|    return '{"attempts":' .. tostring(tonumber(v) + 1) .. ','
+  #|  end, 1)
+  #|  if n > 0 then job = bumped end
+  #|  if ARGV[3] and ARGV[3] ~= '' then
+  #|    local stripped = string.gsub(job, ',"_lease":"[^"]*"}$', '}', 1)
+  #|    job = string.gsub(stripped, '}$', ',"_lease":"' .. ARGV[3] .. '"}', 1)
+  #|  end
+  #|  redis.call('RPUSH', KEYS[3], job)
   #|  redis.call('ZADD', KEYS[4], ARGV[2], job)
   #|end
   #|return job
@@ -111,11 +123,15 @@ let redis_ack_lua : String =
 
 ///|
 /// Atomic Lua: nack removes job from processing & leases, then atomically pushes to ready/delayed/dlq.
+/// Fenced on LREM/ZREM > 0 so a stale worker whose lease expired cannot resurrect an already-reaped/acked job.
 /// KEYS = [processing, leases, target]
 /// ARGV = [raw_payload, next_payload, mode ('ready'|'delayed'|'dlq'), score_ms]
 let redis_nack_lua : String =
-  #|redis.call('LREM', KEYS[1], 1, ARGV[1])
-  #|redis.call('ZREM', KEYS[2], ARGV[1])
+  #|local lrem = redis.call('LREM', KEYS[1], 1, ARGV[1])
+  #|local zrem = redis.call('ZREM', KEYS[2], ARGV[1])
+  #|if lrem == 0 and zrem == 0 then
+  #|  return 0
+  #|end
   #|if ARGV[3] == 'delayed' then
   #|  redis.call('ZADD', KEYS[3], ARGV[4], ARGV[2])
   #|else
@@ -124,14 +140,24 @@ let redis_nack_lua : String =
   #|return 1
 
 ///|
-/// Atomic Lua: lease-aware reaper reclaiming ONLY expired leases (`score <= now_ms`) back to ready.
+/// Atomic Lua: lease-aware reaper reclaiming expired leases (`score <= now_ms`).
+/// Reads strictly start-anchored top-level `attempts` and `max_attempts` so user payloads
+/// cannot spoof DLQ routing, and strips only the trailing `_lease` token.
 let redis_reap_expired_lua : String =
   #|local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1], 'LIMIT', 0, tonumber(ARGV[2]))
   #|local moved = 0
   #|for _, raw in ipairs(expired) do
   #|  if redis.call('ZREM', KEYS[1], raw) == 1 then
   #|    if redis.call('LREM', KEYS[2], 1, raw) >= 1 then
-  #|      redis.call('RPUSH', KEYS[3], raw)
+  #|      local att_s, max_s = string.match(raw, '^{"attempts":(%d+),"max_attempts":(%d+),')
+  #|      local att = tonumber(att_s) or 0
+  #|      local max_att = tonumber(max_s) or 1
+  #|      local clean = string.gsub(raw, ',"_lease":"[^"]*"}$', '}', 1)
+  #|      if att >= max_att and KEYS[4] then
+  #|        redis.call('RPUSH', KEYS[4], clean)
+  #|      else
+  #|        redis.call('RPUSH', KEYS[3], clean)
+  #|      end
   #|      moved = moved + 1
   #|    end
   #|  end
@@ -262,6 +288,7 @@ pub impl JobQueue for RedisJobQueue with fn enqueue(
 pub impl JobQueue for RedisJobQueue with fn poll(self, queue~) -> Job? raise QueueError {
   let now = self.clock.now_ms()
   let lease_until = now + self.lease_timeout_ms
+  let lease_token = self.id_gen.next().to_string()
   let resp = self.client.send_command([
     @utf8.encode("EVAL"),
     @utf8.encode(redis_poll_lua),
@@ -272,6 +299,7 @@ pub impl JobQueue for RedisJobQueue with fn poll(self, queue~) -> Job? raise Que
     @utf8.encode(self.leases_key(queue)),
     @utf8.encode(now.to_string()),
     @utf8.encode(lease_until.to_string()),
+    @utf8.encode(lease_token),
   ]) catch {
     err => raise QueueError::BackendFailure("\{Repr(err)}")
   }
@@ -282,7 +310,12 @@ pub impl JobQueue for RedisJobQueue with fn poll(self, queue~) -> Job? raise Que
         err => raise QueueError::BackendFailure(err.to_string())
       }
       let raw = Job::from_json_value(parsed)
-      let leased : Job = { ..raw, attempts: raw.attempts + 1, }
+      // Real Redis Lua persists incremented attempts (>= 1); fall back to +1 only for static mock replies with 0
+      let leased : Job = if raw.attempts > 0 {
+        raw
+      } else {
+        { ..raw, attempts: 1, }
+      }
       self.in_flight[leased.id] = (leased, raw_text)
       Some(leased)
     }
@@ -295,7 +328,6 @@ pub impl JobQueue for RedisJobQueue with fn ack(self, job_id~) -> Unit raise Que
     Some(entry) => entry
     None => raise QueueError::JobNotFound(job_id)
   }
-  self.in_flight.remove(job_id)
   let _ = self.client.send_command([
     @utf8.encode("EVAL"),
     @utf8.encode(redis_ack_lua),
@@ -306,6 +338,7 @@ pub impl JobQueue for RedisJobQueue with fn ack(self, job_id~) -> Unit raise Que
   ]) catch {
     err => raise QueueError::BackendFailure("\{Repr(err)}")
   }
+  self.in_flight.remove(job_id)
 }
 
 ///|
@@ -314,7 +347,6 @@ pub impl JobQueue for RedisJobQueue with fn nack(self, job_id~, delay_ms?) -> Un
     Some(entry) => entry
     None => raise QueueError::JobNotFound(job_id)
   }
-  self.in_flight.remove(job_id)
   let (target_key, mode, next_payload, score_ms) = if job.attempts <
     job.max_attempts {
     let wait = match delay_ms {
@@ -346,11 +378,12 @@ pub impl JobQueue for RedisJobQueue with fn nack(self, job_id~, delay_ms?) -> Un
   ]) catch {
     err => raise QueueError::BackendFailure("\{Repr(err)}")
   }
+  self.in_flight.remove(job_id)
 }
 
 ///|
 /// Lease-aware reaper: atomically reclaims ONLY expired processing jobs (`lease_deadline <= now_ms`)
-/// back into the ready queue without stealing active jobs from live workers.
+/// back into the ready queue, routing exhausted poison pills (`attempts >= max_attempts`) to DLQ.
 pub async fn RedisJobQueue::requeue_processing(
   self : RedisJobQueue,
   queue~ : String,
@@ -361,10 +394,11 @@ pub async fn RedisJobQueue::requeue_processing(
   let resp = self.client.send_command([
     @utf8.encode("EVAL"),
     @utf8.encode(redis_reap_expired_lua),
-    @utf8.encode("3"),
+    @utf8.encode("4"),
     @utf8.encode(self.leases_key(queue)),
     @utf8.encode(self.processing_key(queue)),
     @utf8.encode(self.ready_key(queue)),
+    @utf8.encode(self.dlq_key(queue)),
     @utf8.encode(now.to_string()),
     @utf8.encode(limit.to_string()),
   ]) catch {

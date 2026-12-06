@@ -59,11 +59,11 @@ pub async fn[E : @driver.SqlExecutor] insert_many_exec(
     }
   }
   let eff_cols = columns.length() + (if tenant_col is Some(_) { 1 } else { 0 })
-  let step = effective_insert_batch_size(
-    exec.dialect(),
-    eff_cols,
-    requested=batch_size,
-  )
+  let req_step = if batch_size < 1 { 1 } else { batch_size }
+  let driver_cap = exec.max_bind_params() /
+    (if eff_cols < 1 { 1 } else { eff_cols })
+  let cap = if driver_cap < 1 { 1 } else { driver_cap }
+  let step = if req_step < cap { req_step } else { cap }
   let mut total_affected = 0L
   let mut last_id : Int64? = None
   let total_rows = rows.length()

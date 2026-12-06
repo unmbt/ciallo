@@ -923,13 +923,24 @@ pub fn introspect_snapshot_to_mbt(snapshot : @migrate.SchemaSnapshot) -> String 
 }
 
 ///|
-fn find_pk_field(t : OrmTableSpec) -> OrmFieldMeta? {
+fn find_pk_fields(t : OrmTableSpec) -> Array[OrmFieldMeta] {
+  let out : Array[OrmFieldMeta] = []
   for f in t.fields {
     if f.is_pk {
-      return Some(f)
+      out.push(f)
     }
   }
-  None
+  out
+}
+
+///|
+fn find_pk_field(t : OrmTableSpec) -> OrmFieldMeta? {
+  let pks = find_pk_fields(t)
+  if pks.length() == 1 {
+    Some(pks[0])
+  } else {
+    None
+  }
 }
 
 ///|
@@ -1115,99 +1126,116 @@ pub fn generate_orm_source(
       )
     }
 
-    // 2. PK-based methods: find_*_by_id, update_*_by_id, delete_*_by_id (+ hard_delete_*_by_id)
-    let pk_field = find_pk_field(t)
-    match pk_field {
-      Some(pk) => {
-        let sel_tenant_line = match t.tenant_col {
-          Some(tc) => "\n    tenant_col=\"\{tc}\","
-          None => ""
+    // 2. PK-based methods: single PK -> *_by_id, composite PK -> *_by_pk (GEN-04: never drop extra PK columns!)
+    let pk_fields = find_pk_fields(t)
+    if !pk_fields.is_empty() {
+      let is_composite_pk = pk_fields.length() > 1
+      let method_suffix = if is_composite_pk { "by_pk" } else { "by_id" }
+      let pk_params_block = if is_composite_pk {
+        let parts : Array[String] = []
+        for pk in pk_fields {
+          parts.push("  \{pk.field_name}~ : \{pk.ty},\n")
         }
-        let sel_sd_line = match t.soft_delete_col {
-          Some(sd) => "\n    soft_delete_col=\"\{sd}\","
-          None => ""
+        parts.join("")
+      } else {
+        "  id : \{pk_fields[0].ty},\n"
+      }
+      let pk_where_expr = if is_composite_pk {
+        let conds : Array[String] = []
+        for pk in pk_fields {
+          conds.push("\{snake}_col_\{pk.field_name}.eq(\{pk.field_name})")
         }
-        // find_*_by_id
-        sb.write_string(
-          "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::find_\{snake}_by_id(\n  self : \{sname}Queries[E],\n  id : \{pk.ty},\n  loc~ : SourceLoc,\n) -> \{sname}? raise @codec.DataError {\n",
-        )
-        sb.write_string(
-          "  let ast = @ast.SelectAst::SelectAst(\n    from_table=\"\{t.table_name}\",\{sel_tenant_line}\{sel_sd_line}\n    where_clause=\{snake}_col_\{pk.field_name}.eq(id),\n    limit=1,\n  )\n",
-        )
-        sb.write_string(
-          "  let rows = self.exec.exec_select_ast(ast, loc)\n  if rows.is_empty() {\n    None\n  } else {\n    Some(@orm_schema.FromRow::from_row(rows[0]))\n  }\n}\n\n",
-        )
+        "@ast.Expr::And([" + conds.join(", ") + "])"
+      } else {
+        "\{snake}_col_\{pk_fields[0].field_name}.eq(id)"
+      }
+      let sel_tenant_line = match t.tenant_col {
+        Some(tc) => "\n    tenant_col=\"\{tc}\","
+        None => ""
+      }
+      let sel_sd_line = match t.soft_delete_col {
+        Some(sd) => "\n    soft_delete_col=\"\{sd}\","
+        None => ""
+      }
+      // find_*_by_id / find_*_by_pk
+      sb.write_string(
+        "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::find_\{snake}_\{method_suffix}(\n  self : \{sname}Queries[E],\n\{pk_params_block}  loc~ : SourceLoc,\n) -> \{sname}? raise @codec.DataError {\n",
+      )
+      sb.write_string(
+        "  let ast = @ast.SelectAst::SelectAst(\n    from_table=\"\{t.table_name}\",\{sel_tenant_line}\{sel_sd_line}\n    where_clause=\{pk_where_expr},\n    limit=1,\n  )\n",
+      )
+      sb.write_string(
+        "  let rows = self.exec.exec_select_ast(ast, loc)\n  if rows.is_empty() {\n    None\n  } else {\n    Some(@orm_schema.FromRow::from_row(rows[0]))\n  }\n}\n\n",
+      )
 
-        // update_*_by_id
-        let patch_params : Array[String] = []
-        for f in t.fields {
-          if f.is_pk {
-            continue
-          }
-          let base_ty = if f.ty.has_suffix("?") {
-            f.ty[:f.ty.length() - 1].to_owned()
-          } else {
-            f.ty
-          }
-          patch_params.push(
-            "\{f.field_name}~ : @ast.Patch[\{base_ty}] = @ast.Patch::Keep",
-          )
+      // update_*_by_id / update_*_by_pk
+      let patch_params : Array[String] = []
+      for f in t.fields {
+        if f.is_pk {
+          continue
         }
-        let patch_block = if patch_params.is_empty() {
-          ""
+        let base_ty = if f.ty.has_suffix("?") {
+          f.ty[:f.ty.length() - 1].to_owned()
         } else {
-          "  " + patch_params.join(",\n  ") + ",\n"
+          f.ty
+        }
+        patch_params.push(
+          "\{f.field_name}~ : @ast.Patch[\{base_ty}] = @ast.Patch::Keep",
+        )
+      }
+      let patch_block = if patch_params.is_empty() {
+        ""
+      } else {
+        "  " + patch_params.join(",\n  ") + ",\n"
+      }
+      sb.write_string(
+        "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::update_\{snake}_\{method_suffix}(\n  self : \{sname}Queries[E],\n\{pk_params_block}\{patch_block}  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
+      )
+      sb.write_string("  let sets : Array[(String, @ast.Expr)] = []\n")
+      for f in t.fields {
+        if f.is_pk {
+          continue
         }
         sb.write_string(
-          "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::update_\{snake}_by_id(\n  self : \{sname}Queries[E],\n  id : \{pk.ty},\n\{patch_block}  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
+          "  match \{f.field_name} {\n    @ast.Patch::Keep => ()\n    @ast.Patch::Set(v) =>\n      sets.push(\n        (\"\{f.col_name}\", @ast.Expr::Param(@orm_schema.ToSqlValue::to_sql_value(v))),\n      )\n    @ast.Patch::Clear =>\n      sets.push((\"\{f.col_name}\", @ast.Expr::Param(@orm_schema.SqlValue::Null)))\n  }\n",
         )
-        sb.write_string("  let sets : Array[(String, @ast.Expr)] = []\n")
-        for f in t.fields {
-          if f.is_pk {
-            continue
-          }
-          sb.write_string(
-            "  match \{f.field_name} {\n    @ast.Patch::Keep => ()\n    @ast.Patch::Set(v) =>\n      sets.push(\n        (\"\{f.col_name}\", @ast.Expr::Param(@orm_schema.ToSqlValue::to_sql_value(v))),\n      )\n    @ast.Patch::Clear =>\n      sets.push((\"\{f.col_name}\", @ast.Expr::Param(@orm_schema.SqlValue::Null)))\n  }\n",
-          )
-        }
-        sb.write_string(
-          "  if sets.is_empty() {\n    return @driver.ExecResult::ExecResult(rows_affected=0L)\n  }\n",
-        )
-        sb.write_string(
-          "  let ast = @ast.UpdateAst::UpdateAst(\n    table=\"\{t.table_name}\",\{sel_tenant_line}\n    assignments=sets,\n    where_clause=\{snake}_col_\{pk.field_name}.eq(id),\n  )\n",
-        )
-        sb.write_string("  self.exec.exec_update_ast(ast, loc)\n}\n\n")
+      }
+      sb.write_string(
+        "  if sets.is_empty() {\n    return @driver.ExecResult::ExecResult(rows_affected=0L)\n  }\n",
+      )
+      sb.write_string(
+        "  let ast = @ast.UpdateAst::UpdateAst(\n    table=\"\{t.table_name}\",\{sel_tenant_line}\n    assignments=sets,\n    where_clause=\{pk_where_expr},\n  )\n",
+      )
+      sb.write_string("  self.exec.exec_update_ast(ast, loc)\n}\n\n")
 
-        // delete_*_by_id (soft delete UPDATE when soft_delete_col configured, plus hard_delete_*_by_id)
-        match t.soft_delete_col {
-          Some(sd_col) => {
-            sb.write_string(
-              "///|\n/// Soft-deletes \{sname} by setting `\{sd_col}` (hook-safe; use `hard_delete_\{snake}_by_id` to physically remove).\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::delete_\{snake}_by_id(\n  self : \{sname}Queries[E],\n  id : \{pk.ty},\n  deleted_at~ : @orm_schema.SqlValue = @orm_schema.SqlValue::Int64(1L),\n  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
-            )
-            sb.write_string(
-              "  let ast = @ast.UpdateAst::UpdateAst(\n    table=\"\{t.table_name}\",\{sel_tenant_line}\n    assignments=[(\"\{sd_col}\", @ast.Expr::Param(deleted_at))],\n    where_clause=\{snake}_col_\{pk.field_name}.eq(id),\n  )\n",
-            )
-            sb.write_string("  self.exec.exec_update_ast(ast, loc)\n}\n\n")
-            sb.write_string(
-              "///|\n/// Physically deletes \{sname} by primary key (still respects tenant isolation hooks).\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::hard_delete_\{snake}_by_id(\n  self : \{sname}Queries[E],\n  id : \{pk.ty},\n  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
-            )
-            sb.write_string(
-              "  let ast = @ast.DeleteAst::DeleteAst(\n    table=\"\{t.table_name}\",\{sel_tenant_line}\n    where_clause=\{snake}_col_\{pk.field_name}.eq(id),\n  )\n",
-            )
-            sb.write_string("  self.exec.exec_delete_ast(ast, loc)\n}\n\n")
-          }
-          None => {
-            sb.write_string(
-              "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::delete_\{snake}_by_id(\n  self : \{sname}Queries[E],\n  id : \{pk.ty},\n  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
-            )
-            sb.write_string(
-              "  let ast = @ast.DeleteAst::DeleteAst(\n    table=\"\{t.table_name}\",\{sel_tenant_line}\n    where_clause=\{snake}_col_\{pk.field_name}.eq(id),\n  )\n",
-            )
-            sb.write_string("  self.exec.exec_delete_ast(ast, loc)\n}\n\n")
-          }
+      // delete_*_by_id / delete_*_by_pk (soft delete UPDATE when soft_delete_col configured, plus hard_delete_*)
+      match t.soft_delete_col {
+        Some(sd_col) => {
+          sb.write_string(
+            "///|\n/// Soft-deletes \{sname} by setting `\{sd_col}` (hook-safe; use `hard_delete_\{snake}_\{method_suffix}` to physically remove).\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::delete_\{snake}_\{method_suffix}(\n  self : \{sname}Queries[E],\n\{pk_params_block}  deleted_at~ : @orm_schema.SqlValue = @orm_schema.SqlValue::Int64(1L),\n  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
+          )
+          sb.write_string(
+            "  let ast = @ast.UpdateAst::UpdateAst(\n    table=\"\{t.table_name}\",\{sel_tenant_line}\n    assignments=[(\"\{sd_col}\", @ast.Expr::Param(deleted_at))],\n    where_clause=\{pk_where_expr},\n  )\n",
+          )
+          sb.write_string("  self.exec.exec_update_ast(ast, loc)\n}\n\n")
+          sb.write_string(
+            "///|\n/// Physically deletes \{sname} by primary key (still respects tenant isolation hooks).\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::hard_delete_\{snake}_\{method_suffix}(\n  self : \{sname}Queries[E],\n\{pk_params_block}  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
+          )
+          sb.write_string(
+            "  let ast = @ast.DeleteAst::DeleteAst(\n    table=\"\{t.table_name}\",\{sel_tenant_line}\n    where_clause=\{pk_where_expr},\n  )\n",
+          )
+          sb.write_string("  self.exec.exec_delete_ast(ast, loc)\n}\n\n")
+        }
+        None => {
+          sb.write_string(
+            "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::delete_\{snake}_\{method_suffix}(\n  self : \{sname}Queries[E],\n\{pk_params_block}  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
+          )
+          sb.write_string(
+            "  let ast = @ast.DeleteAst::DeleteAst(\n    table=\"\{t.table_name}\",\{sel_tenant_line}\n    where_clause=\{pk_where_expr},\n  )\n",
+          )
+          sb.write_string("  self.exec.exec_delete_ast(ast, loc)\n}\n\n")
         }
       }
-      None => ()
     }
 
     let page_tenant_line = match t.tenant_col {
@@ -1266,7 +1294,7 @@ pub fn generate_orm_source(
     )
 
     // 4. Anti-N+1 batch IN preloaders for both has_many and belongs_to (respecting custom table & arbitrary PK/FK types!)
-    let self_pk_ty = match pk_field {
+    let self_pk_ty = match find_pk_field(t) {
       Some(pk) => pk.ty
       None => "Int64"
     }

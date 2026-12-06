@@ -1244,3 +1244,49 @@ async test "TASK-7.3: WinterTC real-framework hardening (MessageChannel, BYOB/pu
   )
   assert_eq(engine.pool_stats().in_use, 0)
 }
+
+///|
+async test "SSR-02: CPU slice timeout caught by JS try/catch still taints and evicts dirty QjsWorker" {
+  let entry_js =
+    #|let poisoned = false;
+    #|export default {
+    #|  async fetch(req) {
+    #|    const url = new URL(req.url);
+    #|    if (url.pathname === "/spin-caught") {
+    #|      poisoned = true;
+    #|      try {
+    #|        while (true) {}
+    #|      } catch (_err) {
+    #|        return new Response("caught-fallback");
+    #|      }
+    #|    }
+    #|    return new Response(poisoned ? "DIRTY" : "CLEAN");
+    #|  }
+    #|};
+  let engine = @ssr_qjs.QjsSsrEngine::from_esm_sources(
+    entry_specifier="/entry.mjs",
+    modules=Map([("/entry.mjs", entry_js)]),
+    options=@ssr_qjs.QjsPoolOptions::QjsPoolOptions(
+      pool_size=1,
+      min_idle=0,
+      max_cpu_slice_ms=25,
+      max_render_wall_ms=500,
+    ),
+  )
+  defer @async.protect_from_cancel(() => engine.on_stop())
+  let app = @core.App::App().use_bundle(@ssr.SsrBundle::SsrBundle(engine~))
+
+  // Request 1 mutates module global `poisoned = true`, hits CPU interrupt, catches it in JS
+  let r1 = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/spin-caught"),
+  )
+  assert_true(r1.status == 200 || r1.status == 504)
+
+  // Request 2 MUST run on a fresh rebuilt worker (`CLEAN`), NEVER seeing `poisoned = true` (`DIRTY`)!
+  let r2 = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/check"),
+  )
+  assert_eq(r2.status, 200)
+  assert_eq(r2.body.read_all_text(), "CLEAN")
+  assert_eq(engine.pool_stats().in_use, 0)
+}

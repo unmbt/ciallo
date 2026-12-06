@@ -30,17 +30,37 @@ pub async fn[
     }
   }
   let sql_keys = unique_keys.map(k => @schema.ToSqlValue::to_sql_value(k))
-  let ast = @ast.SelectAst::SelectAst(
-    from_table=child_table,
-    soft_delete_col?,
-    tenant_col?,
-    where_clause=@ast.Expr::InList(
-      expr=@ast.Expr::Column(table=child_table, name=fk_col),
-      values=sql_keys,
-      negated=false,
-    ),
-  )
-  let rows = exec.exec_select_ast(ast, loc)
+  // Respect per-driver bind parameter limit (e.g. Cloudflare D1 hard cap of 100 params)
+  let reserve = if tenant_col is Some(_) { 1 } else { 0 }
+  let raw_cap = exec.max_bind_params() - reserve
+  let chunk_size = if raw_cap < 1 { 1 } else { raw_cap }
+  let rows : Array[@schema.SqlRow] = []
+  let mut offset = 0
+  while offset < sql_keys.length() {
+    let end = if offset + chunk_size < sql_keys.length() {
+      offset + chunk_size
+    } else {
+      sql_keys.length()
+    }
+    let slice : Array[@schema.SqlValue] = Array(capacity=end - offset)
+    for i in offset..<end {
+      slice.push(sql_keys[i])
+    }
+    let ast = @ast.SelectAst::SelectAst(
+      from_table=child_table,
+      soft_delete_col?,
+      tenant_col?,
+      where_clause=@ast.Expr::InList(
+        expr=@ast.Expr::Column(table=child_table, name=fk_col),
+        values=slice,
+        negated=false,
+      ),
+    )
+    for r in exec.exec_select_ast(ast, loc) {
+      rows.push(r)
+    }
+    offset = end
+  }
   let grouped : Map[K, Array[C]] = Map([])
   for r in rows {
     let child : C = @schema.FromRow::from_row(r)
@@ -94,17 +114,36 @@ pub async fn[
     }
   }
   let sql_keys = unique_keys.map(k => @schema.ToSqlValue::to_sql_value(k))
-  let ast = @ast.SelectAst::SelectAst(
-    from_table=parent_table,
-    soft_delete_col?,
-    tenant_col?,
-    where_clause=@ast.Expr::InList(
-      expr=@ast.Expr::Column(table=parent_table, name=pk_col),
-      values=sql_keys,
-      negated=false,
-    ),
-  )
-  let rows = exec.exec_select_ast(ast, loc)
+  let reserve = if tenant_col is Some(_) { 1 } else { 0 }
+  let raw_cap = exec.max_bind_params() - reserve
+  let chunk_size = if raw_cap < 1 { 1 } else { raw_cap }
+  let rows : Array[@schema.SqlRow] = []
+  let mut offset = 0
+  while offset < sql_keys.length() {
+    let end = if offset + chunk_size < sql_keys.length() {
+      offset + chunk_size
+    } else {
+      sql_keys.length()
+    }
+    let slice : Array[@schema.SqlValue] = Array(capacity=end - offset)
+    for i in offset..<end {
+      slice.push(sql_keys[i])
+    }
+    let ast = @ast.SelectAst::SelectAst(
+      from_table=parent_table,
+      soft_delete_col?,
+      tenant_col?,
+      where_clause=@ast.Expr::InList(
+        expr=@ast.Expr::Column(table=parent_table, name=pk_col),
+        values=slice,
+        negated=false,
+      ),
+    )
+    for r in exec.exec_select_ast(ast, loc) {
+      rows.push(r)
+    }
+    offset = end
+  }
   let by_pk : Map[K, P] = Map([])
   for r in rows {
     let parent : P = @schema.FromRow::from_row(r)

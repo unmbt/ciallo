@@ -186,3 +186,76 @@ test "CompiledSchema precompiles Thompson NFA patterns and matches consistently 
   assert_eq(c_issues[0].path, "/slug")
   assert_eq(c_issues[1].path, "/code")
 }
+
+///|
+test "CORE-02: Track 2 Union normalization strips extra sensitive fields without leaking raw JSON" {
+  let user_schema = @schema.SchemaNode::object([
+    @schema.ObjectField::ObjectField("id", @schema.SchemaNode::integer()),
+    @schema.ObjectField::ObjectField("name", @schema.SchemaNode::string()),
+  ])
+  let bot_schema = @schema.SchemaNode::object([
+    @schema.ObjectField::ObjectField("bot_id", @schema.SchemaNode::string()),
+    @schema.ObjectField::ObjectField("scope", @schema.SchemaNode::string()),
+  ])
+  let union_schema = @schema.SchemaNode::union([user_schema, bot_schema])
+  let compiled = @schema.CompiledSchema::compile(union_schema)
+
+  // Object with extra undeclared sensitive field must still match user_schema and strip password_hash
+  let leaky_user = Json::object(
+    Map([
+      ("id", Json::number(7.0)),
+      ("name", Json::string("alice")),
+      ("password_hash", Json::string("argon2$supersecret")),
+    ]),
+  )
+  let norm_compiled = compiled.normalize(leaky_user)
+  let norm_direct = @schema.normalize_json(leaky_user, union_schema)
+  let expected = Json::object(
+    Map([("id", Json::number(7.0)), ("name", Json::string("alice"))]),
+  )
+  assert_eq(norm_compiled, expected)
+  assert_eq(norm_direct, expected)
+
+  // FieldMask projection on union with extra sensitive field also strips secrets
+  let mask = @schema.FieldMask::parse("name")
+  let projected = @schema.project_json(leaky_user, union_schema, mask)
+  assert_eq(projected, Json::object(Map([("name", Json::string("alice"))])))
+
+  // Unmatched arbitrary object or array of objects must NOT leak sensitive fields verbatim
+  let unmatched = Json::object(Map([("password_hash", Json::string("secret"))]))
+  assert_eq(compiled.normalize(unmatched), Json::object(Map([])))
+  assert_eq(
+    @schema.normalize_json(unmatched, union_schema),
+    Json::object(Map([])),
+  )
+  let unmatched_arr = Json::array([unmatched])
+  assert_eq(compiled.normalize(unmatched_arr), Json::array([]))
+  assert_eq(
+    @schema.normalize_json(unmatched_arr, union_schema),
+    Json::array([]),
+  )
+
+  // Nested Union scoring: strict nested union beats permissive additional_properties=true branch
+  let permissive_schema = @schema.SchemaNode::object(
+    [
+      @schema.ObjectField::ObjectField(
+        "meta",
+        @schema.SchemaNode::string(),
+        required=false,
+      ),
+    ],
+    additional_properties=true,
+  )
+  let nested_union = @schema.SchemaNode::union([union_schema, permissive_schema])
+  let nested_compiled = @schema.CompiledSchema::compile(nested_union)
+  let leaky_with_meta = Json::object(
+    Map([
+      ("id", Json::number(7.0)),
+      ("name", Json::string("alice")),
+      ("meta", Json::string("ok")),
+      ("password_hash", Json::string("argon2$supersecret")),
+    ]),
+  )
+  assert_eq(nested_compiled.normalize(leaky_with_meta), expected)
+  assert_eq(@schema.normalize_json(leaky_with_meta, nested_union), expected)
+}

@@ -86,7 +86,7 @@ pub fn HealthStatus::to_json(Self) -> @json.Json
 pub struct MemoryKv {
   // private fields
 }
-pub fn MemoryKv::MemoryKv(clock? : &Clock) -> Self
+pub fn MemoryKv::MemoryKv(clock? : &Clock, max_entries? : Int32) -> Self
 pub impl KvStore for MemoryKv
 
 pub struct MockHttpClient {
@@ -142,6 +142,7 @@ pub(open) trait KvStore {
   async fn get(Self, StringView) -> String? raise RuntimeError
   async fn put(Self, StringView, StringView, ttl_sec? : Int32) -> Unit raise RuntimeError
   async fn delete(Self, StringView) -> Unit raise RuntimeError
+  async fn put_if_absent(Self, StringView, StringView, ttl_sec? : Int32) -> Bool raise RuntimeError = _
 }
 
 pub(open) trait Lifecycle {

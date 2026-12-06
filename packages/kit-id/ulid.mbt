@@ -141,7 +141,7 @@ pub struct UlidGenerator {
   now_ms : () -> Int64
   mut last_ms : Int64
   last_rand : FixedArray[Byte]
-  mut rng_state : UInt64
+  priv csprng : ChaChaCsprng
 }
 
 ///|
@@ -149,27 +149,17 @@ pub fn UlidGenerator::UlidGenerator(
   now_ms~ : () -> Int64,
   seed? : UInt64,
 ) -> UlidGenerator {
-  let raw_seed = match seed {
-    Some(s) => s
-    None => host_random_u64()
-  }
-  let init_seed = if raw_seed == 0UL { 0xd1b54a32d192ed03UL } else { raw_seed }
   {
     now_ms,
     last_ms: -1L,
     last_rand: FixedArray::make(10, b'\x00'),
-    rng_state: init_seed,
+    csprng: ChaChaCsprng::from_host_or_seed(seed, 0x554C4944U),
   }
 }
 
 ///|
 fn UlidGenerator::next_u64(self : UlidGenerator) -> UInt64 {
-  let mut x = self.rng_state
-  x = x ^ (x >> 12)
-  x = x ^ (x << 25)
-  x = x ^ (x >> 27)
-  self.rng_state = x
-  x * 0x2545F4914F6CDD1DUL
+  self.csprng.next_u64()
 }
 
 ///|

@@ -501,8 +501,136 @@ impl @driver.SqlTx for D1Tx with fn dialect(_self) -> @dialect.DialectKind {
 }
 
 ///|
+
+///|
+/// Strips leading whitespace and SQL comments (`-- ...` and `/* ... */`),
+/// verifies the first statement is a single pure read-only query (`SELECT`/`VALUES`/`EXPLAIN`),
+/// and rejects multi-statement batches (`; ...`) outside string literals/comments.
+fn is_read_only_d1_sql(sql : String) -> Bool {
+  let len = sql.length()
+  let mut i = 0
+  while i < len {
+    let cu = sql.code_unit_at(i)
+    if cu == ' ' || cu == '\t' || cu == '\r' || cu == '\n' {
+      i += 1
+    } else if cu == '-' && i + 1 < len && sql.code_unit_at(i + 1) == '-' {
+      i += 2
+      while i < len && sql.code_unit_at(i) != '\n' {
+        i += 1
+      }
+    } else if cu == '/' && i + 1 < len && sql.code_unit_at(i + 1) == '*' {
+      i += 2
+      while i + 1 < len &&
+            !(sql.code_unit_at(i) == '*' && sql.code_unit_at(i + 1) == '/') {
+        i += 1
+      }
+      i = if i + 2 <= len { i + 2 } else { len }
+    } else {
+      break
+    }
+  }
+  let start = i
+  while i < len {
+    let cu = sql.code_unit_at(i)
+    let is_ident = (cu >= 'a' && cu <= 'z') ||
+      (cu >= 'A' && cu <= 'Z') ||
+      (cu >= '0' && cu <= '9') ||
+      cu == '_'
+    if !is_ident {
+      break
+    }
+    i += 1
+  }
+  if i == start {
+    return false
+  }
+  let kw = sql[start:i].to_upper()
+  if kw != "SELECT" && kw != "VALUES" && kw != "EXPLAIN" {
+    return false
+  }
+  // Reject any second statement after a `;` outside strings/comments
+  let mut in_single = false
+  let mut in_double = false
+  let mut in_line_comment = false
+  let mut in_block_comment = false
+  let mut saw_semicolon = false
+  while i < len {
+    let cu = sql.code_unit_at(i)
+    let next_cu : UInt16? = if i + 1 < len {
+      Some(sql.code_unit_at(i + 1))
+    } else {
+      None
+    }
+    if in_line_comment {
+      if cu == '\n' {
+        in_line_comment = false
+      }
+      i += 1
+    } else if in_block_comment {
+      if cu == '*' && next_cu == Some('/') {
+        in_block_comment = false
+        i += 2
+      } else {
+        i += 1
+      }
+    } else if in_single {
+      if cu == '\'' {
+        if next_cu == Some('\'') {
+          i += 2
+        } else {
+          in_single = false
+          i += 1
+        }
+      } else {
+        i += 1
+      }
+    } else if in_double {
+      if cu == '"' {
+        if next_cu == Some('"') {
+          i += 2
+        } else {
+          in_double = false
+          i += 1
+        }
+      } else {
+        i += 1
+      }
+    } else if cu == '-' && next_cu == Some('-') {
+      in_line_comment = true
+      i += 2
+    } else if cu == '/' && next_cu == Some('*') {
+      in_block_comment = true
+      i += 2
+    } else if saw_semicolon {
+      if cu == ' ' || cu == '\t' || cu == '\r' || cu == '\n' || cu == ';' {
+        i += 1
+      } else {
+        return false
+      }
+    } else if cu == '\'' {
+      in_single = true
+      i += 1
+    } else if cu == '"' {
+      in_double = true
+      i += 1
+    } else if cu == ';' {
+      saw_semicolon = true
+      i += 1
+    } else {
+      i += 1
+    }
+  }
+  true
+}
+
+///|
 impl @driver.SqlTx for D1Tx with fn is_buffered_batch(_self) -> Bool {
   true
+}
+
+///|
+impl @driver.SqlTx for D1Tx with fn max_bind_params(_self) -> Int32 {
+  100
 }
 
 ///|
@@ -511,6 +639,14 @@ impl @driver.SqlTx for D1Tx with fn query_rows(self, sql, params) -> Array[
 ] raise @codec.DataError {
   if self.closed {
     raise @codec.DataError::TxAlreadyClosed
+  }
+  // DATA-04: Reject write statements (e.g. INSERT/UPDATE/DELETE ... RETURNING)
+  // in query_rows so they never bypass buffered batch rollback!
+  if !is_read_only_d1_sql(sql) {
+    raise @codec.DataError::BackendError(
+      code="D1_WRITE_QUERY_IN_TX_UNSUPPORTED",
+      message="Cloudflare D1 buffered batch transactions forbid executing write/RETURNING queries via query_rows; use execute() so writes stay atomic and rollback-safe",
+    )
   }
   if !self.staged.is_empty() {
     raise @codec.DataError::BackendError(
@@ -601,6 +737,12 @@ impl @driver.SqlTx for D1Tx with fn rollback(self) -> Unit raise @codec.DataErro
 ///|
 pub impl @driver.SqlDriver for D1Driver with fn dialect(_self) -> @dialect.DialectKind {
   @dialect.DialectKind::Sqlite
+}
+
+///|
+/// Cloudflare D1 enforces a strict hard limit of 100 bound parameters per SQL statement.
+pub impl @driver.SqlDriver for D1Driver with fn max_bind_params(_self) -> Int32 {
+  100
 }
 
 ///|

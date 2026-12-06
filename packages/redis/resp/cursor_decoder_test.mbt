@@ -51,9 +51,28 @@ test "RespDecoder cursor buffer handles large pipelined batch with compaction an
 test "RespDecoder rejects huge declared aggregate counts on short buffers without OOM allocation" {
   let dec_arr = @resp.RespDecoder::RespDecoder()
   dec_arr.feed(b"*1000000000\r\n"[:])
-  assert_eq(dec_arr.next_frame(), None)
+  let arr_rejected = try {
+    ignore(dec_arr.next_frame())
+    false
+  } catch {
+    @codec.DataError::ProtocolError(_) => true
+    _ => false
+  }
+  assert_true(arr_rejected)
 
   let dec_map = @resp.RespDecoder::RespDecoder()
   dec_map.feed(b"%1000000000\r\n"[:])
-  assert_eq(dec_map.next_frame(), None)
+  let map_rejected = try {
+    ignore(dec_map.next_frame())
+    false
+  } catch {
+    @codec.DataError::ProtocolError(_) => true
+    _ => false
+  }
+  assert_true(map_rejected)
+
+  // Bounded incomplete aggregate still returns None without premature allocation
+  let dec_partial = @resp.RespDecoder::RespDecoder()
+  dec_partial.feed(b"*100\r\n"[:])
+  assert_eq(dec_partial.next_frame(), None)
 }

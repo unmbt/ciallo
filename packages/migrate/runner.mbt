@@ -339,15 +339,82 @@ pub fn split_sql_statements(sql : StringView) -> Array[String] {
 }
 
 ///|
-fn is_sqlite_fk_toggle_pragma(stmt : String) -> (Bool, Bool) {
-  let norm = stmt.trim().to_upper()
-  if norm.has_prefix("PRAGMA FOREIGN_KEYS") && norm.contains("OFF") {
-    (true, false)
-  } else if norm.has_prefix("PRAGMA FOREIGN_KEYS") && norm.contains("ON") {
-    (true, true)
-  } else {
-    (false, false)
+/// Strips leading whitespace and SQL comments (`-- ...` and `/* ... */`) and
+/// tokenizes a SQLite PRAGMA statement into uppercase words/operators.
+fn parse_sqlite_pragma_tokens(stmt : String) -> Array[String] {
+  let len = stmt.length()
+  let tokens : Array[String] = []
+  let mut i = 0
+  while i < len {
+    let cu = stmt.code_unit_at(i)
+    if cu == ' ' || cu == '\t' || cu == '\r' || cu == '\n' {
+      i += 1
+    } else if cu == '-' && i + 1 < len && stmt.code_unit_at(i + 1) == '-' {
+      i += 2
+      while i < len && stmt.code_unit_at(i) != '\n' {
+        i += 1
+      }
+    } else if cu == '/' && i + 1 < len && stmt.code_unit_at(i + 1) == '*' {
+      i += 2
+      while i + 1 < len &&
+            !(stmt.code_unit_at(i) == '*' && stmt.code_unit_at(i + 1) == '/') {
+        i += 1
+      }
+      i = if i + 2 <= len { i + 2 } else { len }
+    } else if cu == '=' || cu == '(' || cu == ')' || cu == ';' {
+      tokens.push(stmt[i:i + 1].to_owned())
+      i += 1
+    } else {
+      let start = i
+      while i < len {
+        let c = stmt.code_unit_at(i)
+        if c == ' ' ||
+          c == '\t' ||
+          c == '\r' ||
+          c == '\n' ||
+          c == '=' ||
+          c == '(' ||
+          c == ')' ||
+          c == ';' ||
+          (c == '-' && i + 1 < len && stmt.code_unit_at(i + 1) == '-') ||
+          (c == '/' && i + 1 < len && stmt.code_unit_at(i + 1) == '*') {
+          break
+        }
+        i += 1
+      }
+      tokens.push(stmt[start:i].to_upper().to_owned())
+    }
   }
+  tokens
+}
+
+///|
+fn is_sqlite_fk_toggle_pragma(stmt : String) -> (Bool, Bool) {
+  let tokens = parse_sqlite_pragma_tokens(stmt)
+  if tokens.length() < 3 || tokens[0] != "PRAGMA" || tokens[1] != "FOREIGN_KEYS" {
+    return (false, false)
+  }
+  let mut val_idx = 2
+  if val_idx < tokens.length() &&
+    (tokens[val_idx] == "=" || tokens[val_idx] == "(") {
+    val_idx += 1
+  }
+  if val_idx >= tokens.length() {
+    return (false, false)
+  }
+  match tokens[val_idx] {
+    "OFF" | "0" | "FALSE" | "NO" => (true, false)
+    "ON" | "1" | "TRUE" | "YES" => (true, true)
+    _ => (false, false)
+  }
+}
+
+///|
+fn is_sqlite_fk_check_pragma(stmt : String) -> Bool {
+  let tokens = parse_sqlite_pragma_tokens(stmt)
+  tokens.length() >= 2 &&
+  tokens[0] == "PRAGMA" &&
+  tokens[1] == "FOREIGN_KEY_CHECK"
 }
 
 ///|
@@ -362,7 +429,6 @@ async fn exec_script_in_tx(
   let raw_stmts = split_sql_statements(script)
   let is_sqlite = driver.dialect() == @dialect.DialectKind::Sqlite
   let mut disable_fk_outer = false
-  let mut enable_fk_outer = false
   let tx_stmts : Array[String] = []
   for stmt in raw_stmts {
     if is_sqlite {
@@ -370,27 +436,19 @@ async fn exec_script_in_tx(
       if is_toggle {
         if !turn_on {
           disable_fk_outer = true
-        } else {
-          enable_fk_outer = true
         }
         continue
       }
     }
     tx_stmts.push(stmt)
   }
-  if disable_fk_outer {
-    ignore(driver.execute("PRAGMA foreign_keys = OFF;", []))
+  // DATA-05: Keep PRAGMA foreign_keys = OFF + BEGIN + PRAGMA foreign_keys = ON
+  // atomically bound to a single physical connection via begin_tx_sqlite_no_fk().
+  let tx = if disable_fk_outer {
+    driver.begin_tx_sqlite_no_fk()
+  } else {
+    driver.begin_tx()
   }
-  defer (if disable_fk_outer || enable_fk_outer {
-    @async.protect_from_cancel(() => {
-      ignore(driver.execute("PRAGMA foreign_keys = ON;", [])) catch {
-        _ => ()
-      }
-    }) catch {
-      _ => ()
-    }
-  })
-  let tx = driver.begin_tx()
   let mut committed = false
   defer (if !committed {
     @async.protect_from_cancel(() => tx.rollback()) catch {
@@ -398,7 +456,18 @@ async fn exec_script_in_tx(
     }
   })
   for stmt in tx_stmts {
-    ignore(tx.execute(stmt, []))
+    if is_sqlite && is_sqlite_fk_check_pragma(stmt) {
+      // DATA-05: PRAGMA foreign_key_check returns violation rows instead of raising an error!
+      let violations = tx.query_rows(stmt, [])
+      if !violations.is_empty() {
+        raise @codec.DataError::ForeignKeyViolation(
+          constraint="sqlite_foreign_key_check",
+          detail="PRAGMA foreign_key_check found \{violations.length()} foreign key violation(s) during migration",
+        )
+      }
+    } else {
+      ignore(tx.execute(stmt, []))
+    }
   }
   post_tx_hook(tx)
   tx.commit()

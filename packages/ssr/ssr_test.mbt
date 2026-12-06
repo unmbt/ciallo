@@ -957,3 +957,65 @@ async test "Hardening: stream cancel on SWR buffer timeout/reval discard, Vary:*
     assert_eq(r_bad.status, 502)
   }
 }
+
+///|
+async test "SSR-01: loopback_fetch propagates Set-Cookie back to outer SSR response, bypasses SWR cache, and strips accept-encoding" {
+  let seen_accept_enc : Ref[String?] = { val: Some("untouched"), }
+  let engine : FnSsrEngine = {
+    name: "cookie-prop-ssr",
+    render_fn: (_req, ssr_ctx) => {
+      let sub_h = @http.Headers::Headers()
+      sub_h.set("accept-encoding", "gzip, br")
+      let sub_req = @http.Request::Request(
+        meth=@http.Method::Get,
+        url="http://ciallo.internal/api/auth/refresh",
+        headers=sub_h,
+      ) catch {
+        err => raise @ssr.SsrError::UpstreamFailure("\{Repr(err)}")
+      }
+      let sub_resp = (ssr_ctx.loopback_fetch)(sub_req)
+      let txt = sub_resp.body.read_all_text() catch {
+        err => raise @ssr.SsrError::UpstreamFailure("\{err}")
+      }
+      @http.Response::text("<html>\{txt}</html>")
+    },
+  }
+  let kv = @runtime.MemoryKv::MemoryKv()
+  let app = @core.App::App()
+    .get("/api/auth/refresh", ctx => {
+      seen_accept_enc.val = ctx.header("accept-encoding")
+      let rotated = @http.Cookie::Cookie(
+        "__Host-refresh",
+        "tok-v2",
+        options=@http.CookieOptions::CookieOptions(
+          path="/",
+          http_only=true,
+          secure=true,
+        ),
+      )
+      @http.Response::text("refreshed").set_cookie(rotated)
+    })
+    .use_bundle(
+      @ssr.SsrBundle::SsrBundle(
+        engine~,
+        kv~,
+        options=@ssr.SsrOptions::SsrOptions(route_rules=[
+          @ssr.SsrRouteRule::swr("/dashboard", ttl_secs=60),
+        ]),
+      ),
+    )
+
+  let resp = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/dashboard"),
+  )
+  assert_eq(resp.status, 200)
+  assert_eq(resp.body.read_all_text(), "<html>refreshed</html>")
+  // accept-encoding was stripped on internal loopback request
+  assert_eq(seen_accept_enc.val, None)
+  // Rotated Set-Cookie from internal API propagated to outer browser HTML response
+  assert_eq(resp.cookies.length(), 1)
+  assert_eq(resp.cookies[0].name, "__Host-refresh")
+  assert_eq(resp.cookies[0].value, "tok-v2")
+  // Presence of propagated Set-Cookie forced SWR cache BYPASS (zero cross-user leakage)
+  assert_eq(resp.headers.get("x-ciallo-ssr-cache"), Some("BYPASS"))
+}

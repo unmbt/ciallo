@@ -64,11 +64,15 @@ priv struct PendingItem {
 /// 高吞吐无锁协作式 Redis 客户端：内置 Auto-Pipelining 写合并与按完整 Key 隔离的 SingleFlight 回源合并
 pub struct RedisClient {
   priv config : RedisConfig
-  priv transport : &RedisTransport
+  priv mut transport : &RedisTransport
+  priv reconnect_fn : (async () -> &RedisTransport raise @codec.DataError)?
   priv telemetry : @telemetry.TelemetryConfig
   priv on_push : ((Array[@resp.RespValue]) -> Unit)?
   priv pending : Array[PendingItem]
   priv mut flushing : Bool
+  priv mut poisoned : Bool
+  priv mut reconnecting : Bool
+  priv reconnect_cond : @async.Cond
   priv mut closed : Bool
   priv sf : @telemetry.SingleFlight[String]
 }
@@ -83,19 +87,45 @@ pub fn RedisClient::from_transport(
   {
     config,
     transport,
+    reconnect_fn: None,
     telemetry,
     on_push,
     pending: [],
     flushing: false,
+    poisoned: false,
+    reconnecting: false,
+    reconnect_cond: @async.Cond::Cond(),
     closed: false,
     sf: @telemetry.SingleFlight::SingleFlight(),
   }
 }
 
 ///|
-async fn perform_redis_handshake(
-  client : RedisClient,
+async fn send_handshake_cmd_direct(
+  transport : &RedisTransport,
+  args : Array[Bytes],
+  on_push : ((Array[@resp.RespValue]) -> Unit)?,
+) -> Unit raise @codec.DataError {
+  transport.send_raw(@resp.encode_command(args))
+  for ;; {
+    match transport.recv_resp() {
+      @resp.RespValue::Push(items) =>
+        match on_push {
+          Some(cb) => cb(items)
+          None => ()
+        }
+      @resp.RespValue::SimpleError(msg) | @resp.RespValue::BlobError(msg) =>
+        raise @codec.DataError::BackendError(code="REDIS_ERROR", message=msg)
+      _ => return
+    }
+  }
+}
+
+///|
+async fn perform_redis_handshake_on_transport(
+  transport : &RedisTransport,
   config : RedisConfig,
+  on_push : ((Array[@resp.RespValue]) -> Unit)?,
 ) -> Unit raise @codec.DataError {
   let effective_user : String? = match config.username {
     Some(u) if !u.is_empty() => Some(u)
@@ -112,27 +142,32 @@ async fn perform_redis_handshake(
       }
       None => ()
     }
-    ignore(client.send_command(args))
+    send_handshake_cmd_direct(transport, args, on_push)
   } else {
     match config.password {
       Some(pw) =>
         match effective_user {
           Some(user) =>
-            ignore(
-              client.send_command([
-                b"AUTH",
-                @utf8.encode(user),
-                @utf8.encode(pw),
-              ]),
+            send_handshake_cmd_direct(
+              transport,
+              [b"AUTH", @utf8.encode(user), @utf8.encode(pw)],
+              on_push,
             )
-          None => ignore(client.send_command([b"AUTH", @utf8.encode(pw)]))
+          None =>
+            send_handshake_cmd_direct(
+              transport,
+              [b"AUTH", @utf8.encode(pw)],
+              on_push,
+            )
         }
       None => ()
     }
   }
   if config.db > 0 {
-    ignore(
-      client.send_command([b"SELECT", @utf8.encode(config.db.to_string())]),
+    send_handshake_cmd_direct(
+      transport,
+      [b"SELECT", @utf8.encode(config.db.to_string())],
+      on_push,
     )
   }
 }
@@ -147,14 +182,21 @@ pub async fn RedisClient::connect(
   errdefer (@async.protect_from_cancel(() => transport.close()) catch {
     _ => ()
   })
-  let client = RedisClient::from_transport(
+  perform_redis_handshake_on_transport(transport, config, on_push)
+  {
+    config,
     transport,
-    config~,
-    telemetry~,
-    on_push?,
-  )
-  perform_redis_handshake(client, config)
-  client
+    reconnect_fn: Some(() => open_tcp_transport(config)),
+    telemetry,
+    on_push,
+    pending: [],
+    flushing: false,
+    poisoned: false,
+    reconnecting: false,
+    reconnect_cond: @async.Cond::Cond(),
+    closed: false,
+    sf: @telemetry.SingleFlight::SingleFlight(),
+  }
 }
 
 ///|
@@ -193,31 +235,149 @@ async fn RedisClient::recv_command_reply(
 }
 
 ///|
-async fn RedisClient::drive_flush_loop(self : RedisClient) -> Unit noraise {
-  defer {
-    self.flushing = false
-    if !self.pending.is_empty() {
-      let leftover = self.pending.copy()
-      self.pending.clear()
-      for item in leftover {
-        if item.outcome is Pending {
-          item.outcome = Failed(
-            @codec.DataError::ConnectionFailed(
-              "auto-pipeline flusher interrupted",
-            ),
-          )
-          item.cond.broadcast()
-        }
+fn RedisClient::fail_pending_items(
+  self : RedisClient,
+  batch : Array[PendingItem],
+  err : @codec.DataError,
+) -> Unit {
+  for item in batch {
+    if item.outcome is Pending {
+      item.outcome = Failed(err)
+      item.cond.broadcast()
+    }
+  }
+  if !self.pending.is_empty() {
+    let leftover = self.pending.copy()
+    self.pending.clear()
+    for item in leftover {
+      if item.outcome is Pending {
+        item.outcome = Failed(err)
+        item.cond.broadcast()
       }
     }
+  }
+}
+
+///|
+async fn RedisClient::poison_and_close_transport(
+  self : RedisClient,
+  batch : Array[PendingItem],
+  err : @codec.DataError,
+) -> Unit noraise {
+  // DATA-01: Mark poisoned and wake all pending items synchronously BEFORE
+  // awaiting `t.close()`, while `self.flushing` remains true so reconnect cannot race.
+  let should_close = !self.poisoned
+  self.poisoned = true
+  self.fail_pending_items(batch, err)
+  if should_close {
+    let t = self.transport
+    @async.protect_from_cancel(() => t.close()) catch {
+      _ => ()
+    }
+  }
+}
+
+///|
+async fn RedisClient::ensure_connected(
+  self : RedisClient,
+) -> Unit raise @codec.DataError {
+  if self.closed {
+    raise @codec.DataError::ConnectionFailed("RedisClient is closed")
+  }
+  while self.reconnecting || (self.poisoned && self.flushing) {
+    self.reconnect_cond.wait()
+  }
+  if self.closed {
+    raise @codec.DataError::ConnectionFailed("RedisClient is closed")
+  }
+  if !self.poisoned {
+    return
+  }
+  match self.reconnect_fn {
+    None =>
+      raise @codec.DataError::ConnectionFailed(
+        "Redis transport poisoned after mid-flight cancellation or protocol error",
+      )
+    Some(open_fn) => {
+      self.reconnecting = true
+      defer {
+        self.reconnecting = false
+        self.reconnect_cond.broadcast()
+      }
+      let new_transport = open_fn()
+      errdefer (@async.protect_from_cancel(() => new_transport.close()) catch {
+        _ => ()
+      })
+      perform_redis_handshake_on_transport(
+        new_transport,
+        self.config,
+        self.on_push,
+      )
+      if self.closed {
+        @async.protect_from_cancel(() => new_transport.close()) catch {
+          _ => ()
+        }
+        raise @codec.DataError::ConnectionFailed("RedisClient is closed")
+      }
+      self.transport = new_transport
+      self.poisoned = false
+    }
+  }
+}
+
+///|
+async fn RedisClient::drive_flush_loop(self : RedisClient) -> Unit noraise {
+  let active_batch : Ref[Array[PendingItem]] = { val: [], }
+  defer {
+    let mut had_unresolved_inflight = false
+    for item in active_batch.val {
+      if item.outcome is Pending {
+        had_unresolved_inflight = true
+        break
+      }
+    }
+    if had_unresolved_inflight {
+      // DATA-01: Leader coroutine was cancelled mid-flight after writing to the wire.
+      // Poison, wake all pending callers synchronously BEFORE awaiting `t.close()`,
+      // and keep `self.flushing = true` until close finishes so reconnect never races.
+      let err = @codec.DataError::ConnectionFailed(
+        "redis pipeline interrupted mid-flight; connection poisoned and closed",
+      )
+      let batch = active_batch.val
+      active_batch.val = []
+      let should_close = !self.poisoned
+      self.poisoned = true
+      self.fail_pending_items(batch, err)
+      if should_close {
+        let t = self.transport
+        @async.protect_from_cancel(() => t.close()) catch {
+          _ => ()
+        }
+      }
+    } else if !self.pending.is_empty() {
+      let err = @codec.DataError::ConnectionFailed(
+        "auto-pipeline flusher interrupted",
+      )
+      self.fail_pending_items([], err)
+    }
+    self.flushing = false
+    self.reconnect_cond.broadcast()
   }
   if self.config.auto_pipeline {
     // 让出一次协作式调度片，合并同 tick 内并发协程压入的全部命令为单次底层写调用
     @async.pause()
   }
   while !self.pending.is_empty() {
+    if self.poisoned || self.closed {
+      let err = @codec.DataError::ConnectionFailed(
+        "redis connection is poisoned or closed",
+      )
+      self.fail_pending_items([], err)
+      break
+    }
     let batch = self.pending.copy()
     self.pending.clear()
+    active_batch.val = batch
     let merged = Buffer()
     for item in batch {
       merged.write_bytesview(item.payload[:])
@@ -228,12 +388,13 @@ async fn RedisClient::drive_flush_loop(self : RedisClient) -> Unit noraise {
       e => Err(e)
     }
     match send_res {
-      Err(err) =>
-        for item in batch {
-          item.outcome = Failed(err)
-          item.cond.broadcast()
-        }
-      Ok(_) =>
+      Err(err) => {
+        active_batch.val = []
+        self.poison_and_close_transport(batch, err)
+        break
+      }
+      Ok(_) => {
+        let mut transport_failed = false
         for i in 0..<batch.length() {
           let item = batch[i]
           if item.expected_replies == 1 {
@@ -248,10 +409,9 @@ async fn RedisClient::drive_flush_loop(self : RedisClient) -> Unit noraise {
                 item.cond.broadcast()
               }
               Err(err) => {
-                for j in i..<batch.length() {
-                  batch[j].outcome = Failed(err)
-                  batch[j].cond.broadcast()
-                }
+                transport_failed = true
+                active_batch.val = []
+                self.poison_and_close_transport(batch, err)
                 break
               }
             }
@@ -278,15 +438,19 @@ async fn RedisClient::drive_flush_loop(self : RedisClient) -> Unit noraise {
                 item.cond.broadcast()
               }
               Some(err) => {
-                for j in i..<batch.length() {
-                  batch[j].outcome = Failed(err)
-                  batch[j].cond.broadcast()
-                }
+                transport_failed = true
+                active_batch.val = []
+                self.poison_and_close_transport(batch, err)
                 break
               }
             }
           }
         }
+        active_batch.val = []
+        if transport_failed {
+          break
+        }
+      }
     }
   }
 }
@@ -298,6 +462,7 @@ async fn RedisClient::enqueue_raw(
   expected_replies : Int32,
   op_name : String,
 ) -> @resp.RespValue raise @codec.DataError {
+  self.ensure_connected()
   if self.closed {
     raise @codec.DataError::ConnectionFailed("RedisClient is closed")
   }
@@ -359,17 +524,70 @@ async fn RedisClient::enqueue_raw(
 }
 
 ///|
+fn is_forbidden_multiplexed_cmd(
+  cmd_upper : String,
+  args : Array[Bytes],
+) -> Bool {
+  match cmd_upper {
+    "MULTI"
+    | "EXEC"
+    | "DISCARD"
+    | "WATCH"
+    | "UNWATCH"
+    | "SUBSCRIBE"
+    | "PSUBSCRIBE"
+    | "SSUBSCRIBE"
+    | "UNSUBSCRIBE"
+    | "PUNSUBSCRIBE"
+    | "SUNSUBSCRIBE"
+    | "MONITOR"
+    | "BLPOP"
+    | "BRPOP"
+    | "BRPOPLPUSH"
+    | "BLMOVE"
+    | "BLMPOP"
+    | "BZPOPMIN"
+    | "BZPOPMAX"
+    | "BZMPOP"
+    | "WAIT"
+    | "WAITAOF"
+    | "SELECT"
+    | "AUTH"
+    | "HELLO"
+    | "RESET"
+    | "QUIT"
+    | "CLIENT"
+    | "READONLY"
+    | "READWRITE"
+    | "ASKING" => true
+    "XREAD" | "XREADGROUP" => {
+      for i in 1..<args.length() {
+        let arg = @utf8.decode(args[i]) catch { _ => "" }
+        if arg.to_upper() == "BLOCK" {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+///|
 /// 发送任意原始 RESP 命令并返回解码后的 RespValue
 pub async fn RedisClient::send_command(
   self : RedisClient,
   args : Array[Bytes],
 ) -> @resp.RespValue raise @codec.DataError {
-  let op = if args.is_empty() {
-    "CMD"
-  } else {
-    @utf8.decode(args[0]) catch {
-      _ => "CMD"
-    }
+  if args.is_empty() {
+    raise @codec.DataError::ProtocolError("empty Redis command")
+  }
+  let op = @utf8.decode(args[0]) catch { _ => "CMD" }
+  let op_upper = op.to_upper()
+  if is_forbidden_multiplexed_cmd(op_upper, args) {
+    raise @codec.DataError::ProtocolError(
+      "command '\{op_upper}' mutates connection state or blocks the shared socket; use pipe2/pipe3(atomic=true) or RedisPubSub instead",
+    )
   }
   let payload = @resp.encode_command(args)
   let reply = self.enqueue_raw(payload, 1, op)
@@ -867,13 +1085,7 @@ pub async fn RedisClient::connect_pubsub(
   errdefer (@async.protect_from_cancel(() => transport.close()) catch {
     _ => ()
   })
-  let handshake_client = RedisClient::from_transport(
-    transport,
-    config=self.config,
-    telemetry=self.telemetry,
-    on_push?=self.on_push,
-  )
-  perform_redis_handshake(handshake_client, self.config)
+  perform_redis_handshake_on_transport(transport, self.config, self.on_push)
   RedisPubSub::from_transport(transport)
 }
 

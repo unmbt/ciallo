@@ -215,11 +215,17 @@ async test "apply_migrations and rollback_migrations acquire and always release 
     down_sql: Some("DROP FUNCTION noop();"),
   }
   ignore(@migrate.apply_migrations(mock, [m1]))
-  let lock_sql = "SELECT pg_advisory_lock(\{@migrate.pg_migration_lock_id})"
-  let unlock_sql = "SELECT pg_advisory_unlock(\{@migrate.pg_migration_lock_id})"
-  let recorded1 = mock.recorded_queries().map(q => q.sql)
-  assert_eq(recorded1[0], lock_sql)
-  assert_eq(recorded1[recorded1.length() - 1], unlock_sql)
+  let lock_sql = "SELECT pg_advisory_lock($1::bigint)"
+  let unlock_sql = "SELECT pg_advisory_unlock($1::bigint)"
+  let recorded1 = mock.recorded_queries()
+  assert_eq(recorded1[0].sql, lock_sql)
+  assert_eq(recorded1[0].params, [
+    @orm_schema.SqlValue::Int64(@migrate.pg_migration_lock_id),
+  ])
+  assert_eq(recorded1[recorded1.length() - 1].sql, unlock_sql)
+  assert_eq(recorded1[recorded1.length() - 1].params, [
+    @orm_schema.SqlValue::Int64(@migrate.pg_migration_lock_id),
+  ])
 
   // Verify unlock STILL runs when ChecksumDrift fails during rollback_migrations
   mock.clear_recorded()
@@ -232,9 +238,9 @@ async test "apply_migrations and rollback_migrations acquire and always release 
     _ => false
   }
   assert_true(drifted)
-  let recorded2 = mock.recorded_queries().map(q => q.sql)
-  assert_eq(recorded2[0], lock_sql)
-  assert_eq(recorded2[recorded2.length() - 1], unlock_sql)
+  let recorded2 = mock.recorded_queries()
+  assert_eq(recorded2[0].sql, lock_sql)
+  assert_eq(recorded2[recorded2.length() - 1].sql, unlock_sql)
 
   // Verify SQLite dialect does NOT emit pg_advisory_lock
   let sqlite_mock = @driver.MemoryMockDriver::MemoryMockDriver(

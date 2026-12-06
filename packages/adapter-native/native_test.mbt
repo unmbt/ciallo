@@ -354,6 +354,7 @@ async test "Native server: trust_proxy extracts real client IP and 204/HEAD obey
           install_signal_handlers=false,
           shutdown_timeout_ms=500,
           trust_proxy=true,
+          proxy_header_strategy=@ciallo_native.ProxyHeaderStrategy::ForwardedThenXForwarded,
         ),
         on_listen=p => {
           port_ref.val = p
@@ -608,6 +609,50 @@ async test "Native server: sem.acquire before accept, header_timeout_ms / keep_a
     assert_true(resp2.contains("203.0.113.9"))
     assert_false(resp2.contains("8.8.8.8"))
 
+    // Default XForwardedOnly ignores spoofed Forwarded header when behind Nginx/ALB (ADAPT-03)
+    let c3 = @socket.Tcp::connect(addr)
+    c3.write(
+      b"GET /ip HTTP/1.1\r\nHost: localhost\r\nForwarded: for=127.0.0.9;host=evil.com\r\nX-Forwarded-For: 8.8.8.8, 198.51.100.77, 10.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    let resp3 = @utf8.decode_lossy(c3.read_all())
+    c3.close()
+    assert_true(resp3.contains("198.51.100.77"))
+    assert_false(resp3.contains("127.0.0.9"))
+
+    server_task.cancel()
+    ignore(server_task.wait()) catch {
+      _ => ()
+    }
+  })
+
+  // Part C: Explicit ForwardedOnly strategy + trusted_proxy_cidrs enforcement
+  @async.with_task_group(group => {
+    let port_ref : Ref[Int32] = { val: 0, }
+    let ready = @async.Cond::Cond()
+    let server_task = group.spawn(allow_failure=true, () => {
+      @ciallo_native.serve(
+        app,
+        options=@ciallo_native.NativeServerOptions::NativeServerOptions(
+          host="127.0.0.1",
+          port=0,
+          install_signal_handlers=false,
+          shutdown_timeout_ms=300,
+          trust_proxy=true,
+          proxy_header_strategy=@ciallo_native.ProxyHeaderStrategy::ForwardedOnly,
+          trusted_proxy_cidrs=["127.0.0.0/8"],
+          trusted_proxy_hops=2,
+        ),
+        on_listen=p => {
+          port_ref.val = p
+          ready.broadcast()
+        },
+      )
+    })
+    while port_ref.val == 0 {
+      ready.wait()
+    }
+    let addr = @socket.Addr::parse("127.0.0.1:\{port_ref.val}")
+
     // Forwarded with quoted comma param (by="proxy,1") parses cleanly without splitting inside quotes
     let c3 = @socket.Tcp::connect(addr)
     c3.write(
@@ -617,7 +662,7 @@ async test "Native server: sem.acquire before accept, header_timeout_ms / keep_a
     c3.close()
     assert_true(resp3.contains("198.51.100.55"))
 
-    // Forwarded with `for=unknown` MUST NOT fall through to spoofed X-Forwarded-For (falls back to socket IP 127.0.0.1)
+    // Forwarded with `for=unknown` MUST NOT fall through to spoofed X-Forwarded-For
     let c4 = @socket.Tcp::connect(addr)
     c4.write(
       b"GET /ip HTTP/1.1\r\nHost: localhost\r\nForwarded: for=unknown, for=10.0.0.1\r\nX-Forwarded-For: 9.9.9.9, 9.9.9.8\r\nConnection: close\r\n\r\n",
@@ -626,6 +671,110 @@ async test "Native server: sem.acquire before accept, header_timeout_ms / keep_a
     c4.close()
     assert_true(resp4.contains("127.0.0.1"))
     assert_false(resp4.contains("9.9.9.9"))
+
+    // IPv6 zone-ID payload injection in X-Forwarded-For must be rejected (fall back to socket IP)
+    let c5 = @socket.Tcp::connect(addr)
+    c5.write(
+      b"GET /ip HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: ::1%<script>alert(1)</script>, 10.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    let resp5 = @utf8.decode_lossy(c5.read_all())
+    c5.close()
+    assert_true(resp5.contains("127.0.0.1"))
+    assert_false(resp5.contains("script"))
+
+    server_task.cancel()
+    ignore(server_task.wait()) catch {
+      _ => ()
+    }
+  })
+
+  // Part D: Untrusted peer CIDR rejects all proxy headers + ADAPT-02 TE+CL / 414 / 431 / body_read_timeout_ms
+  let body_app = @core.App::App()
+    .get("/ip", ctx => {
+      @http.Response::text(ctx.get(@core.remote_addr_key).unwrap_or("none"))
+    })
+    .post("/echo", ctx => @http.Response::text(ctx.text()))
+  @async.with_task_group(group => {
+    let port_ref : Ref[Int32] = { val: 0, }
+    let ready = @async.Cond::Cond()
+    let server_task = group.spawn(allow_failure=true, () => {
+      @ciallo_native.serve(
+        body_app,
+        options=@ciallo_native.NativeServerOptions::NativeServerOptions(
+          host="127.0.0.1",
+          port=0,
+          install_signal_handlers=false,
+          body_read_timeout_ms=60,
+          max_url_bytes=64,
+          max_header_bytes=256,
+          shutdown_timeout_ms=300,
+          trust_proxy=true,
+          trusted_proxy_cidrs=["10.0.0.0/8"],
+        ),
+        on_listen=p => {
+          port_ref.val = p
+          ready.broadcast()
+        },
+      )
+    })
+    while port_ref.val == 0 {
+      ready.wait()
+    }
+    let addr = @socket.Addr::parse("127.0.0.1:\{port_ref.val}")
+
+    // 1. Peer 127.0.0.1 is NOT in 10.0.0.0/8 -> ignore X-Forwarded-For
+    let c_untrusted = @socket.Tcp::connect(addr)
+    c_untrusted.write(
+      b"GET /ip HTTP/1.1\r\nHost: localhost\r\nX-Forwarded-For: 203.0.113.1\r\nConnection: close\r\n\r\n",
+    )
+    let r_untrusted = @utf8.decode_lossy(c_untrusted.read_all())
+    c_untrusted.close()
+    assert_true(r_untrusted.contains("127.0.0.1"))
+    assert_false(r_untrusted.contains("203.0.113.1"))
+
+    // 2. TE + CL smuggling rejected with 400
+    let c_smuggle = @socket.Tcp::connect(addr)
+    c_smuggle.write(
+      b"POST /echo HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\nConnection: close\r\n\r\n",
+    )
+    let r_smuggle = @utf8.decode_lossy(c_smuggle.read_all())
+    c_smuggle.close()
+    assert_true(r_smuggle.contains("400"))
+
+    // 3. Oversized URL rejected with 414
+    let long_url = "/ip?" + String::make(80, 'a')
+    let c_url = @socket.Tcp::connect(addr)
+    c_url.write(
+      @utf8.encode(
+        "GET \{long_url} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+      ),
+    )
+    let r_url = @utf8.decode_lossy(c_url.read_all())
+    c_url.close()
+    assert_true(r_url.contains("414"))
+
+    // 4. Oversized headers rejected with 431
+    let big_hdr = String::make(300, 'x')
+    let c_hdr = @socket.Tcp::connect(addr)
+    c_hdr.write(
+      @utf8.encode(
+        "GET /ip HTTP/1.1\r\nHost: localhost\r\nX-Big: \{big_hdr}\r\nConnection: close\r\n\r\n",
+      ),
+    )
+    let r_hdr = @utf8.decode_lossy(c_hdr.read_all())
+    c_hdr.close()
+    assert_true(r_hdr.contains("431"))
+
+    // 5. Slowloris/RUDY body stalls -> evicted by body_read_timeout_ms with 408
+    let c_rudy = @socket.Tcp::connect(addr)
+    c_rudy.write(
+      b"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhel",
+    )
+    let r_rudy = @async.with_timeout(1500, () => {
+      @utf8.decode_lossy(c_rudy.read_all())
+    })
+    c_rudy.close()
+    assert_true(r_rudy.contains("408"))
 
     server_task.cancel()
     ignore(server_task.wait()) catch {

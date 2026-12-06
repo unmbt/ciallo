@@ -463,6 +463,6 @@ async test "PgDriver::acquire_advisory_lock uses dedicated session, unlocks idem
   unlock()
   assert_eq(open_count.val, 2)
   assert_eq(lock_sqls, [
-    "0:SELECT pg_advisory_lock(42)", "0:SELECT pg_advisory_unlock(42)",
+    "0:SELECT pg_advisory_lock($1::bigint)", "0:SELECT pg_advisory_unlock($1::bigint)",
   ])
 }

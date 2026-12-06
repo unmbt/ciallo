@@ -60,22 +60,41 @@ async test "StaticBundle serves embedded VFS with index, SPA fallback, ETag 304,
   assert_eq(r_api.status, 200)
   assert_eq(r_api.body.read_all_text(), "pong")
 
-  // 5. Prefix mount + SPA fallback
-  let spa_app = @core.App::App().use_bundle(
-    @ciallo_static.StaticBundle::StaticBundle(
-      source=vfs,
-      options=@ciallo_static.StaticOptions::StaticOptions(
-        prefix="/web",
-        fallback_file="/index.html",
+  // 5. Prefix mount + SPA fallback (KIT-04: SPA fallback MUST NOT shadow API routes!)
+  let spa_app = @core.App::App()
+    .use_bundle(
+      @ciallo_static.StaticBundle::StaticBundle(
+        source=vfs,
+        options=@ciallo_static.StaticOptions::StaticOptions(
+          prefix="/",
+          fallback_file="/index.html",
+        ),
       ),
+    )
+    .get("/api/users", ctx => ctx.json_response({ "ok": true }))
+  let r_api_spa = spa_app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="http://localhost/api/users",
     ),
   )
+  assert_eq(r_api_spa.status, 200)
+  assert_eq(r_api_spa.body.read_all_text(), "{\"ok\":true}")
   let r_spa = spa_app.fetch(
     @http.Request::Request(
       meth=@http.Method::Get,
-      url="http://localhost/web/dashboard/settings",
+      url="http://localhost/dashboard/settings",
+      headers=@http.Headers::Headers(entries=[("accept", "text/html")]),
     ),
   )
   assert_eq(r_spa.status, 200)
   assert_eq(r_spa.body.read_all_text(), "<html>ciallo</html>")
+  // Missing static asset with file extension (.js) must return 404, not index.html
+  let r_missing_js = spa_app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="http://localhost/assets/missing.js",
+    ),
+  )
+  assert_eq(r_missing_js.status, 404)
 }

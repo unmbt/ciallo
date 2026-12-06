@@ -445,13 +445,14 @@ async fn SsrBundle::render_and_maybe_store_inner(
   store_mem : Bool,
   reset_depth : Bool,
 ) -> SwrOutcome raise SsrError {
-  let ssr_ctx = build_render_context(
+  let (ssr_ctx, loopback_cookies) = build_render_context(
     ctx,
     req,
     self.options.max_loopback_depth,
     reset_depth~,
   )
-  let resp = self.engine.render(req, ssr_ctx)
+  let raw_resp = self.engine.render(req, ssr_ctx)
+  let resp = merge_loopback_cookies(raw_resp, loopback_cookies)
   if is_response_unshareable(resp) {
     return SwrOutcome::SingleCallerOnly({
       val: Some(response_with_cache_header(resp, "BYPASS")),
@@ -589,16 +590,19 @@ async fn SsrBundle::unwrap_swr_outcome(
           resp
         }
         None => {
-          let ssr_ctx = build_render_context(
+          let (ssr_ctx, loopback_cookies) = build_render_context(
             ctx,
             req,
             self.options.max_loopback_depth,
           )
-          let resp = render_with_timeout(
-            self.engine,
-            req,
-            ssr_ctx,
-            self.options.render_timeout_ms,
+          let resp = merge_loopback_cookies(
+            render_with_timeout(
+              self.engine,
+              req,
+              ssr_ctx,
+              self.options.render_timeout_ms,
+            ),
+            loopback_cookies,
           )
           response_with_cache_header(resp, "BYPASS")
         }
@@ -627,16 +631,19 @@ async fn SsrBundle::handle_prerender(
   vary_headers : Array[String],
 ) -> @http.Response raise SsrError {
   if !is_request_cache_eligible(req, vary_headers) {
-    let ssr_ctx = build_render_context(
+    let (ssr_ctx, loopback_cookies) = build_render_context(
       ctx,
       req,
       self.options.max_loopback_depth,
     )
-    let resp = render_with_timeout(
-      self.engine,
-      req,
-      ssr_ctx,
-      self.options.render_timeout_ms,
+    let resp = merge_loopback_cookies(
+      render_with_timeout(
+        self.engine,
+        req,
+        ssr_ctx,
+        self.options.render_timeout_ms,
+      ),
+      loopback_cookies,
     )
     return response_with_cache_header(resp, "BYPASS")
   }
@@ -711,32 +718,38 @@ async fn SsrBundle::handle_swr(
   vary_headers : Array[String],
 ) -> @http.Response raise SsrError {
   if !is_request_cache_eligible(req, vary_headers) {
-    let ssr_ctx = build_render_context(
+    let (ssr_ctx, loopback_cookies) = build_render_context(
       ctx,
       req,
       self.options.max_loopback_depth,
     )
-    let resp = render_with_timeout(
-      self.engine,
-      req,
-      ssr_ctx,
-      self.options.render_timeout_ms,
+    let resp = merge_loopback_cookies(
+      render_with_timeout(
+        self.engine,
+        req,
+        ssr_ctx,
+        self.options.render_timeout_ms,
+      ),
+      loopback_cookies,
     )
     return response_with_cache_header(resp, "BYPASS")
   }
   let kv = match self.kv {
     Some(k) => k
     None => {
-      let ssr_ctx = build_render_context(
+      let (ssr_ctx, loopback_cookies) = build_render_context(
         ctx,
         req,
         self.options.max_loopback_depth,
       )
-      let resp = render_with_timeout(
-        self.engine,
-        req,
-        ssr_ctx,
-        self.options.render_timeout_ms,
+      let resp = merge_loopback_cookies(
+        render_with_timeout(
+          self.engine,
+          req,
+          ssr_ctx,
+          self.options.render_timeout_ms,
+        ),
+        loopback_cookies,
       )
       return response_with_cache_header(resp, "BYPASS")
     }

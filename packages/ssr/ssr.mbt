@@ -385,12 +385,12 @@ async fn SsrBundle::handle_fallback(
   match mode {
     SsrRenderMode::Spa(shell_asset~) => self.serve_spa_shell(req, shell_asset)
     SsrRenderMode::Dynamic => {
-      let ssr_ctx = build_render_context(
+      let (ssr_ctx, loopback_cookies) = build_render_context(
         ctx,
         req,
         self.options.max_loopback_depth,
       )
-      render_with_timeout(
+      let resp = render_with_timeout(
         self.engine,
         req,
         ssr_ctx,
@@ -398,6 +398,7 @@ async fn SsrBundle::handle_fallback(
       ) catch {
         err => raise ssr_error_to_http_error(err)
       }
+      merge_loopback_cookies(resp, loopback_cookies)
     }
     SsrRenderMode::Prerender =>
       self.handle_prerender(ctx, req, norm_path, vary_headers) catch {
@@ -410,12 +411,12 @@ async fn SsrBundle::handle_fallback(
         err => raise ssr_error_to_http_error(err)
       }
     SsrRenderMode::.. => {
-      let ssr_ctx = build_render_context(
+      let (ssr_ctx, loopback_cookies) = build_render_context(
         ctx,
         req,
         self.options.max_loopback_depth,
       )
-      render_with_timeout(
+      let resp = render_with_timeout(
         self.engine,
         req,
         ssr_ctx,
@@ -423,6 +424,7 @@ async fn SsrBundle::handle_fallback(
       ) catch {
         err => raise ssr_error_to_http_error(err)
       }
+      merge_loopback_cookies(resp, loopback_cookies)
     }
   }
 }

@@ -233,6 +233,72 @@ async test "Idempotency isolates Authorization scope, skips 5xx caching, and cle
     ),
   )
   assert_eq(r_after.status, 201)
+
+  // 4. KIT-02: Two separate IdempotencyBundle instances sharing the same KvStore
+  //    enforce distributed SET NX locking (409 IDEMPOTENCY_IN_FLIGHT) preventing double-spend
+  let shared_kv = @runtime.MemoryKv::MemoryKv(max_entries=16)
+  let dist_execs = Ref(0)
+  let node_a = @core.App::App()
+    .use_bundle(
+      @ciallo_resilience.IdempotencyBundle::IdempotencyBundle(kv=shared_kv),
+    )
+    .post("/charge", ctx => {
+      dist_execs.val = dist_execs.val + 1
+      @async.sleep(40)
+      ctx.text_response("charged", status=201)
+    })
+  let node_b = @core.App::App()
+    .use_bundle(
+      @ciallo_resilience.IdempotencyBundle::IdempotencyBundle(kv=shared_kv),
+    )
+    .post("/charge", ctx => {
+      dist_execs.val = dist_execs.val + 1
+      ctx.text_response("charged", status=201)
+    })
+  let statuses : Array[Int32] = []
+  @async.with_task_group(group => {
+    group.spawn_bg(() => {
+      let r = node_a.fetch(
+        @http.Request::Request(
+          meth=@http.Method::Post,
+          url="http://localhost/charge",
+          headers=@http.Headers::Headers(entries=[("idempotency-key", "k-dist")]),
+          body=@http.Body::Text("{\"amt\":100}"),
+        ),
+      )
+      statuses.push(r.status)
+    })
+    group.spawn_bg(() => {
+      @async.sleep(10)
+      let r = node_b.fetch(
+        @http.Request::Request(
+          meth=@http.Method::Post,
+          url="http://localhost/charge",
+          headers=@http.Headers::Headers(entries=[("idempotency-key", "k-dist")]),
+          body=@http.Body::Text("{\"amt\":100}"),
+        ),
+      )
+      statuses.push(r.status)
+    })
+  })
+  assert_eq(dist_execs.val, 1)
+  assert_true(statuses.contains(201))
+  assert_true(statuses.contains(409))
+
+  // 5. KIT-02: MemoryKv enforces max_entries LRU cap under random-key flood
+  let bounded_kv : &@runtime.KvStore = @runtime.MemoryKv::MemoryKv(
+    max_entries=3,
+  )
+  bounded_kv.put("k1", "v1")
+  bounded_kv.put("k2", "v2")
+  bounded_kv.put("k3", "v3")
+  // Touch k1 so k2 becomes least-recently-used
+  assert_eq(bounded_kv.get("k1"), Some("v1"))
+  bounded_kv.put("k4", "v4")
+  assert_eq(bounded_kv.get("k2"), None)
+  assert_eq(bounded_kv.get("k1"), Some("v1"))
+  assert_eq(bounded_kv.get("k3"), Some("v3"))
+  assert_eq(bounded_kv.get("k4"), Some("v4"))
 }
 
 ///|

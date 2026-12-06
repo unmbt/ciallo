@@ -35,21 +35,36 @@ pub(all) struct NativeServerOptions {
   request_timeout_ms : Int32?
   keep_alive_timeout_ms : Int32
   header_timeout_ms : Int32
+  body_read_timeout_ms : Int32
+  max_url_bytes : Int32
+  max_header_bytes : Int32
+  max_ws_message_bytes : Int64
   shutdown_timeout_ms : Int32
   public_origin : String?
   trust_proxy : Bool
+  proxy_header_strategy : ProxyHeaderStrategy
+  trusted_proxy_cidrs : Array[String]
   trusted_proxy_hops : Int32
   real_ip_header : String?
 }
-pub fn NativeServerOptions::NativeServerOptions(host? : String, port? : Int32, max_connections? : Int32, reuse_addr? : Bool, install_signal_handlers? : Bool, request_timeout_ms? : Int32, keep_alive_timeout_ms? : Int32, header_timeout_ms? : Int32, shutdown_timeout_ms? : Int32, public_origin? : String, trust_proxy? : Bool, trusted_proxy_hops? : Int32, real_ip_header? : String) -> Self
+pub fn NativeServerOptions::NativeServerOptions(host? : String, port? : Int32, max_connections? : Int32, reuse_addr? : Bool, install_signal_handlers? : Bool, request_timeout_ms? : Int32, keep_alive_timeout_ms? : Int32, header_timeout_ms? : Int32, body_read_timeout_ms? : Int32, max_url_bytes? : Int32, max_header_bytes? : Int32, max_ws_message_bytes? : Int64, shutdown_timeout_ms? : Int32, public_origin? : String, trust_proxy? : Bool, proxy_header_strategy? : ProxyHeaderStrategy, trusted_proxy_cidrs? : Array[String], trusted_proxy_hops? : Int32, real_ip_header? : String) -> Self
 
 pub struct NativeWsConn {
   conn : @websocket.Conn
+  // private fields
 }
 pub fn NativeWsConn::close(Self) -> Unit
 pub async fn NativeWsConn::recv(Self) -> @http.WsMessage? raise @http.WsError
 pub async fn NativeWsConn::send(Self, @http.WsMessage) -> Unit raise @http.WsError
 pub impl @runtime.WsPeer for NativeWsConn
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum ProxyHeaderStrategy {
+  XForwardedOnly
+  ForwardedOnly
+  ForwardedThenXForwarded
+}
 
 // Type aliases
 pub type NativeWsHandler = async (NativeWsConn) -> Unit

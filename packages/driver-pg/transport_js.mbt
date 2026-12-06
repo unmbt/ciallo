@@ -93,6 +93,7 @@ extern "js" fn js_pg_query(
   #|       }) : [];
   #|       return JSON.stringify({
   #|         ok: true,
+  #|         command: typeof res?.command === "string" ? res.command : "",
   #|         rowCount: typeof res?.rowCount === "number" ? res.rowCount : rows.length,
   #|         rows,
   #|       });
@@ -112,7 +113,19 @@ extern "js" fn js_pg_query(
 extern "js" fn js_pg_connect_tx_client(
   pool : JsPgClient,
 ) -> @js_async.Promise[JsPgClient] =
-  #| async (pool) => (typeof pool.connect === "function" ? await pool.connect() : pool)
+  #| async (pool) => {
+  #|   if (!pool || typeof pool.connect !== "function") return pool;
+  #|   // Detect standalone pg.Client vs pg.Pool: pg.Pool exposes totalCount (number),
+  #|   // whereas pg.Client has _connected/_connecting/connection and no totalCount.
+  #|   const isStandaloneClient =
+  #|     typeof pool.totalCount !== "number" &&
+  #|     (pool._connected === true ||
+  #|       pool._connecting === true ||
+  #|       typeof pool.connection === "object");
+  #|   if (isStandaloneClient) return pool;
+  #|   const c = await pool.connect();
+  #|   return c && typeof c.query === "function" ? c : pool;
+  #| }
 
 ///|
 extern "js" fn js_pg_release_tx_client(
@@ -224,11 +237,11 @@ fn decode_js_cell(j : Json) -> @orm_schema.SqlValue {
 }
 
 ///|
-async fn run_js_pg_query(
+async fn run_js_pg_query_with_command(
   client : JsPgClient,
   sql : String,
   params : Array[@orm_schema.SqlValue],
-) -> (Array[@orm_schema.SqlRow], Int64) raise @codec.DataError {
+) -> (Array[@orm_schema.SqlRow], Int64, String) raise @codec.DataError {
   let raw = js_pg_query(client, sql, encode_js_params(params)).wait() catch {
     err =>
       raise @codec.DataError::ConnectionFailed("JS PG query rejected: \{err}")
@@ -266,6 +279,10 @@ async fn run_js_pg_query(
           constraint,
           table: None,
         })
+      }
+      let command : String = match map.get("command") {
+        Some(String(s)) => s
+        _ => ""
       }
       let row_count : Int64 = match map.get("rowCount") {
         Some(Number(n, ..)) => n.to_int64()
@@ -312,11 +329,21 @@ async fn run_js_pg_query(
           }
         _ => ()
       }
-      (out, row_count)
+      (out, row_count, command)
     }
     _ =>
       raise @codec.DataError::ProtocolError("expected JSON object from JS PG")
   }
+}
+
+///|
+async fn run_js_pg_query(
+  client : JsPgClient,
+  sql : String,
+  params : Array[@orm_schema.SqlValue],
+) -> (Array[@orm_schema.SqlRow], Int64) raise @codec.DataError {
+  let (rows, count, _) = run_js_pg_query_with_command(client, sql, params)
+  (rows, count)
 }
 
 ///|
@@ -397,8 +424,14 @@ impl @driver.SqlTx for JsPgTx with fn commit(self) -> Unit raise @codec.DataErro
   self.closed = true
   let clean = Ref(false)
   defer js_pg_release_tx_client(self.pool, self.client, !clean.val)
-  ignore(run_js_pg_query(self.client, "COMMIT", []))
+  let (_, _, cmd) = run_js_pg_query_with_command(self.client, "COMMIT", [])
   clean.val = true
+  if cmd.to_upper().has_prefix("ROLLBACK") {
+    raise @codec.DataError::BackendError(
+      code="25P02",
+      message="PostgreSQL rolled back aborted transaction on COMMIT",
+    )
+  }
 }
 
 ///|
@@ -444,4 +477,47 @@ pub impl @driver.SqlDriver for JsPgDriver with fn begin_tx(self) -> &@driver.Sql
   ignore(run_js_pg_query(tx_client, "BEGIN", []))
   let tx : JsPgTx = { pool: self.client, client: tx_client, closed: false, }
   tx as &@driver.SqlTx
+}
+
+///|
+/// DATA-02: Acquires a PostgreSQL session-level advisory lock on a dedicated
+/// checked-out client from `pg.Pool` so lock and unlock always run on the exact
+/// same backend session and never leak or deadlock across pooled connections.
+pub impl @driver.SqlDriver for JsPgDriver with fn acquire_advisory_lock(
+  self,
+  lock_id,
+) -> (async () -> Unit) raise @codec.DataError {
+  let lock_client = js_pg_connect_tx_client(self.client).wait() catch {
+    err =>
+      raise @codec.DataError::ConnectionFailed(
+        "failed to checkout JS PG advisory lock client: \{err}",
+      )
+  }
+  errdefer js_pg_release_tx_client(self.client, lock_client, true)
+  ignore(
+    run_js_pg_query(lock_client, "SELECT pg_advisory_lock($1::bigint)", [
+      @orm_schema.SqlValue::Int64(lock_id),
+    ]),
+  )
+  let released = Ref(false)
+  () => {
+    if released.val {
+      return
+    }
+    released.val = true
+    let unlocked = Ref(false)
+    @async.protect_from_cancel(() => {
+      defer js_pg_release_tx_client(self.client, lock_client, !unlocked.val)
+      ignore(
+        run_js_pg_query(lock_client, "SELECT pg_advisory_unlock($1::bigint)", [
+          @orm_schema.SqlValue::Int64(lock_id),
+        ]),
+      ) catch {
+        _ => return
+      }
+      unlocked.val = true
+    }) catch {
+      _ => ()
+    }
+  }
 }

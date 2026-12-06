@@ -154,4 +154,37 @@ async test "D1Driver preserves 64-bit Snowflake Int64 precision and executes tra
   // Bound as exact base-10 string for > 2^53-1 so zero low-bit corruption
   assert_eq(rows[0].decode_by_name("id"), "7234567890123456789")
   assert_eq(rows[0].decode_by_name("val"), "kept")
+
+  // DATA-04: D1Driver caps max_bind_params at 100 and blocks write/RETURNING queries in D1Tx::query_rows
+  assert_eq(@driver.SqlDriver::max_bind_params(drv), 100)
+  let tx = @driver.SqlDriver::begin_tx(drv)
+  assert_eq(tx.max_bind_params(), 100)
+  try
+    ignore(
+      tx.query_rows("INSERT INTO events (id, val) VALUES (?, ?) RETURNING id", [
+        @orm_schema.SqlValue::Int64(1L),
+        @orm_schema.SqlValue::Text("bypass"),
+      ]),
+    )
+  catch {
+    @codec.DataError::BackendError(code~, ..) =>
+      assert_eq(code, "D1_WRITE_QUERY_IN_TX_UNSUPPORTED")
+    other =>
+      fail("expected D1_WRITE_QUERY_IN_TX_UNSUPPORTED, got \{Repr(other)}")
+  } noraise {
+    _ => fail("expected write query in D1Tx::query_rows to be rejected")
+  }
+  // Multi-statement write bypass (`SELECT 1; INSERT ...`) must also be rejected
+  try
+    ignore(tx.query_rows("SELECT 1; INSERT INTO events VALUES (2, 'x')", []))
+  catch {
+    @codec.DataError::BackendError(code~, ..) =>
+      assert_eq(code, "D1_WRITE_QUERY_IN_TX_UNSUPPORTED")
+    other =>
+      fail("expected D1_WRITE_QUERY_IN_TX_UNSUPPORTED, got \{Repr(other)}")
+  } noraise {
+    _ =>
+      fail("expected multi-statement write in D1Tx::query_rows to be rejected")
+  }
+  tx.rollback()
 }

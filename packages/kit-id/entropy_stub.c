@@ -3,29 +3,42 @@
 #include <stdlib.h>
 
 #ifdef _WIN32
-uint64_t ciallo_id_random_u64(void) {
-  unsigned int lo = 0;
-  unsigned int hi = 0;
-  if (rand_s(&lo) == 0 && rand_s(&hi) == 0) {
-    uint64_t v = ((uint64_t)hi << 32) | (uint64_t)lo;
-    return v == 0 ? 0x9e3779b97f4a7c15ULL : v;
+int32_t ciallo_id_random_fill(uint8_t* buf, int32_t len) {
+  if (!buf || len < 0) return 0;
+  int32_t off = 0;
+  while (off < len) {
+    unsigned int r = 0;
+    if (rand_s(&r) != 0) return 0;
+    for (int i = 0; i < 4 && off < len; i++) {
+      buf[off++] = (uint8_t)((r >> (i * 8)) & 0xFF);
+    }
   }
-  return 0x9e3779b97f4a7c15ULL;
+  return 1;
 }
 #else
 #include <fcntl.h>
 #include <unistd.h>
+#include <errno.h>
 
-uint64_t ciallo_id_random_u64(void) {
-  uint64_t v = 0;
+int32_t ciallo_id_random_fill(uint8_t* buf, int32_t len) {
+  if (!buf || len < 0) return 0;
   int fd = open("/dev/urandom", O_RDONLY);
-  if (fd >= 0) {
-    ssize_t n = read(fd, &v, sizeof(v));
-    close(fd);
-    if (n == (ssize_t)sizeof(v) && v != 0) {
-      return v;
+  if (fd < 0) return 0;
+  int32_t off = 0;
+  while (off < len) {
+    ssize_t n = read(fd, buf + off, (size_t)(len - off));
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      close(fd);
+      return 0;
     }
+    if (n == 0) {
+      close(fd);
+      return 0;
+    }
+    off += (int32_t)n;
   }
-  return 0x9e3779b97f4a7c15ULL;
+  close(fd);
+  return 1;
 }
 #endif

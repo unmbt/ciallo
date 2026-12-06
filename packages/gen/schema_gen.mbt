@@ -56,6 +56,7 @@ fn FieldAttr::has_constraints(self : FieldAttr) -> Bool {
 priv struct ParsedField {
   name : String
   is_optional : Bool
+  is_labelled : Bool
   inner_ty : @syntax.Type
   inner_ty_str : String
   attr : FieldAttr
@@ -73,8 +74,12 @@ priv struct ParsedVariant {
 priv enum ParsedKind {
   RecordStruct(Array[ParsedField])
   NewtypeStruct(String, Int32)
-  UnitEnum(Array[String])
-  TaggedEnum(tag_field~ : String, variants~ : Array[ParsedVariant])
+  UnitEnum(variants~ : Array[(String, String)], has_custom_serde~ : Bool)
+  TaggedEnum(
+    tag_field~ : String,
+    variants~ : Array[ParsedVariant],
+    has_custom_serde~ : Bool,
+  )
 }
 
 ///|
@@ -436,6 +441,56 @@ fn emit_field_schema_expr(
 }
 
 ///|
+fn has_derive_json_trait(
+  top_attrs : Array[String],
+  deriving : @list.List[@syntax.DerivingDirective],
+) -> Bool {
+  for a in top_attrs {
+    if a.has_prefix("#derive(") &&
+      (a.contains("ToJson") || a.contains("FromJson")) {
+      return true
+    }
+  }
+  let mut cur = deriving
+  for ;; {
+    match cur {
+      @list.List::Empty => break
+      @list.List::More(d, tail~) => {
+        let tn = render_long_ident(d.type_name.name)
+        if tn == "ToJson" ||
+          tn == "FromJson" ||
+          tn.has_suffix(".ToJson") ||
+          tn.has_suffix(".FromJson") {
+          return true
+        }
+        cur = tail
+      }
+    }
+  }
+  false
+}
+
+///|
+fn is_known_non_dynamic_primitive(ty_str : String) -> Bool {
+  match ty_str {
+    "Bool"
+    | "Int32"
+    | "UInt32"
+    | "Int64"
+    | "UInt64"
+    | "Double"
+    | "Float"
+    | "String"
+    | "Bytes"
+    | "@schema.Base64Bytes"
+    | "Base64Bytes"
+    | "@schema.NoContent"
+    | "NoContent" => true
+    _ => false
+  }
+}
+
+///|
 fn find_ciallo_serde_tag(attrs : Array[String]) -> String? {
   for a in attrs {
     if a.has_prefix("#ciallo.serde(") {
@@ -711,6 +766,7 @@ fn parse_schema_defs(
                   parsed_fields.push({
                     name: fd.name.label,
                     is_optional,
+                    is_labelled: true,
                     inner_ty,
                     inner_ty_str,
                     attr,
@@ -748,9 +804,10 @@ fn parse_schema_defs(
             }
           @syntax.TypeDesc::Variant(constrs) => {
             let explicit_tag = find_ciallo_serde_tag(top_attrs)
-            let unit_names : Array[String] = []
+            let unit_variants : Array[(String, String)] = []
             let tagged_variants : Array[ParsedVariant] = []
             let mut has_payload = false
+            let mut has_rename = false
             let mut ccur = constrs
             for ;; {
               match ccur {
@@ -767,9 +824,11 @@ fn parse_schema_defs(
                       }
                     None => ()
                   }
-                  let tag_value = find_ciallo_rename(c_attrs).unwrap_or(
-                    c.name.name,
-                  )
+                  let renamed = find_ciallo_rename(c_attrs)
+                  if renamed is Some(_) {
+                    has_rename = true
+                  }
+                  let tag_value = renamed.unwrap_or(c.name.name)
                   let v_desc = extract_doc_description(c.doc)
                   let v_fields : Array[ParsedField] = []
                   match c.args {
@@ -782,9 +841,9 @@ fn parse_schema_defs(
                           @list.List::Empty => break
                           @list.List::More(param, tail=atail) => {
                             check_syntax_type_canonical(param.ty, file, cline)
-                            let fname = match param.label {
-                              Some(lbl) => lbl.name
-                              None => pos_idx.to_string()
+                            let (fname, is_labelled) = match param.label {
+                              Some(lbl) => (lbl.name, true)
+                              None => (pos_idx.to_string(), false)
                             }
                             let ty_str = render_syntax_type(param.ty)
                             let (is_optional, inner_ty, inner_ty_str) = match
@@ -796,6 +855,7 @@ fn parse_schema_defs(
                             v_fields.push({
                               name: fname,
                               is_optional,
+                              is_labelled,
                               inner_ty,
                               inner_ty_str,
                               attr: FieldAttr::new(),
@@ -806,7 +866,7 @@ fn parse_schema_defs(
                         }
                       }
                     }
-                    None => unit_names.push(tag_value)
+                    None => unit_variants.push((c.name.name, tag_value))
                   }
                   tagged_variants.push({
                     name: c.name.name,
@@ -817,6 +877,20 @@ fn parse_schema_defs(
                   ccur = tail
                 }
               }
+            }
+            let has_custom_tag = match explicit_tag {
+              Some(t) => t != "$tag"
+              None => false
+            }
+            let has_custom_serde = has_custom_tag ||
+              has_rename ||
+              (!has_payload && explicit_tag is Some(_))
+            if has_custom_serde && has_derive_json_trait(top_attrs, td.deriving) {
+              raise GenError::InvalidSource(
+                file~,
+                line=decl_line,
+                message="enum '\{td.tycon}' uses #ciallo.serde(tag=...) or #ciallo.rename(...); remove #derive(ToJson, FromJson) because ciallo-gen generates matching ToJson/FromJson implementations automatically",
+              )
             }
             if has_payload || explicit_tag is Some(_) {
               let tag_field = explicit_tag.unwrap_or("$tag")
@@ -834,7 +908,11 @@ fn parse_schema_defs(
               defs.push({
                 name: td.tycon,
                 type_params,
-                kind: TaggedEnum(tag_field~, variants=tagged_variants),
+                kind: TaggedEnum(
+                  tag_field~,
+                  variants=tagged_variants,
+                  has_custom_serde~,
+                ),
                 schema_id,
                 description,
               })
@@ -842,7 +920,7 @@ fn parse_schema_defs(
               defs.push({
                 name: td.tycon,
                 type_params,
-                kind: UnitEnum(unit_names),
+                kind: UnitEnum(variants=unit_variants, has_custom_serde~),
                 schema_id,
                 description,
               })
@@ -955,11 +1033,13 @@ pub fn generate_schema_source(
       }
       NewtypeStruct(inner_ty, _line) =>
         sb.write_string("  @schema.schema_ref_of((None : \{inner_ty}?))\n")
-      UnitEnum(variants) => {
-        let vlist = variants.map(v => "\"\{escape_mbt_string(v)}\"").join(", ")
+      UnitEnum(variants~, ..) => {
+        let vlist = variants
+          .map(v => "\"\{escape_mbt_string(v.1)}\"")
+          .join(", ")
         sb.write_string("  @schema.SchemaNode::str_enum([\{vlist}])\n")
       }
-      TaggedEnum(tag_field~, variants~) => {
+      TaggedEnum(tag_field~, variants~, ..) => {
         sb.write_string("  @schema.SchemaNode::union(\n    [\n")
         for v in variants {
           sb.write_string("      @schema.SchemaNode::object(\n        [\n")
@@ -1016,11 +1096,48 @@ pub fn generate_schema_source(
     )
     sb.write_string("}\n")
 
-    // contains_dynamic_or_sensitive
-    sb.write_string("\n///|\n")
-    sb.write_string(
-      "\{impl_hdr} with fn contains_dynamic_or_sensitive(_proxy) -> Bool {\n",
-    )
+    // contains_dynamic_or_sensitive (GEN-02: cycle-guarded for direct & mutual recursion)
+    let emit_cycle_guarded_checks = (checks : Array[String]) => {
+      if checks.is_empty() {
+        sb.write_string("\n///|\n")
+        sb.write_string(
+          "\{impl_hdr} with fn contains_dynamic_or_sensitive(_proxy) -> Bool {\n  false\n}\n",
+        )
+      } else if def.type_params.is_empty() {
+        let guard_name = "_ciallo_visiting_\{def.name}"
+        sb.write_string("\n///|\n")
+        sb.write_string("let \{guard_name} : Ref[Bool] = { val: false, }\n")
+        sb.write_string("\n///|\n")
+        sb.write_string(
+          "\{impl_hdr} with fn contains_dynamic_or_sensitive(_proxy) -> Bool {\n",
+        )
+        sb.write_string("  if \{guard_name}.val {\n    return false\n  }\n")
+        sb.write_string("  \{guard_name}.val = true\n")
+        sb.write_string("  defer { \{guard_name}.val = false }\n")
+        sb.write_string("  ")
+        sb.write_string(checks.join(" || "))
+        sb.write_string("\n}\n")
+      } else {
+        let guard_name = "_ciallo_visiting_\{def.name}"
+        sb.write_string("\n///|\n")
+        sb.write_string("let \{guard_name} : Map[String, Bool] = Map([])\n")
+        sb.write_string("\n///|\n")
+        sb.write_string(
+          "\{impl_hdr} with fn contains_dynamic_or_sensitive(_proxy) -> Bool {\n",
+        )
+        sb.write_string(
+          "  let sid = @schema.Schema::schema_id((None : \{full_ty}?)).unwrap_or(\"\{escape_mbt_string(def.schema_id)}\")\n",
+        )
+        sb.write_string(
+          "  if \{guard_name}.contains(sid) {\n    return false\n  }\n",
+        )
+        sb.write_string("  \{guard_name}[sid] = true\n")
+        sb.write_string("  defer \{guard_name}.remove(sid)\n")
+        sb.write_string("  ")
+        sb.write_string(checks.join(" || "))
+        sb.write_string("\n}\n")
+      }
+    }
     match def.kind {
       RecordStruct(fields) => {
         let mut has_sensitive = false
@@ -1028,32 +1145,38 @@ pub fn generate_schema_source(
         for f in fields {
           if f.attr.sensitive {
             has_sensitive = true
-          } else if f.inner_ty_str != full_ty {
-            checks.push(
-              "@schema.Schema::contains_dynamic_or_sensitive((None : \{f.inner_ty_str}?))",
-            )
+          } else if f.inner_ty_str != full_ty &&
+            !is_known_non_dynamic_primitive(f.inner_ty_str) {
+            let expr = "@schema.Schema::contains_dynamic_or_sensitive((None : \{f.inner_ty_str}?))"
+            if !checks.contains(expr) {
+              checks.push(expr)
+            }
           }
         }
         if has_sensitive {
-          sb.write_string("  true\n")
-        } else if checks.is_empty() {
-          sb.write_string("  false\n")
+          sb.write_string("\n///|\n")
+          sb.write_string(
+            "\{impl_hdr} with fn contains_dynamic_or_sensitive(_proxy) -> Bool {\n  true\n}\n",
+          )
         } else {
-          sb.write_string("  ")
-          sb.write_string(checks.join(" || "))
-          sb.write_string("\n")
+          emit_cycle_guarded_checks(checks)
         }
       }
       NewtypeStruct(inner_ty, _) =>
-        sb.write_string(
-          "  @schema.Schema::contains_dynamic_or_sensitive((None : \{inner_ty}?))\n",
-        )
-      UnitEnum(_) => sb.write_string("  false\n")
+        if inner_ty == full_ty || is_known_non_dynamic_primitive(inner_ty) {
+          emit_cycle_guarded_checks([])
+        } else {
+          emit_cycle_guarded_checks([
+            "@schema.Schema::contains_dynamic_or_sensitive((None : \{inner_ty}?))",
+          ])
+        }
+      UnitEnum(..) => emit_cycle_guarded_checks([])
       TaggedEnum(variants~, ..) => {
         let checks : Array[String] = []
         for v in variants {
           for f in v.fields {
-            if f.inner_ty_str != full_ty {
+            if f.inner_ty_str != full_ty &&
+              !is_known_non_dynamic_primitive(f.inner_ty_str) {
               let expr = "@schema.Schema::contains_dynamic_or_sensitive((None : \{f.inner_ty_str}?))"
               if !checks.contains(expr) {
                 checks.push(expr)
@@ -1061,16 +1184,163 @@ pub fn generate_schema_source(
             }
           }
         }
-        if checks.is_empty() {
-          sb.write_string("  false\n")
-        } else {
-          sb.write_string("  ")
-          sb.write_string(checks.join(" || "))
-          sb.write_string("\n")
-        }
+        emit_cycle_guarded_checks(checks)
       }
     }
-    sb.write_string("}\n")
+
+    // GEN-03: Emit matching ToJson & FromJson for enums using #ciallo.serde(tag=...) or #ciallo.rename(...)
+    match def.kind {
+      UnitEnum(variants~, has_custom_serde=true) => {
+        let to_hdr = if def.type_params.is_empty() {
+          "pub impl ToJson for \{full_ty}"
+        } else {
+          let b = def.type_params.map(p => "\{p} : ToJson").join(", ")
+          "pub impl[\{b}] ToJson for \{full_ty}"
+        }
+        let from_hdr = if def.type_params.is_empty() {
+          "pub impl FromJson for \{full_ty}"
+        } else {
+          let b = def.type_params.map(p => "\{p} : FromJson").join(", ")
+          "pub impl[\{b}] FromJson for \{full_ty}"
+        }
+        sb.write_string("\n///|\n\{to_hdr} with fn to_json(self) -> Json {\n")
+        sb.write_string("  match self {\n")
+        for v in variants {
+          sb.write_string(
+            "    \{def.name}::\{v.0} => Json::string(\"\{escape_mbt_string(v.1)}\")\n",
+          )
+        }
+        sb.write_string("  }\n}\n")
+        sb.write_string(
+          "\n///|\npub extend \{def.name} with ToJson::{to_json}\n",
+        )
+        sb.write_string(
+          "\n///|\n\{from_hdr} with fn from_json(json, path) -> \{full_ty} raise {\n",
+        )
+        sb.write_string("  match json {\n")
+        for v in variants {
+          sb.write_string(
+            "    String(\"\{escape_mbt_string(v.1)}\") => \{def.name}::\{v.0}\n",
+          )
+        }
+        sb.write_string(
+          "    _ => raise path.error(\"invalid enum value for \{escape_mbt_string(def.name)}\")\n",
+        )
+        sb.write_string("  }\n}\n")
+      }
+      TaggedEnum(tag_field~, variants~, has_custom_serde=true) => {
+        let to_hdr = if def.type_params.is_empty() {
+          "pub impl ToJson for \{full_ty}"
+        } else {
+          let b = def.type_params.map(p => "\{p} : ToJson").join(", ")
+          "pub impl[\{b}] ToJson for \{full_ty}"
+        }
+        let from_hdr = if def.type_params.is_empty() {
+          "pub impl FromJson for \{full_ty}"
+        } else {
+          let b = def.type_params.map(p => "\{p} : FromJson").join(", ")
+          "pub impl[\{b}] FromJson for \{full_ty}"
+        }
+        let tag_esc = escape_mbt_string(tag_field)
+        sb.write_string("\n///|\n\{to_hdr} with fn to_json(self) -> Json {\n")
+        sb.write_string("  match self {\n")
+        for v in variants {
+          let tv_esc = escape_mbt_string(v.tag_value)
+          if v.fields.is_empty() {
+            sb.write_string(
+              "    \{def.name}::\{v.name} => Json::object(Map([(\"\{tag_esc}\", Json::string(\"\{tv_esc}\"))]))\n",
+            )
+          } else {
+            let pat_parts : Array[String] = []
+            for idx in 0..<v.fields.length() {
+              let f = v.fields[idx]
+              let bind = "_v\{idx}"
+              if f.is_labelled {
+                pat_parts.push("\{f.name}=\{bind}")
+              } else {
+                pat_parts.push(bind)
+              }
+            }
+            let pat_joined = pat_parts.join(", ")
+            sb.write_string("    \{def.name}::\{v.name}(\{pat_joined}) => {\n")
+            sb.write_string(
+              "      let m : Map[String, Json] = Map([(\"\{tag_esc}\", Json::string(\"\{tv_esc}\"))])\n",
+            )
+            for idx in 0..<v.fields.length() {
+              let f = v.fields[idx]
+              let bind = "_v\{idx}"
+              let fn_esc = escape_mbt_string(f.name)
+              if f.is_optional {
+                sb.write_string(
+                  "      match \{bind} {\n        Some(inner) => m[\"\{fn_esc}\"] = ToJson::to_json(inner)\n        None => ()\n      }\n",
+                )
+              } else {
+                sb.write_string(
+                  "      m[\"\{fn_esc}\"] = ToJson::to_json(\{bind})\n",
+                )
+              }
+            }
+            sb.write_string("      Json::object(m)\n    }\n")
+          }
+        }
+        sb.write_string("  }\n}\n")
+        sb.write_string(
+          "\n///|\npub extend \{def.name} with ToJson::{to_json}\n",
+        )
+        sb.write_string(
+          "\n///|\n\{from_hdr} with fn from_json(json, path) -> \{full_ty} raise {\n",
+        )
+        sb.write_string("  match json {\n    Object(m) =>\n")
+        sb.write_string("      match m.get(\"\{tag_esc}\") {\n")
+        for v in variants {
+          let tv_esc = escape_mbt_string(v.tag_value)
+          if v.fields.is_empty() {
+            sb.write_string(
+              "        Some(String(\"\{tv_esc}\")) => \{def.name}::\{v.name}\n",
+            )
+          } else {
+            sb.write_string("        Some(String(\"\{tv_esc}\")) => {\n")
+            let arg_parts : Array[String] = []
+            for idx in 0..<v.fields.length() {
+              let f = v.fields[idx]
+              let bind = "_f\{idx}"
+              let fn_esc = escape_mbt_string(f.name)
+              if f.is_optional {
+                if unwrap_nullable_syntax_type(f.inner_ty) is Some(_) {
+                  sb.write_string(
+                    "          let \{bind} : \{f.inner_ty_str}? = match m.get(\"\{fn_esc}\") {\n            None => None\n            Some(raw) => Some(FromJson::from_json(raw, path.add_key(\"\{fn_esc}\")))\n          }\n",
+                  )
+                } else {
+                  sb.write_string(
+                    "          let \{bind} : \{f.inner_ty_str}? = match m.get(\"\{fn_esc}\") {\n            Some(Null) | None => None\n            Some(raw) => Some(FromJson::from_json(raw, path.add_key(\"\{fn_esc}\")))\n          }\n",
+                  )
+                }
+              } else {
+                sb.write_string(
+                  "          let \{bind} : \{f.inner_ty_str} = match m.get(\"\{fn_esc}\") {\n            Some(raw) => FromJson::from_json(raw, path.add_key(\"\{fn_esc}\"))\n            None => raise path.add_key(\"\{fn_esc}\").error(\"missing required field '\{fn_esc}'\")\n          }\n",
+                )
+              }
+              if f.is_labelled {
+                arg_parts.push("\{f.name}=\{bind}")
+              } else {
+                arg_parts.push(bind)
+              }
+            }
+            let arg_joined = arg_parts.join(", ")
+            sb.write_string(
+              "          \{def.name}::\{v.name}(\{arg_joined})\n        }\n",
+            )
+          }
+        }
+        sb.write_string(
+          "        _ => raise path.add_key(\"\{tag_esc}\").error(\"unknown or missing discriminator '\{tag_esc}' for \{escape_mbt_string(def.name)}\")\n",
+        )
+        sb.write_string(
+          "      }\n    _ => raise path.error(\"expected JSON object for \{escape_mbt_string(def.name)}\")\n  }\n}\n",
+        )
+      }
+      _ => ()
+    }
   }
   sb.to_string()
 }

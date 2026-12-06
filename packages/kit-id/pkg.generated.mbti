@@ -10,6 +10,8 @@ import {
 // Values
 pub let default_snowflake_epoch_ms : Int64
 
+pub fn set_wasm_entropy_source(() -> Bytes) -> Unit
+
 // Errors
 #non_exhaustive
 #derive(Eq, @debug.Debug)
@@ -72,7 +74,7 @@ pub struct UlidGenerator {
   now_ms : () -> Int64
   mut last_ms : Int64
   last_rand : FixedArray[Byte]
-  mut rng_state : UInt64
+  // private fields
 }
 pub fn UlidGenerator::UlidGenerator(now_ms~ : () -> Int64, seed? : UInt64) -> Self
 pub fn UlidGenerator::next(Self) -> Ulid
@@ -101,7 +103,7 @@ pub struct UuidV7Generator {
   now_ms : () -> Int64
   mut last_ms : Int64
   mut seq : Int32
-  mut rng_state : UInt64
+  // private fields
 }
 pub fn UuidV7Generator::UuidV7Generator(now_ms~ : () -> Int64, seed? : UInt64) -> Self
 pub fn UuidV7Generator::next(Self) -> Uuid
