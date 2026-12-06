@@ -1,6 +1,6 @@
 name = "unmbt/ciallo-ssr-qjs"
 
-version = "0.3.0"
+version = "0.4.0"
 
 readme = "README.mbt.md"
 
@@ -17,12 +17,12 @@ preferred_target = "native"
 supported_targets = "-all+native"
 
 import {
-  "unmbt/webstd@0.2.0",
-  "unmbt/ciallo@0.3.0",
-  "unmbt/ciallo-data@0.2.0",
-  "unmbt/ciallo-static@0.3.0",
-  "unmbt/ciallo-compress@0.3.0",
-  "unmbt/ciallo-ssr@0.3.0",
+  "unmbt/webstd@0.3.0",
+  "unmbt/ciallo@0.4.0",
+  "unmbt/ciallo-data@0.3.0",
+  "unmbt/ciallo-static@0.4.0",
+  "unmbt/ciallo-compress@0.4.0",
+  "unmbt/ciallo-ssr@0.4.0",
   "unmbt/quickjs@0.4.0",
   "unmbt/cac@0.1.1",
 }
