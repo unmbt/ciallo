@@ -4,16 +4,22 @@ on:
   push:
     paths:
       - 'packages/webstd/**'
+      - 'packages/adapter-js/**'
+      - 'packages/adapter-native/**'
       - 'packages/ssr/**'
       - 'packages/ssr-qjs/**'
-      - 'e2e/ssr-frameworks/**'
+      - 'examples/fullstack-nuxt/**'
+      - 'examples/fullstack-vinext/**'
       - '.github/workflows/ssr-frameworks-e2e.yml'
   pull_request:
     paths:
       - 'packages/webstd/**'
+      - 'packages/adapter-js/**'
+      - 'packages/adapter-native/**'
       - 'packages/ssr/**'
       - 'packages/ssr-qjs/**'
-      - 'e2e/ssr-frameworks/**'
+      - 'examples/fullstack-nuxt/**'
+      - 'examples/fullstack-vinext/**'
       - '.github/workflows/ssr-frameworks-e2e.yml'
   workflow_dispatch:
 
@@ -37,8 +43,17 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - run: moon update
-      - name: Run Nuxt 4 + Vinext (React 19) Native QuickJS & Bun JsNativeModuleEngine E2E
+      - name: Run Nuxt 4 Fullstack Demo E2E (Native QuickJS + Bun)
         shell: bash
         run: |
           set -euo pipefail
-          bun e2e/ssr-frameworks/run-e2e.mjs
+          cd examples/fullstack-nuxt
+          bun install
+          bun run e2e
+      - name: Run Vinext (React 19) Fullstack Demo E2E (Native QuickJS + Bun)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd examples/fullstack-vinext
+          bun install
+          bun run e2e

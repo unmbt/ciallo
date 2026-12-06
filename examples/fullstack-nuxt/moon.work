@@ -1,0 +1,12 @@
+members = [
+  "../../packages/webstd",
+  "../../packages/ciallo",
+  "../../packages/adapter-native",
+  "../../packages/adapter-js",
+  "../../packages/data-core",
+  "../../packages/kit-static",
+  "../../packages/kit-compress",
+  "../../packages/ssr",
+  "../../packages/ssr-qjs",
+  ".",
+]

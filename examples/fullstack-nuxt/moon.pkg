@@ -1,0 +1,9 @@
+import {
+  "unmbt/webstd/http",
+  "unmbt/ciallo",
+  "unmbt/ciallo-compress" @compress,
+  "unmbt/ciallo-static" @static,
+  "unmbt/ciallo-ssr" @ssr,
+}
+
+supported_targets = "-all+native+js"

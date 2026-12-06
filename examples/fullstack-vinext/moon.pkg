@@ -1,0 +1,15 @@
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/string",
+  "unmbt/webstd/http",
+  "unmbt/ciallo",
+  "unmbt/ciallo-compress" @compress,
+  "unmbt/ciallo-static" @static,
+  "unmbt/ciallo-ssr" @ssr,
+}
+
+supported_targets = "-all+native+js"
+
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/async" ],
+)

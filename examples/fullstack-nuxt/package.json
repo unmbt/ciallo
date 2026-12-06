@@ -1,0 +1,16 @@
+{
+  "name": "ciallo-example-fullstack-nuxt",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:frontend": "nuxt build",
+    "postinstall": "nuxt prepare",
+    "serve:native": "bun scripts/serve-native.mjs",
+    "serve:bun": "bun scripts/serve-bun.mjs",
+    "e2e": "bun scripts/run-e2e.mjs"
+  },
+  "dependencies": {
+    "nuxt": "^4.7.1",
+    "vue": "^3.5.47"
+  }
+}

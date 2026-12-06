@@ -1,0 +1,11 @@
+node_modules/
+bun.lock
+.nuxt/
+.output/
+.nitro/
+.cache/
+.data/
+_build/
+*.gen.mbt
+*.gen.c
+*.log

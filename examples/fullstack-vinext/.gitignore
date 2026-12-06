@@ -1,0 +1,10 @@
+node_modules/
+bun.lock
+.next/
+.vinext/
+next-env.d.ts
+dist/
+_build/
+*.gen.mbt
+*.gen.c
+*.log

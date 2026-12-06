@@ -1,0 +1,23 @@
+{
+  "name": "ciallo-example-fullstack-vinext",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:frontend": "vite build",
+    "serve:native": "bun scripts/serve-native.mjs",
+    "serve:bun": "bun scripts/serve-bun.mjs",
+    "e2e": "bun scripts/run-e2e.mjs"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "vinext": "^1.4.7"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "@vitejs/plugin-rsc": "^0.5.41",
+    "react-server-dom-webpack": "^19.3.1",
+    "vite": "^8.4.1"
+  }
+}

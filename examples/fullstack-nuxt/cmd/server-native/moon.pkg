@@ -1,0 +1,20 @@
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/env",
+  "moonbitlang/core/string",
+  "unmbt/webstd/http",
+  "unmbt/ciallo",
+  "unmbt/ciallo-static" @static,
+  "unmbt/ciallo-ssr-qjs" @ssr_qjs,
+  "unmbt/ciallo-native" @ciallo_native,
+  "unmbt/ciallo-example-fullstack-nuxt" @nuxt_demo,
+}
+
+supported_targets = "-all+native"
+
+pkgtype(kind: "executable")
+
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/async" ],
+  "native-stub": [ "qjs_bundle.gen.c" ],
+)
