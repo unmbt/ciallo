@@ -118,3 +118,46 @@ test "inflate rejects invalid zlib CINFO/FDICT and gzip reserved flags or bad FH
   ok_fhcrc.write_bytesview(valid_gz[10:])
   assert_eq(@codec.gzip_decompress(ok_fhcrc.to_bytes()[:]), b"hello")
 }
+
+///|
+test "GzipStreamEncoder and ZlibStreamEncoder reuse LZ77 sliding window across chunks and >64KiB slide boundaries" {
+  let gz_enc = @codec.GzipStreamEncoder::GzipStreamEncoder()
+  let zl_enc = @codec.ZlibStreamEncoder::ZlibStreamEncoder()
+  let gz_out = Buffer()
+  let zl_out = Buffer()
+  let expected = Buffer()
+
+  // Push 40 chunks of 2 KiB each (= 80 KiB total > 64 KiB window buffer, forcing window slide)
+  // with repeated JSON lines so cross-chunk LZ77 dictionary achieves high compression ratio.
+  let line = b"{\"event\":\"metric\",\"service\":\"ciallo-gateway\",\"status\":200,\"latency_us\":142}\n"
+  let chunk_buf = Buffer()
+  for _ in 0..<28 {
+    chunk_buf.write_bytesview(line[:])
+  }
+  let chunk = chunk_buf.to_bytes()
+  let mut first_chunk_compressed_len = 0
+  let mut later_chunk_compressed_len = 0
+  for i in 0..<40 {
+    expected.write_bytesview(chunk[:])
+    let g_frag = gz_enc.push(chunk[:])
+    if i == 0 {
+      first_chunk_compressed_len = g_frag.length()
+    } else if i == 10 {
+      later_chunk_compressed_len = g_frag.length()
+    }
+    gz_out.write_bytesview(g_frag[:])
+    let z_frag = zl_enc.push(chunk[:])
+    zl_out.write_bytesview(z_frag[:])
+  }
+  gz_out.write_bytesview(gz_enc.finish()[:])
+  zl_out.write_bytesview(zl_enc.finish()[:])
+
+  let full_expected = expected.to_bytes()
+  assert_true(full_expected.length() > 70000)
+  // Cross-chunk dictionary compression should compress repeated chunks heavily
+  assert_true(later_chunk_compressed_len < chunk.length() / 10)
+  assert_true(first_chunk_compressed_len < chunk.length() / 5)
+
+  assert_eq(@codec.gzip_decompress(gz_out.to_bytes()[:]), full_expected)
+  assert_eq(@codec.zlib_decompress(zl_out.to_bytes()[:]), full_expected)
+}

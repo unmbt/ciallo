@@ -4,7 +4,7 @@
 > **审计时间**：2026-12-06  
 > **工具链基线**：`moonc v1.0.0-rc1+` / `moon 0.1.20261126+`  
 > **审计方法**：6 路领域专项源码精读 + 主控交叉验证（全部结论均核实至具体 `.mbt` / `.c` / `.js` / `.yml` 实现行号，不依赖文档声明假设）  
-> **修复进度**：**Wave 0（23/23 项 P0）与 Wave 1（余下 2/2 项 P0 `ADAPT-05`/`GEN-01` + 全部 P0/P1 工具链、跨端契约、协议加固与数据驱动修复）已全部修复**（通过两路多轮子智能体对抗审查 `APPROVED` 与四端 `moon check --deny-warn` / `moon test` / Bun 矩阵 / `ciallo-gen --check` / `ciallo-migrate` 实库冒烟 / `ciallo-qjs-pack --check` / Worker ESM 冒烟 / `moon bench --build-only` 门禁）；Wave 2–3 待推进
+> **修复进度**：**Wave 0（23/23 项 P0）、Wave 1（余下 2/2 项 P0 `ADAPT-05`/`GEN-01` + 全部 P0/P1 工具链、跨端契约、协议加固与数据驱动修复）与 Wave 2（全部 P1/P2 热路径零分配优化与单线程事件循环解耦）已全部修复**（通过两路多轮子智能体对抗审查 `APPROVED` 与四端 `moon check --deny-warn` / `moon test` / `moon fmt --check` / `moon bench --build-only` 门禁）；Wave 3 待推进
 
 ---
 
@@ -423,10 +423,10 @@ flowchart TD
 - [x] **3. SSR / MCP / 安全套件协议加固**：修复 `RabbitaAppEngine` `__rabbita_transcript` 全文引号感知净化（防御 HTML5 双重转义态 XSS、前驱诱饵与 `<script/>` 自闭合标签）；补齐 `ciallo-ssr` SWR `Vary` 对齐与按 Key 稳定规范化查询参数、`Context::detach_for_background` + `run_background_cleanups`、`DevProxyEngine` 非自动重定向（`HttpClient::send_no_redirect`）+ `Location` 重写 + `X-Forwarded-*` 注入 + 双向 WebSocket HMR 代理；加固 `ciallo-mcp/http` 默认 fail-closed 回环 DNS-Rebinding 防护、空 `Origin` 拦截与单条/Batch OAuth `401`/`403` `WWW-Authenticate` 透传；为 `kit-security` 增加稳定 `_sid`、`Session::peek_id()`、`Session::regenerate()` 与独立 `id_generator`，修复 `CsrfBundle` 会话绑定与最右反代跳识别，并补齐 `adapter-native`/`adapter-js` `Forwarded` / `X-Forwarded-Proto` URL 规范化。
 - [x] **4. 数据驱动生产化加固**：`driver-pg` 支持 `?statement_cache_size=0` / `pgbouncer=true` / `prepare_statements=false` / `connect_timeout`，零缓存走匿名语句、`26000`/`0A000` 驱逐（含服务端 `Close`）+ 防死循环单次重试、无符号 `read_u16_be`、`CachedStmt.col_index`，以及 `JsPgDriver` `rowMode: "array"` + OID 类型解码（含布尔字符串）+ 消除双次执行；`driver-d1` 切换 `stmt.raw({ columnNames: true })` 数组行模式、BLOB 字节解码、`res?.success === false` 校验、保存点回滚语义与只读 `WITH` CTE；`driver-sqlite` 修复 `acquire_tx_lock` 外层 `while` 截止时间与 `defer` 粘性取消信号交接、新增 C FFI `sqlite3_stmt_readonly` 校验与词法感知 `is_read_only_sql`，以及 JS 侧 `PRAGMA busy_timeout = 0` + 协作式异步退避 + `bun:sqlite`/`node:sqlite` 数组行模式与 `stmt.finalize()` 回收。
 
-### Wave 2：热路径零分配优化与单线程事件循环解耦（P1/P2 Perf）
-1. 剥离 `SQLCommenter` 动态 `traceparent` 对 PG/SQLite 语句缓存 Key 的污染，恢复 100% 预编译命中率。
-2. 将 `poly1305_mac` 重写为 `UInt64` 5-limb 零分配恒定时间实现；补齐 `percent_decode` ASCII 快路径、预编译 `params_schema`/`query_schema`、Track 2 `normalize` 无脏免拷贝快路径、`FieldMask` 零分配查表与 `GzipStreamEncoder` 128KiB 窗口复用。
-3. 将 `OtlpBatchExporter` 与 `Pool::replenish_one` 彻底异步化脱离业务请求协程；重构 `FsAssetSource` 流式按需读取；为 `QjsWorker` 引入周期 `rt.run_gc()` 与最大请求数平滑轮换；引入 `SingleFlight` Leader 取消 Follower 晋升机制。
+### Wave 2：热路径零分配优化与单线程事件循环解耦（P1/P2 Perf）— ✅ 已完成
+- [x] **1. `SQLCommenter` 动态 `traceparent` 剥离与预编译缓存命中率恢复**：在 `ciallo-data/telemetry` 新增词法感知 `strip_sql_commenter_traceparent`（保留静态 `route`/`loc` 标签、免疫字面量与嵌套注释），并接入 `PgConnection::run_extended`（缓存启用态）与 `SqliteConn::query_rows`/`execute`，恢复 PG/SQLite 100% 预编译语句缓存命中率。
+- [x] **2. 核心与标准库热路径零分配优化**：将 `poly1305_mac` 与 `chacha20_poly1305_*` 重写为恒定时间 5×26-bit `UInt64` 流式 `Poly1305State`（零块分配与零密文二次拷贝）；补齐 `percent_decode` 纯 ASCII 快路径、`Url::query_first` 零 `Map` 游标扫描（保持与 `query_params()` 严格错误语义一致）及 `UrlPattern` 构造期分段预编译；在 `CompiledRoutePlan` 预编译 `params_schema`/`query_schema` 并为 `ctx.json_as()`/`ctx.query_as()` 引入 `SchemaRef` 安全边界的 `CompiledSchema::compile_cached`；为 `CompiledSchema::normalize` 增加写时拷贝（CoW）免分配快路径与重复字段去重、`FieldMask` 改为排序二分 `StringView` 零分配查表与深度上限、`CompiledPattern::matches` 增加 ASCII 快路径与 `^` 锚定提前短路、`HEAD` 响应改为零分配 `utf8_byte_length`；在 `GzipStreamEncoder`/`ZlibStreamEncoder` 内复用 64 KiB LZ77 滑动窗口与 128 KiB 哈希表并跨块共享压缩字典。
+- [x] **3. 单线程事件循环彻底解耦与并发自愈**：将 `OtlpBatchExporter` 改造为 $O(1)$ 有界环形队列 + 纯同步非阻塞 `record()` + `export_timeout_ms` 超时 + 失败强制退避的统一单点后台刷出 + 非屏蔽子协程停机排空与 Edge `wait_until` 兜底；将 `Pool` 的 `min_idle` 补齐与 LIFO 栈底过期清扫抽离至 `Pool::run_background`/`start_background`，经 `SqlDriver::run_background` → `Db::run_background` → `OrmLifecycle` 自动接入 `PgDriver`/`SqliteDriver` 与 `QjsSsrEngine`，同时修复 `sweep_expired`/`close` 粘性取消泄漏与健康检查前超时误毁连接；重构 `FsAssetSource` 支持 `stat` 先行（选定变体 `ETag`/`Last-Modified` 校验，零文件读响应 `304`/`416`/`HEAD`）与 Native/JS 异步分块流式传输及 Windows 根路径兼容；为 `QjsWorker` 引入周期 `rt.run_gc()`（`gc_interval_requests`）与 `max_requests_per_worker` 平滑轮换、清理 `MessagePort`/`AbortSignal.any` 监听引用并在 `ciallo-qjs-pack` 排除 `*.js.map`/`*.mjs.map`/`*.cjs.map`/`*.css.map`；为 `SingleFlight` 引入 `LeaderCancelled` 存活 Follower 自动晋升接管机制。
 
 ### Wave 3：架构演进、功能补全与真实基础设施 CI 门禁（P2/P3 Evolution）
 1. 在 `App::freeze()` 统一延迟合并根级 `Global` 钩子，按需引入零开销 `AroundHook` 与 `App::mount`；以开放 `Error` 载荷重构无锁并发安全的 `ContextKey`；解耦 `testing`/`kit-id`/`kit-queue` 的跨层依赖并细化 `.changeset/config.json` 联动组。

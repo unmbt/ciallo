@@ -356,6 +356,10 @@ async test "REQ-SSR-07: filesystem round-trip pack_esm_dir + pack_assets_dir + w
   )
   @fs.write_text("\{pub_dir}/assets/client.js.br", "fake-br-payload")
   @fs.write_text(
+    "\{pub_dir}/assets/client.js.map",
+    "{\"version\":3,\"sources\":[\"secret.ts\"]}",
+  )
+  @fs.write_text(
     "\{pub_dir}/.well-known/security.txt",
     "Contact: security@ciallo.dev\n",
   )

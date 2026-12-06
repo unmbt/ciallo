@@ -10,6 +10,7 @@ import {
 #cfg(target = "native")
 import {
   "moonbitlang/core/encoding/utf8",
+  "unmbt/ciallo-data/telemetry",
 }
 
 #cfg(target = "js")
@@ -48,6 +49,7 @@ options(
     "native_conn.mbt": [ "native" ],
     "native_perf_test.mbt": [ "native" ],
     "native_bench_wbtest.mbt": [ "native" ],
+    "stmt_cache_wbtest.mbt": [ "native" ],
     "js_conn.mbt": [ "js" ],
   },
 )

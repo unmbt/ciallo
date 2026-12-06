@@ -1,39 +1,92 @@
 ///|
 /// 稀疏字段掩码（支持逗号分隔与点分嵌套路径，如 "id,name,profile.avatar"）
+/// 内部使用按键排序的紧凑数组，支持 `StringView` 零分配二分查表。
 #derive(Debug, Eq)
 pub struct FieldMask {
-  priv root_fields : Map[String, FieldMask]
+  priv entries : Array[(String, FieldMask)]
 }
 
 ///|
+const MAX_FIELD_MASK_DEPTH : Int32 = 32
+
+///|
 pub fn FieldMask::empty() -> FieldMask {
-  { root_fields: Map([]), }
+  { entries: [], }
 }
 
 ///|
 pub fn FieldMask::is_empty(self : FieldMask) -> Bool {
-  self.root_fields.is_empty()
+  self.entries.is_empty()
 }
 
 ///|
-fn insert_path(mask : FieldMask, parts : Array[String], idx : Int32) -> Unit {
-  if idx >= parts.length() {
+fn find_entry_index(
+  entries : Array[(String, FieldMask)],
+  field : StringView,
+) -> Int32 {
+  let len = entries.length()
+  if len <= 8 {
+    for i in 0..<len {
+      if entries[i].0[:] == field {
+        return i
+      }
+    }
+    return -1
+  }
+  let mut lo = 0
+  let mut hi = len - 1
+  while lo <= hi {
+    let mid = lo + (hi - lo) / 2
+    let cmp = entries[mid].0[:].compare(field)
+    if cmp == 0 {
+      return mid
+    } else if cmp < 0 {
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  -1
+}
+
+///|
+fn FieldMask::get_or_insert_child(self : FieldMask, seg : String) -> FieldMask {
+  let len = self.entries.length()
+  let mut lo = 0
+  let mut hi = len
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    let cmp = self.entries[mid].0[:].compare(seg[:])
+    if cmp == 0 {
+      return self.entries[mid].1
+    } else if cmp < 0 {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  let created = FieldMask::empty()
+  self.entries.insert(lo, (seg, created))
+  created
+}
+
+///|
+fn insert_path(
+  mask : FieldMask,
+  parts : Array[String],
+  idx : Int32,
+  depth_left : Int32,
+) -> Unit {
+  if idx >= parts.length() || depth_left <= 0 {
     return
   }
   let seg = parts[idx]
   if seg.is_empty() {
     return
   }
-  let child = match mask.root_fields.get(seg) {
-    Some(existing) => existing
-    None => {
-      let created = FieldMask::empty()
-      mask.root_fields[seg] = created
-      created
-    }
-  }
+  let child = mask.get_or_insert_child(seg)
   if idx + 1 < parts.length() {
-    insert_path(child, parts, idx + 1)
+    insert_path(child, parts, idx + 1, depth_left - 1)
   }
 }
 
@@ -94,18 +147,15 @@ fn insert_group_into(
       }
       if !parts.is_empty() {
         let mut target = mask
+        let mut rem_depth = depth_left
         for part in parts {
-          let child = match target.root_fields.get(part) {
-            Some(existing) => existing
-            None => {
-              let created = FieldMask::empty()
-              target.root_fields[part] = created
-              created
-            }
+          if rem_depth <= 0 {
+            return
           }
-          target = child
+          target = target.get_or_insert_child(part)
+          rem_depth -= 1
         }
-        insert_group_into(target, inner, depth_left - 1)
+        insert_group_into(target, inner, rem_depth)
       }
     } else if !malformed && open_idx == -1 && close_idx == -1 {
       let parts : Array[String] = []
@@ -116,7 +166,7 @@ fn insert_group_into(
         }
       }
       if !parts.is_empty() {
-        insert_path(mask, parts, 0)
+        insert_path(mask, parts, 0, depth_left)
       }
     }
   }
@@ -143,18 +193,23 @@ fn insert_group_into(
 /// 从查询参数解析稀疏字段掩码（支持逗号分隔、点分嵌套与括号分组，如 "id,name,profile.avatar" 或 "total,items(id,name)"）
 pub fn FieldMask::parse(raw : StringView) -> FieldMask {
   let mask = FieldMask::empty()
-  insert_group_into(mask, raw, 16)
+  insert_group_into(mask, raw, MAX_FIELD_MASK_DEPTH)
   mask
 }
 
 ///|
 pub fn FieldMask::contains(self : FieldMask, field : StringView) -> Bool {
-  self.root_fields.contains(field.to_owned())
+  find_entry_index(self.entries, field) >= 0
 }
 
 ///|
 pub fn FieldMask::sub_mask(self : FieldMask, field : StringView) -> FieldMask? {
-  self.root_fields.get(field.to_owned())
+  let idx = find_entry_index(self.entries, field)
+  if idx >= 0 {
+    Some(self.entries[idx].1)
+  } else {
+    None
+  }
 }
 
 ///|
@@ -206,8 +261,8 @@ fn mask_targets_only_envelope_fields(
   mask : FieldMask,
   fields : Array[ObjectField],
 ) -> Bool {
-  let mut all_in_envelope = true
-  mask.root_fields.each((k, _v) => {
+  for entry in mask.entries {
+    let k = entry.0
     let mut found = false
     for f in fields {
       if f.name == k {
@@ -216,10 +271,10 @@ fn mask_targets_only_envelope_fields(
       }
     }
     if !found {
-      all_in_envelope = false
+      return false
     }
-  })
-  all_in_envelope
+  }
+  true
 }
 
 ///|

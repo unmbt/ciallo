@@ -148,6 +148,12 @@ pub impl @core.CapabilityBundle for OtelBundle with fn install(self, app) -> Uni
         status,
         attributes: attrs,
       })
+      // In serverless/Edge runtimes where `Lifecycle::run_background` is not active,
+      // `on_after_response` already executes detached inside `ExecutionContext::wait_until`
+      // after the HTTP response is sent, so draining due batches here never blocks requests.
+      if !self.exporter.is_background_running() && self.exporter.is_flush_due() {
+        self.exporter.flush()
+      }
     }),
   )
 }

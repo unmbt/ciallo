@@ -27,6 +27,13 @@ pub(open) trait SqlDriver {
   /// Starts a transaction with SQLite `PRAGMA foreign_keys = OFF` executed on the
   /// exact same physical connection before `BEGIN` and restored to `ON` after `COMMIT`/`ROLLBACK`.
   async fn begin_tx_sqlite_no_fk(Self) -> &SqlTx raise @codec.DataError = _
+  /// Runs optional detached pool maintenance (asynchronous `min_idle` replenishment and idle expiry sweeps).
+  async fn run_background(Self) -> Unit = _
+}
+
+///|
+impl SqlDriver with fn run_background(_self) -> Unit {
+  ()
 }
 
 ///|

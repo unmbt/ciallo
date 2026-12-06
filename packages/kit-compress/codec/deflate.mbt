@@ -197,11 +197,140 @@ fn BitWriter::take_bytes(self : BitWriter) -> Bytes {
 }
 
 ///|
+const DEFLATE_WINDOW_SIZE : Int32 = 32768
+
+///|
+const DEFLATE_BUFFER_SIZE : Int32 = 65536
+
+///|
 fn hash3(data : BytesView, pos : Int32) -> Int32 {
   let b0 = data[pos].to_int()
   let b1 = data[pos + 1].to_int()
   let b2 = data[pos + 2].to_int()
   ((b0 << 10) ^ (b1 << 5) ^ b2) & 0x7FFF
+}
+
+///|
+fn hash3_fixed(window : FixedArray[Byte], pos : Int32) -> Int32 {
+  let b0 = window[pos].to_int()
+  let b1 = window[pos + 1].to_int()
+  let b2 = window[pos + 2].to_int()
+  ((b0 << 10) ^ (b1 << 5) ^ b2) & 0x7FFF
+}
+
+///|
+/// Reusable LZ77 sliding-window + hash-table state owned by streaming encoders.
+/// Allocates the 64 KiB sliding window and 128 KiB hash table ONCE per stream
+/// instead of per-chunk, preserving cross-chunk LZ77 dictionary matches.
+priv struct DeflateStreamState {
+  window : FixedArray[Byte]
+  head : FixedArray[Int32]
+  mut window_len : Int32
+}
+
+///|
+fn DeflateStreamState::new() -> DeflateStreamState {
+  {
+    window: FixedArray::make(DEFLATE_BUFFER_SIZE, b'\x00'),
+    head: FixedArray::make(DEFLATE_WINDOW_SIZE, -1),
+    window_len: 0,
+  }
+}
+
+///|
+fn DeflateStreamState::slide_window(self : DeflateStreamState) -> Unit {
+  if self.window_len <= DEFLATE_WINDOW_SIZE {
+    return
+  }
+  let shift = self.window_len - DEFLATE_WINDOW_SIZE
+  for i in 0..<DEFLATE_WINDOW_SIZE {
+    self.window[i] = self.window[shift + i]
+  }
+  self.window_len = DEFLATE_WINDOW_SIZE
+  for h in 0..<DEFLATE_WINDOW_SIZE {
+    let prev = self.head[h]
+    if prev >= shift {
+      self.head[h] = prev - shift
+    } else {
+      self.head[h] = -1
+    }
+  }
+}
+
+///|
+fn DeflateStreamState::write_fixed_blocks(
+  self : DeflateStreamState,
+  bw : BitWriter,
+  chunk : BytesView,
+  is_final : Bool,
+) -> Unit {
+  let total_len = chunk.length()
+  if total_len == 0 {
+    bw.write_bits(if is_final { 1U } else { 0U }, 1)
+    bw.write_bits(1U, 2)
+    bw.write_fixed_lit(256)
+    return
+  }
+  let mut off = 0
+  while off < total_len {
+    let rem = total_len - off
+    let slice_len = if rem > DEFLATE_WINDOW_SIZE {
+      DEFLATE_WINDOW_SIZE
+    } else {
+      rem
+    }
+    if self.window_len + slice_len > DEFLATE_BUFFER_SIZE {
+      self.slide_window()
+    }
+    let start = self.window_len
+    let end = start + slice_len
+    for i in 0..<slice_len {
+      self.window[start + i] = chunk[off + i]
+    }
+    let block_final = is_final && off + slice_len == total_len
+    bw.write_bits(if block_final { 1U } else { 0U }, 1)
+    bw.write_bits(1U, 2)
+    let mut pos = start
+    while pos < end {
+      let mut best_len = 0
+      let mut best_dist = 0
+      if pos + 3 <= end {
+        let h = hash3_fixed(self.window, pos)
+        let prev = self.head[h]
+        self.head[h] = pos
+        if prev >= 0 {
+          let dist = pos - prev
+          if dist > 0 && dist <= DEFLATE_WINDOW_SIZE {
+            let max_l = if end - pos < 258 { end - pos } else { 258 }
+            let mut m = 0
+            while m < max_l && self.window[prev + m] == self.window[pos + m] {
+              m = m + 1
+            }
+            if m >= 3 {
+              best_len = m
+              best_dist = dist
+            }
+          }
+        }
+      }
+      if best_len >= 3 {
+        bw.write_fixed_match(best_len, best_dist)
+        let limit = if best_len < 4 { best_len } else { 4 }
+        for k in 1..<limit {
+          if pos + k + 3 <= end {
+            self.head[hash3_fixed(self.window, pos + k)] = pos + k
+          }
+        }
+        pos = pos + best_len
+      } else {
+        bw.write_fixed_lit(self.window[pos].to_int())
+        pos = pos + 1
+      }
+    }
+    bw.write_fixed_lit(256)
+    self.window_len = end
+    off = off + slice_len
+  }
 }
 
 ///|
@@ -216,43 +345,49 @@ fn write_deflate_fixed_block(
   bw.write_bits(if is_final { 1U } else { 0U }, 1)
   bw.write_bits(1U, 2)
   if len > 0 {
-    let head : FixedArray[Int32] = FixedArray::make(32768, -1)
-    let mut pos = 0
-    while pos < len {
-      let mut best_len = 0
-      let mut best_dist = 0
-      if pos + 3 <= len {
-        let h = hash3(data, pos)
-        let prev = head[h]
-        head[h] = pos
-        if prev >= 0 {
-          let dist = pos - prev
-          if dist > 0 && dist <= 32768 {
-            let max_l = if len - pos < 258 { len - pos } else { 258 }
-            let mut m = 0
-            while m < max_l && data[prev + m] == data[pos + m] {
-              m = m + 1
-            }
-            if m >= 3 {
-              best_len = m
-              best_dist = dist
-            }
-          }
-        }
-      }
-      if best_len >= 3 {
-        bw.write_fixed_match(best_len, best_dist)
-        // Update hash table for skipped positions (up to 4 for speed)
-        let limit = if best_len < 4 { best_len } else { 4 }
-        for k in 1..<limit {
-          if pos + k + 3 <= len {
-            head[hash3(data, pos + k)] = pos + k
-          }
-        }
-        pos = pos + best_len
-      } else {
+    if len < 3 {
+      for pos in 0..<len {
         bw.write_fixed_lit(data[pos].to_int())
-        pos = pos + 1
+      }
+    } else {
+      let head : FixedArray[Int32] = FixedArray::make(32768, -1)
+      let mut pos = 0
+      while pos < len {
+        let mut best_len = 0
+        let mut best_dist = 0
+        if pos + 3 <= len {
+          let h = hash3(data, pos)
+          let prev = head[h]
+          head[h] = pos
+          if prev >= 0 {
+            let dist = pos - prev
+            if dist > 0 && dist <= 32768 {
+              let max_l = if len - pos < 258 { len - pos } else { 258 }
+              let mut m = 0
+              while m < max_l && data[prev + m] == data[pos + m] {
+                m = m + 1
+              }
+              if m >= 3 {
+                best_len = m
+                best_dist = dist
+              }
+            }
+          }
+        }
+        if best_len >= 3 {
+          bw.write_fixed_match(best_len, best_dist)
+          // Update hash table for skipped positions (up to 4 for speed)
+          let limit = if best_len < 4 { best_len } else { 4 }
+          for k in 1..<limit {
+            if pos + k + 3 <= len {
+              head[hash3(data, pos + k)] = pos + k
+            }
+          }
+          pos = pos + best_len
+        } else {
+          bw.write_fixed_lit(data[pos].to_int())
+          pos = pos + 1
+        }
       }
     }
   }
@@ -323,9 +458,11 @@ pub fn zlib_compress(data : BytesView) -> Bytes {
 }
 
 ///|
-/// Streaming RFC 1952 Gzip encoder supporting incremental `Z_SYNC_FLUSH` per chunk.
+/// Streaming RFC 1952 Gzip encoder supporting incremental `Z_SYNC_FLUSH` per chunk
+/// with a reused LZ77 sliding window and hash table across chunks.
 pub struct GzipStreamEncoder {
   priv bw : BitWriter
+  priv lz : DeflateStreamState
   priv mut header_written : Bool
   priv mut finished : Bool
   priv mut running_crc : UInt32
@@ -336,6 +473,7 @@ pub struct GzipStreamEncoder {
 pub fn GzipStreamEncoder::GzipStreamEncoder() -> GzipStreamEncoder {
   {
     bw: BitWriter::new(),
+    lz: DeflateStreamState::new(),
     header_written: false,
     finished: false,
     running_crc: 0U,
@@ -359,7 +497,7 @@ pub fn GzipStreamEncoder::push(
   if !chunk.is_empty() {
     self.running_crc = crc32_update(self.running_crc, chunk)
     self.total_in = self.total_in + chunk.length().reinterpret_as_uint()
-    write_deflate_fixed_block(self.bw, chunk, false)
+    self.lz.write_fixed_blocks(self.bw, chunk, false)
     // Z_SYNC_FLUSH so downstream decoders receive the chunk immediately without waiting for EOF
     write_empty_stored_block(self.bw, false)
   }
@@ -384,9 +522,11 @@ pub fn GzipStreamEncoder::finish(self : GzipStreamEncoder) -> Bytes {
 }
 
 ///|
-/// Streaming RFC 1950 Zlib (`deflate`) encoder supporting incremental `Z_SYNC_FLUSH` per chunk.
+/// Streaming RFC 1950 Zlib (`deflate`) encoder supporting incremental `Z_SYNC_FLUSH` per chunk
+/// with a reused LZ77 sliding window and hash table across chunks.
 pub struct ZlibStreamEncoder {
   priv bw : BitWriter
+  priv lz : DeflateStreamState
   priv mut header_written : Bool
   priv mut finished : Bool
   priv mut running_adler : UInt32
@@ -396,6 +536,7 @@ pub struct ZlibStreamEncoder {
 pub fn ZlibStreamEncoder::ZlibStreamEncoder() -> ZlibStreamEncoder {
   {
     bw: BitWriter::new(),
+    lz: DeflateStreamState::new(),
     header_written: false,
     finished: false,
     running_adler: 1U,
@@ -417,7 +558,7 @@ pub fn ZlibStreamEncoder::push(
   }
   if !chunk.is_empty() {
     self.running_adler = adler32_update(self.running_adler, chunk)
-    write_deflate_fixed_block(self.bw, chunk, false)
+    self.lz.write_fixed_blocks(self.bw, chunk, false)
     write_empty_stored_block(self.bw, false)
   }
   self.bw.take_bytes()

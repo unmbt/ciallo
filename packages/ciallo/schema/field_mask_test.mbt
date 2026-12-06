@@ -65,3 +65,34 @@ test "FieldMask projects Page[T] and CursorPage[T] envelopes transparently and s
     "has_more": true,
   })
 }
+
+///|
+test "FieldMask sorted lookup handles large field sets, order-independent equality, and depth caps" {
+  let m1 = @schema.FieldMask::parse(
+    "z,a,m,b,y,c,x,d,w,e,v,f,profile.avatar,profile.bio",
+  )
+  let m2 = @schema.FieldMask::parse(
+    "profile.bio,f,v,e,w,d,x,c,y,b,m,a,z,profile.avatar",
+  )
+  assert_eq(m1, m2)
+  assert_true(m1.contains("a"))
+  assert_true(m1.contains("m"))
+  assert_true(m1.contains("z"))
+  assert_false(m1.contains("missing"))
+  match m1.sub_mask("profile") {
+    Some(sub) => {
+      assert_true(sub.contains("avatar"))
+      assert_true(sub.contains("bio"))
+      assert_false(sub.contains("secret"))
+    }
+    None => fail("expected profile sub_mask")
+  }
+
+  // Deep dot path is bounded without stack overflow
+  let segs : Array[String] = []
+  for i in 0..<80 {
+    segs.push("f\{i}")
+  }
+  let deep_mask = @schema.FieldMask::parse(segs.join("."))
+  assert_true(deep_mask.contains("f0"))
+}

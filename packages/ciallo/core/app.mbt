@@ -133,12 +133,14 @@ const STAGE_TRANSFORM_ANY : UInt32 = 0x003EU
 
 ///|
 /// Frozen per-route execution plan built once during `App::freeze()`.
-/// Precomputes active stage bitmask and compiles body/response schemas so
-/// hot `App::fetch` calls skip empty stages with a single bitwise check.
+/// Precomputes active stage bitmask and compiles params/query/body/response schemas so
+/// hot `App::fetch` calls skip empty stages with a single bitwise check and never recompile NFAs.
 priv struct CompiledRoutePlan {
   entry : RouteEntry
   stage_mask : UInt32
   effective_sse_heartbeat_ms : Int32?
+  params_compiled : @schema.CompiledSchema?
+  query_compiled : @schema.CompiledSchema?
   body_validator : @schema.CompiledSchema?
   response_compiled : @schema.CompiledSchema?
 }
@@ -155,11 +157,19 @@ fn compile_route_plan(
   if !entry.transform_hooks.is_empty() {
     mask = mask | STAGE_TRANSFORM_HOOKS
   }
-  if entry.options.params_schema is Some(_) {
-    mask = mask | STAGE_PARAMS_SCHEMA
+  let params_compiled = match entry.options.params_schema {
+    Some(ps) => {
+      mask = mask | STAGE_PARAMS_SCHEMA
+      Some(@schema.CompiledSchema::compile(ps))
+    }
+    None => None
   }
-  if entry.options.query_schema is Some(_) {
-    mask = mask | STAGE_QUERY_SCHEMA
+  let query_compiled = match entry.options.query_schema {
+    Some(qs) => {
+      mask = mask | STAGE_QUERY_SCHEMA
+      Some(@schema.CompiledSchema::compile(qs))
+    }
+    None => None
   }
   let body_validator = match entry.options.body_schema {
     Some(bs) => {
@@ -201,6 +211,8 @@ fn compile_route_plan(
     entry,
     stage_mask: mask,
     effective_sse_heartbeat_ms,
+    params_compiled,
+    query_compiled,
     body_validator,
     response_compiled,
   }

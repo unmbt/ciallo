@@ -92,3 +92,50 @@ test "Url splits hostname and port including IPv6 brackets and default port norm
     _ => fail("expected InvalidUrl for port > 65535")
   }
 }
+
+///|
+test "percent_decode ASCII fast path and Url::query_first cursor scan handle edge cases" {
+  // Pure ASCII fast path (path & query)
+  assert_eq(
+    @url.percent_decode("plain-segment_123.json"),
+    "plain-segment_123.json",
+  )
+  assert_eq(@url.decode_query_component("simple_value-42"), "simple_value-42")
+  // Literal NUL in ASCII fast path must still raise NullByteForbidden
+  let nul_rejected = try {
+    ignore(@url.percent_decode("abc\u0000def"))
+    false
+  } catch {
+    @url.UrlError::NullByteForbidden => true
+    _ => false
+  }
+  assert_true(nul_rejected)
+
+  // query_first direct cursor scan: first value wins, encoded key match, empty value, bare key, missing key
+  let u = @url.Url::parse(
+    "/search?&&flag&page=2&page=9&user%20name=alice+smith&empty=&last=ok",
+  )
+  assert_eq(u.query_first("flag"), Some(""))
+  assert_eq(u.query_first("page"), Some("2"))
+  assert_eq(u.query_first("user name"), Some("alice smith"))
+  assert_eq(u.query_first("empty"), Some(""))
+  assert_eq(u.query_first("last"), Some("ok"))
+  assert_eq(u.query_first("missing"), None)
+
+  // Strict full-query validation parity with query_params(): malformed values or trailing params still raise
+  let bad_urls = [
+    "/s?other=%ZZ&target=ok", "/s?target=ok&other=%00", "/s?target=ok&%ZZ=1",
+  ]
+  for raw_u in bad_urls {
+    let parsed_u = @url.Url::parse(raw_u)
+    let rejected = try {
+      ignore(parsed_u.query_first("target"))
+      false
+    } catch {
+      @url.UrlError::InvalidPercentEncoding(_)
+      | @url.UrlError::NullByteForbidden => true
+      _ => false
+    }
+    assert_true(rejected)
+  }
+}

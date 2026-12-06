@@ -259,3 +259,214 @@ test "CORE-02: Track 2 Union normalization strips extra sensitive fields without
   assert_eq(nested_compiled.normalize(leaky_with_meta), expected)
   assert_eq(@schema.normalize_json(leaky_with_meta, nested_union), expected)
 }
+
+///|
+test "CompiledSchema::normalize copy-on-write reuses clean Json nodes and strips dirty nodes" {
+  let item_schema = @schema.SchemaNode::object([
+    @schema.ObjectField::ObjectField("id", @schema.SchemaNode::integer()),
+    @schema.ObjectField::ObjectField("name", @schema.SchemaNode::string()),
+  ])
+  let wrapper_schema = @schema.SchemaNode::object([
+    @schema.ObjectField::ObjectField(
+      "items",
+      @schema.SchemaNode::array(item_schema),
+    ),
+    @schema.ObjectField::ObjectField(
+      "meta",
+      @schema.SchemaNode::record(item_schema),
+    ),
+  ])
+  let compiled = @schema.CompiledSchema::compile(wrapper_schema)
+
+  // Clean input -> physical identity preserved (zero Map/Array allocations)
+  let clean_item = Json::object(
+    Map([("id", Json::number(1.0)), ("name", Json::string("ok"))]),
+  )
+  let clean_root = Json::object(
+    Map([
+      ("items", Json::array([clean_item])),
+      ("meta", Json::object(Map([("primary", clean_item)]))),
+    ]),
+  )
+  let normalized_clean = compiled.normalize(clean_root)
+  assert_true(physical_equal(normalized_clean, clean_root))
+
+  // Dirty nested element -> only dirty path copied, clean sibling preserved
+  let dirty_item = Json::object(
+    Map([
+      ("id", Json::number(2.0)),
+      ("name", Json::string("bob")),
+      ("secret", Json::string("drop-me")),
+    ]),
+  )
+  let mixed_root = Json::object(
+    Map([
+      ("items", Json::array([clean_item, dirty_item])),
+      ("meta", Json::object(Map([("primary", clean_item)]))),
+    ]),
+  )
+  let normalized_mixed = compiled.normalize(mixed_root)
+  assert_false(physical_equal(normalized_mixed, mixed_root))
+  assert_eq(
+    normalized_mixed,
+    Json::object(
+      Map([
+        (
+          "items",
+          Json::array([
+            clean_item,
+            Json::object(
+              Map([("id", Json::number(2.0)), ("name", Json::string("bob"))]),
+            ),
+          ]),
+        ),
+        ("meta", Json::object(Map([("primary", clean_item)]))),
+      ]),
+    ),
+  )
+}
+
+///|
+test "CompiledSchema precompiled coercion and compile_cached validate params, query, and anchored patterns" {
+  let slug_schema = @schema.SchemaNode::string(
+    meta=@schema.SchemaMeta::SchemaMeta(pattern="^[a-z0-9-]+$"),
+  )
+  let params_schema = @schema.SchemaNode::object(
+    [
+      @schema.ObjectField::ObjectField(
+        "id",
+        @schema.SchemaNode::integer(min=1L),
+      ),
+      @schema.ObjectField::ObjectField("slug", slug_schema),
+    ],
+    schema_id="test.RouteParams",
+  )
+  let compiled_params = @schema.CompiledSchema::compile_cached(params_schema)
+  let compiled_params2 = @schema.CompiledSchema::compile_cached(params_schema)
+  assert_true(physical_equal(compiled_params, compiled_params2))
+
+  let ok_params = compiled_params.coerce_string_map(
+    Map([("id", "42"), ("slug", "hello-world-1")]),
+  )
+  assert_eq(
+    ok_params,
+    Json::object(
+      Map([("id", Json::number(42.0)), ("slug", Json::string("hello-world-1"))]),
+    ),
+  )
+
+  let bad_slug_rejected = try {
+    ignore(
+      compiled_params.coerce_string_map(
+        Map([("id", "42"), ("slug", "BAD_SLUG!")]),
+      ),
+    )
+    false
+  } catch {
+    @schema.ValidationError::InvalidInput(_) => true
+  }
+  assert_true(bad_slug_rejected)
+
+  // Query coercion with typed array + boolean + int
+  let query_schema = @schema.SchemaNode::object(
+    [
+      @schema.ObjectField::ObjectField(
+        "page",
+        @schema.SchemaNode::integer(min=1L),
+        required=false,
+      ),
+      @schema.ObjectField::ObjectField(
+        "active",
+        @schema.SchemaNode::boolean(),
+        required=false,
+      ),
+      @schema.ObjectField::ObjectField(
+        "tags",
+        @schema.SchemaNode::array(slug_schema),
+        required=false,
+      ),
+    ],
+    schema_id="test.ListQuery",
+  )
+  let compiled_q = @schema.CompiledSchema::compile_cached(query_schema)
+  let coerced_q = compiled_q.coerce_query_params(
+    Map([("page", ["3"]), ("active", ["true"]), ("tags", ["alpha", "beta-2"])]),
+  )
+  assert_eq(
+    coerced_q,
+    Json::object(
+      Map([
+        ("page", Json::number(3.0)),
+        ("active", Json::boolean(true)),
+        ("tags", Json::array([Json::string("alpha"), Json::string("beta-2")])),
+      ]),
+    ),
+  )
+
+  // SchemaRef with colliding IDs must NEVER poison CompiledSchema::compile_cached
+  let ref_v1 = @schema.SchemaNode::Ref(
+    @schema.SchemaRef::SchemaRef(id="SharedNode", build=() => {
+      @schema.SchemaNode::object([
+        @schema.ObjectField::ObjectField("a", @schema.SchemaNode::string()),
+      ])
+    }),
+  )
+  let ref_v2 = @schema.SchemaNode::Ref(
+    @schema.SchemaRef::SchemaRef(id="SharedNode", build=() => {
+      @schema.SchemaNode::object([
+        @schema.ObjectField::ObjectField("b", @schema.SchemaNode::integer()),
+      ])
+    }),
+  )
+  let wrap_v1 = @schema.SchemaNode::object(
+    [@schema.ObjectField::ObjectField("node", ref_v1)],
+    schema_id="test.RefWrapper",
+  )
+  let wrap_v2 = @schema.SchemaNode::object(
+    [@schema.ObjectField::ObjectField("node", ref_v2)],
+    schema_id="test.RefWrapper",
+  )
+  let c1 = @schema.CompiledSchema::compile_cached(wrap_v1)
+  let c2 = @schema.CompiledSchema::compile_cached(wrap_v2)
+  assert_true(
+    c1
+    .validate(
+      Json::object(
+        Map([("node", Json::object(Map([("a", Json::string("ok"))])))]),
+      ),
+    )
+    .is_empty(),
+  )
+  assert_true(
+    c2
+    .validate(
+      Json::object(
+        Map([("node", Json::object(Map([("b", Json::number(7.0))])))]),
+      ),
+    )
+    .is_empty(),
+  )
+  assert_false(
+    c2
+    .validate(
+      Json::object(
+        Map([("node", Json::object(Map([("a", Json::string("ok"))])))]),
+      ),
+    )
+    .is_empty(),
+  )
+
+  // Duplicate field names in Object schema must NOT allow undeclared sensitive properties to bypass CoW strip
+  let dup_schema = @schema.SchemaNode::object([
+    @schema.ObjectField::ObjectField("id", @schema.SchemaNode::integer()),
+    @schema.ObjectField::ObjectField("id", @schema.SchemaNode::integer()),
+  ])
+  let dup_compiled = @schema.CompiledSchema::compile(dup_schema)
+  let dup_input = Json::object(
+    Map([("id", Json::number(1.0)), ("secret", Json::string("leak"))]),
+  )
+  assert_eq(
+    dup_compiled.normalize(dup_input),
+    Json::object(Map([("id", Json::number(1.0))])),
+  )
+}

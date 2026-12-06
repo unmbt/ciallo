@@ -69,6 +69,23 @@ fn percent_decode_impl(
   input : StringView,
   plus_as_space : Bool,
 ) -> String raise UrlError {
+  // Single-pass pure-ASCII fast path: if no '%', no NUL, no '+' (when plus_as_space),
+  // and no non-ASCII code units exist, avoid UTF-8 encode/Buffer/decode allocations entirely.
+  let cu_len = input.length()
+  let mut needs_decode = false
+  for idx in 0..<cu_len {
+    let cu = input.code_unit_at(idx).to_int()
+    if cu == 0 {
+      raise UrlError::NullByteForbidden
+    }
+    if cu == 37 || cu >= 128 || (plus_as_space && cu == 43) {
+      needs_decode = true
+      break
+    }
+  }
+  if !needs_decode {
+    return input.to_owned()
+  }
   let raw_bytes = @utf8.encode(input)
   let len = raw_bytes.length()
   let out = @buffer.Buffer(capacity=len)
@@ -532,10 +549,84 @@ pub fn Url::to_string(self : Url) -> String {
 }
 
 ///|
-pub fn Url::query_first(self : Url, key : StringView) -> String? raise UrlError {
-  let params = self.query_params()
-  match params.get(key.to_owned()) {
-    Some(arr) => if arr.is_empty() { None } else { Some(arr[0]) }
-    None => None
+fn validate_query_component(raw : StringView) -> Unit raise UrlError {
+  let raw_len = raw.length()
+  let mut needs_decode = false
+  for i in 0..<raw_len {
+    let cu = raw.code_unit_at(i).to_int()
+    if cu == 0 {
+      raise UrlError::NullByteForbidden
+    }
+    if cu == 37 || cu >= 128 {
+      needs_decode = true
+      break
+    }
   }
+  if needs_decode {
+    ignore(decode_query_component(raw))
+  }
+}
+
+///|
+fn query_raw_key_matches(
+  raw_key : StringView,
+  target_key : StringView,
+) -> Bool raise UrlError {
+  // Fast check: if raw_key has no '%', '+', or NUL and is pure ASCII, compare directly without allocating.
+  let raw_len = raw_key.length()
+  let mut needs_decode = false
+  for i in 0..<raw_len {
+    let cu = raw_key.code_unit_at(i).to_int()
+    if cu == 0 {
+      raise UrlError::NullByteForbidden
+    }
+    if cu == 37 || cu == 43 || cu >= 128 {
+      needs_decode = true
+      break
+    }
+  }
+  if !needs_decode {
+    return raw_key == target_key
+  }
+  decode_query_component(raw_key)[:] == target_key
+}
+
+///|
+pub fn Url::query_first(self : Url, key : StringView) -> String? raise UrlError {
+  let q = self.raw_query
+  let q_len = q.length()
+  if q_len == 0 {
+    return None
+  }
+  let mut found : String? = None
+  let mut pos = 0
+  while pos < q_len {
+    let mut amp = pos
+    while amp < q_len && q.code_unit_at(amp) != '&' {
+      amp += 1
+    }
+    if amp > pos {
+      let mut eq = pos
+      while eq < amp && q.code_unit_at(eq) != '=' {
+        eq += 1
+      }
+      let raw_k = q[pos:eq]
+      let raw_v = if eq < amp { q[eq + 1:amp] } else { q[amp:amp] }
+      match found {
+        None =>
+          if query_raw_key_matches(raw_k, key) {
+            found = Some(decode_query_component(raw_v))
+          } else {
+            validate_query_component(raw_v)
+          }
+        Some(_) => {
+          // Maintain strict full-query validation parity with `query_params()` without allocating Maps/Arrays
+          validate_query_component(raw_k)
+          validate_query_component(raw_v)
+        }
+      }
+    }
+    pos = amp + 1
+  }
+  found
 }

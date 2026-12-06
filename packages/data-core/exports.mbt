@@ -7,6 +7,7 @@ pub using @telemetry {
   type QueryObserver,
   type TelemetryConfig,
   inject_sql_commenter,
+  strip_sql_commenter_traceparent,
   type SingleFlight,
 }
 

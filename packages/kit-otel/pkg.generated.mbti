@@ -45,19 +45,20 @@ pub struct OtlpBatchExporter {
   max_queue_size : Int32
   flush_interval_ms : Int32
   retry_backoff_ms : Int32
+  export_timeout_ms : Int32
   headers : Map[String, String]
-  pending : Array[OtelSpan]
   mut exported_count : Int64
   mut dropped_count : Int64
   // private fields
 }
-pub fn OtlpBatchExporter::OtlpBatchExporter(endpoint? : String, resource~ : ResourceInfo, http_client~ : &@runtime.HttpClient, max_batch_size? : Int32, max_queue_size? : Int32, flush_interval_ms? : Int32, retry_backoff_ms? : Int32, headers? : Map[String, String]) -> Self
+pub fn OtlpBatchExporter::OtlpBatchExporter(endpoint? : String, resource~ : ResourceInfo, http_client~ : &@runtime.HttpClient, max_batch_size? : Int32, max_queue_size? : Int32, flush_interval_ms? : Int32, retry_backoff_ms? : Int32, export_timeout_ms? : Int32, headers? : Map[String, String]) -> Self
 pub fn OtlpBatchExporter::dropped_count(Self) -> Int64
 pub fn OtlpBatchExporter::enqueue(Self, OtelSpan) -> Unit
 pub fn OtlpBatchExporter::exported_count(Self) -> Int64
 pub async fn OtlpBatchExporter::flush(Self) -> Unit noraise
+pub fn OtlpBatchExporter::is_background_running(Self) -> Bool
 pub fn OtlpBatchExporter::pending_count(Self) -> Int32
-pub async fn OtlpBatchExporter::record(Self, OtelSpan) -> Unit noraise
+pub fn OtlpBatchExporter::record(Self, OtelSpan) -> Unit
 pub fn OtlpBatchExporter::start_background(Self, @async.TaskGroup) -> Unit
 pub impl @runtime.Lifecycle for OtlpBatchExporter
 

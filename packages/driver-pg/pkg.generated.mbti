@@ -2,6 +2,7 @@
 package "unmbt/ciallo-driver-pg"
 
 import {
+  "moonbitlang/core/async",
   "moonbitlang/core/debug",
   "unmbt/ciallo-data/codec",
   "unmbt/ciallo-data/pool",
@@ -107,6 +108,8 @@ pub fn PgDriver::PgDriver(PgConfig) -> Self
 pub async fn PgDriver::close(Self) -> Unit
 pub fn PgDriver::from_url(StringView) -> Self raise @codec.DataError
 pub fn PgDriver::pool_stats(Self) -> @pool.PoolStats
+pub async fn PgDriver::run_background(Self, sweep_interval_ms? : Int32) -> Unit
+pub fn PgDriver::start_background(Self, @async.TaskGroup, sweep_interval_ms? : Int32) -> Unit
 pub fn PgDriver::with_connector(PgConfig, PgConnector) -> Self
 pub impl @driver.SqlDriver for PgDriver
 

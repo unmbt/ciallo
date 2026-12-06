@@ -116,6 +116,7 @@ priv struct QjsWorker {
   entry_this : @qjs.Value
   entry_fetch : @qjs.Value
   mut next_req_id : Int32
+  mut requests_handled : Int32
   mut slice_timed_out : Bool
   mut destroyed : Bool
 }
@@ -549,6 +550,7 @@ fn QjsWorker::create(
     entry_this,
     entry_fetch,
     next_req_id: 1,
+    requests_handled: 0,
     slice_timed_out: false,
     destroyed: false,
   })
@@ -597,6 +599,29 @@ fn QjsWorker::reset_request_state(self : QjsWorker, req_id : Int32) -> Bool {
     !is_exc
   })
   ok && !self.slice_timed_out && !self.rt.is_job_pending()
+}
+
+///|
+/// Accounts for a completed request on this worker, runs periodic cycle GC
+/// (`gc_interval_requests`), and returns `false` when the worker has reached
+/// `max_requests_per_worker` and should be smoothly rotated out of the pool.
+fn QjsWorker::finish_request_maintenance(
+  self : QjsWorker,
+  options : QjsPoolOptions,
+) -> Bool {
+  if self.destroyed || self.slice_timed_out || self.interrupt.is_timed_out() {
+    return false
+  }
+  self.requests_handled = self.requests_handled + 1
+  if options.max_requests_per_worker > 0 &&
+    self.requests_handled >= options.max_requests_per_worker {
+    return false
+  }
+  if options.gc_interval_requests > 0 &&
+    self.requests_handled % options.gc_interval_requests == 0 {
+    self.rt.run_gc()
+  }
+  true
 }
 
 ///|

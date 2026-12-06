@@ -5,6 +5,7 @@ import {
   "unmbt/webstd/url",
   "unmbt/ciallo-data/codec",
   "unmbt/ciallo-data/pool",
+  "unmbt/ciallo-data/telemetry",
   "unmbt/ciallo-orm/dialect",
   "unmbt/ciallo-orm/driver",
   "unmbt/ciallo-orm/schema" @orm_schema,

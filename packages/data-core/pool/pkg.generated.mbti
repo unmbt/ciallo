@@ -2,6 +2,7 @@
 package "unmbt/ciallo-data/pool"
 
 import {
+  "moonbitlang/core/async",
   "moonbitlang/core/debug",
   "unmbt/ciallo-data/codec",
 }
@@ -25,7 +26,10 @@ pub fn[Conn] Pool::Pool(config? : PoolConfig, connect~ : async () -> Conn raise 
 pub async fn[Conn] Pool::acquire(Self[Conn]) -> Lease[Conn] raise @codec.DataError
 pub async fn[Conn] Pool::close(Self[Conn]) -> Unit
 pub async fn[Conn] Pool::release(Self[Conn], Lease[Conn], skip_replenish? : Bool) -> Unit noraise
+pub async fn[Conn] Pool::run_background(Self[Conn], sweep_interval_ms? : Int32) -> Unit
+pub fn[Conn] Pool::start_background(Self[Conn], @async.TaskGroup, sweep_interval_ms? : Int32) -> Unit
 pub fn[Conn] Pool::stats(Self[Conn]) -> PoolStats
+pub async fn[Conn] Pool::sweep_expired(Self[Conn]) -> Int32 noraise
 pub async fn[Conn] Pool::warm_up(Self[Conn]) -> Unit
 pub async fn[Conn, R] Pool::with_conn(Self[Conn], async (Lease[Conn]) -> R) -> R
 

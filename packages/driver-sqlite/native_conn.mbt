@@ -525,9 +525,12 @@ async fn SqliteConn::query_rows(
     start_ms
   }
   let attempt : Ref[Int32] = { val: 0, }
-  let (stmt, cacheable) = self.prepare_stmt(sql, start_ms, deadline_ms, attempt)
+  let stmt_sql = @telemetry.strip_sql_commenter_traceparent(sql)
+  let (stmt, cacheable) = self.prepare_stmt(
+    stmt_sql, start_ms, deadline_ms, attempt,
+  )
   defer (if cacheable && !self.closed && !@async.is_being_cancelled() {
-    self.stmt_cache.put(sql, stmt)
+    self.stmt_cache.put(stmt_sql, stmt)
   } else {
     c_sqlite_finalize(stmt)
   })
@@ -617,9 +620,12 @@ async fn SqliteConn::execute(
     start_ms
   }
   let attempt : Ref[Int32] = { val: 0, }
-  let (stmt, cacheable) = self.prepare_stmt(sql, start_ms, deadline_ms, attempt)
+  let stmt_sql = @telemetry.strip_sql_commenter_traceparent(sql)
+  let (stmt, cacheable) = self.prepare_stmt(
+    stmt_sql, start_ms, deadline_ms, attempt,
+  )
   defer (if cacheable && !self.closed && !@async.is_being_cancelled() {
-    self.stmt_cache.put(sql, stmt)
+    self.stmt_cache.put(stmt_sql, stmt)
   } else {
     c_sqlite_finalize(stmt)
   })
@@ -645,7 +651,7 @@ async fn SqliteConn::execute(
       raise last_error(self.raw, c_sqlite_extended_errcode(self.raw))
     }
   }
-  if !cacheable && is_schema_mutating_ddl(sql) {
+  if !cacheable && is_schema_mutating_ddl(stmt_sql) {
     self.stmt_cache.clear_and_finalize()
   }
   let changes = c_sqlite_changes(self.raw)

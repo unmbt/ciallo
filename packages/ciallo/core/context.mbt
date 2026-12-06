@@ -399,7 +399,8 @@ pub fn[T : FromJson + @schema.Schema] Context::query_as(
     None => {
       let raw_q = self.queries()
       let target_schema = @schema.Schema::schema_node((None : T?))
-      let json = @schema.coerce_query_params(raw_q, target_schema)
+      let compiled = @schema.CompiledSchema::compile_cached(target_schema)
+      let json = compiled.coerce_query_params(raw_q)
       self.cached_coerced_query = Some(json)
       json
     }
@@ -417,7 +418,8 @@ pub async fn[T : FromJson + @schema.Schema] Context::json_as(
     None => {
       let parsed = self.json(max_bytes?)
       let target_schema = @schema.Schema::schema_node((None : T?))
-      let issues = @schema.validate_json(parsed, target_schema)
+      let compiled = @schema.CompiledSchema::compile_cached(target_schema)
+      let issues = compiled.validate(parsed)
       if !issues.is_empty() {
         raise HttpError::UnprocessableEntity(issues, loc=None)
       }

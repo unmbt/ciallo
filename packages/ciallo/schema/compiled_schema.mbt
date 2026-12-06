@@ -86,18 +86,27 @@ fn compile_node(
       )
     Record(value~, ..) => CompiledNode::Record(value=compile_node(value, refs))
     Object(fields~, additional_properties~, ..) => {
-      let compiled_fields : Array[CompiledObjectField] = Array(
-        capacity=fields.length(),
-      )
       let field_index : Map[String, CompiledObjectField] = Map([])
+      let unique_order : Array[String] = Array(capacity=fields.length())
       for f in fields {
         let cf : CompiledObjectField = {
           name: f.name,
           schema: compile_node(f.schema, refs),
           required: f.required,
         }
-        compiled_fields.push(cf)
+        if !field_index.contains(f.name) {
+          unique_order.push(f.name)
+        }
         field_index[f.name] = cf
+      }
+      let compiled_fields : Array[CompiledObjectField] = Array(
+        capacity=unique_order.length(),
+      )
+      for name in unique_order {
+        match field_index.get(name) {
+          Some(cf) => compiled_fields.push(cf)
+          None => ()
+        }
       }
       CompiledNode::Object(
         fields=compiled_fields,
@@ -669,49 +678,428 @@ fn compiled_variant_match_score(value : Json, node : CompiledNode) -> Int32 {
 }
 
 ///|
-fn normalize_compiled_rec(value : Json, node : CompiledNode) -> Json {
+const MAX_COMPILED_SCHEMA_CACHE_ENTRIES : Int32 = 256
+
+///|
+priv struct CompiledSchemaCache {
+  entries : Map[String, CompiledSchema]
+  order : Array[String]
+}
+
+///|
+let compiled_schema_cache : CompiledSchemaCache = {
+  entries: Map([]),
+  order: [],
+}
+
+///|
+fn schema_contains_ref(node : SchemaNode) -> Bool {
+  match node {
+    Ref(_) => true
+    Nullable(inner) => schema_contains_ref(inner)
+    Array(items~, ..) => schema_contains_ref(items)
+    Record(value~, ..) => schema_contains_ref(value)
+    Object(fields~, ..) => {
+      for f in fields {
+        if schema_contains_ref(f.schema) {
+          return true
+        }
+      }
+      false
+    }
+    Union(variants~, ..) => {
+      for v in variants {
+        if schema_contains_ref(v) {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+///|
+fn extract_schema_cache_id(node : SchemaNode) -> String? {
+  match node {
+    Object(schema_id=Some(id), ..) =>
+      // Never cache schemas containing `SchemaRef`: `SchemaRef::equal` only compares `id`
+      // without inspecting the resolved body, so colliding ref IDs could poison the cache.
+      if schema_contains_ref(node) {
+        None
+      } else {
+        Some(id)
+      }
+    _ => None
+  }
+}
+
+///|
+/// Returns a cached `CompiledSchema` keyed by `schema_id` when available and structurally identical
+/// to `schema`, avoiding per-request Thompson NFA and field-index recompilation on dynamic `ctx.json_as()` /
+/// `ctx.query_as()` paths.
+pub fn CompiledSchema::compile_cached(schema : SchemaNode) -> CompiledSchema {
+  match extract_schema_cache_id(schema) {
+    Some(id) => {
+      match compiled_schema_cache.entries.get(id) {
+        Some(cached) if cached.source == schema => return cached
+        _ => ()
+      }
+      let compiled = CompiledSchema::compile(schema)
+      if !compiled_schema_cache.entries.contains(id) {
+        if compiled_schema_cache.order.length() >=
+          MAX_COMPILED_SCHEMA_CACHE_ENTRIES {
+          let oldest = compiled_schema_cache.order.remove(0)
+          compiled_schema_cache.entries.remove(oldest)
+        }
+        compiled_schema_cache.order.push(id)
+      }
+      compiled_schema_cache.entries[id] = compiled
+      compiled
+    }
+    None => CompiledSchema::compile(schema)
+  }
+}
+
+///|
+fn resolve_compiled_node(node : CompiledNode) -> CompiledNode {
+  let mut cur = node
+  for _ in 0..<32 {
+    match cur {
+      RefSlot(slot) =>
+        match slot.target {
+          Some(target) => cur = target
+          None => return cur
+        }
+      other => return other
+    }
+  }
+  cur
+}
+
+///|
+fn coerce_compiled_scalar(
+  raw : String,
+  node : CompiledNode,
+  path : String,
+  issues : Array[ValidationIssue],
+) -> Json {
+  match resolve_compiled_node(node) {
+    Nullable(inner) =>
+      if raw == "null" {
+        Json::null()
+      } else {
+        coerce_compiled_scalar(raw, inner, path, issues)
+      }
+    String(..) | Enum(..) | Any => Json::string(raw)
+    Boolean =>
+      match raw {
+        "true" | "1" => Json::boolean(true)
+        "false" | "0" => Json::boolean(false)
+        _ => {
+          issues.push({
+            path,
+            message: "cannot coerce '\{raw}' to boolean",
+            expected: "boolean",
+          })
+          Json::null()
+        }
+      }
+    Integer(..) =>
+      match (Some(@string.parse_int64(raw)) catch { _ => None }) {
+        Some(v) => Json::number(v.to_double())
+        None => {
+          issues.push({
+            path,
+            message: "cannot coerce '\{raw}' to integer",
+            expected: "integer",
+          })
+          Json::null()
+        }
+      }
+    Int64String(..) => Json::string(raw)
+    Number(..) =>
+      match (Some(@string.parse_double(raw)) catch { _ => None }) {
+        Some(v) => Json::number(v)
+        None => {
+          issues.push({
+            path,
+            message: "cannot coerce '\{raw}' to number",
+            expected: "number",
+          })
+          Json::null()
+        }
+      }
+    _ => Json::string(raw)
+  }
+}
+
+///|
+/// Coerces a flat string map (e.g. route path parameters) and validates it against this
+/// precompiled schema without recompiling regex NFAs or per-request field lookup tables.
+pub fn CompiledSchema::coerce_string_map(
+  self : CompiledSchema,
+  raw : Map[String, String],
+) -> Json raise ValidationError {
+  let resolved = resolve_compiled_node(self.root)
+  let issues : Array[ValidationIssue] = []
+  let out : Map[String, Json] = Map([])
+  match resolved {
+    Object(fields~, field_index~, additional_properties~) => {
+      for f in fields {
+        let child_path = append_pointer("", f.name)
+        match raw.get(f.name) {
+          Some(s) =>
+            out[f.name] = coerce_compiled_scalar(
+              s,
+              f.schema,
+              child_path,
+              issues,
+            )
+          None =>
+            if f.required {
+              issues.push({
+                path: child_path,
+                message: "missing required parameter '\{f.name}'",
+                expected: "required",
+              })
+            }
+        }
+      }
+      if additional_properties {
+        raw.each((k, v) => {
+          if !field_index.contains(k) {
+            out[k] = Json::string(v)
+          }
+        })
+      }
+    }
+    _ => raw.each((k, v) => out[k] = Json::string(v))
+  }
+  if !issues.is_empty() {
+    raise ValidationError::InvalidInput(issues~)
+  }
+  let obj = Json::object(out)
+  let val_issues = self.validate(obj)
+  if !val_issues.is_empty() {
+    raise ValidationError::InvalidInput(issues=val_issues)
+  }
+  obj
+}
+
+///|
+/// Coerces URL query multi-values and validates them against this precompiled schema
+/// without recompiling regex NFAs or per-request field lookup tables.
+pub fn CompiledSchema::coerce_query_params(
+  self : CompiledSchema,
+  raw : Map[String, Array[String]],
+) -> Json raise ValidationError {
+  let resolved = resolve_compiled_node(self.root)
+  let issues : Array[ValidationIssue] = []
+  let out : Map[String, Json] = Map([])
+  match resolved {
+    Object(fields~, field_index~, additional_properties~) => {
+      for f in fields {
+        let child_path = append_pointer("", f.name)
+        match raw.get(f.name) {
+          Some(vals) =>
+            if vals.is_empty() {
+              if f.required {
+                issues.push({
+                  path: child_path,
+                  message: "missing required query parameter '\{f.name}'",
+                  expected: "required",
+                })
+              }
+            } else {
+              match resolve_compiled_node(f.schema) {
+                Array(items~, ..) => {
+                  let arr : Array[Json] = Array(capacity=vals.length())
+                  for i in 0..<vals.length() {
+                    arr.push(
+                      coerce_compiled_scalar(
+                        vals[i],
+                        items,
+                        append_pointer(child_path, i.to_string()),
+                        issues,
+                      ),
+                    )
+                  }
+                  out[f.name] = Json::array(arr)
+                }
+                _ =>
+                  out[f.name] = coerce_compiled_scalar(
+                    vals[0],
+                    f.schema,
+                    child_path,
+                    issues,
+                  )
+              }
+            }
+          None =>
+            if f.required {
+              issues.push({
+                path: child_path,
+                message: "missing required query parameter '\{f.name}'",
+                expected: "required",
+              })
+            }
+        }
+      }
+      if additional_properties {
+        raw.each((k, vals) => {
+          if !field_index.contains(k) {
+            if vals.length() == 1 {
+              out[k] = Json::string(vals[0])
+            } else {
+              out[k] = Json::array(vals.map(v => Json::string(v)))
+            }
+          }
+        })
+      }
+    }
+    _ =>
+      raw.each((k, vals) => {
+        if vals.length() == 1 {
+          out[k] = Json::string(vals[0])
+        } else {
+          out[k] = Json::array(vals.map(v => Json::string(v)))
+        }
+      })
+  }
+  if !issues.is_empty() {
+    raise ValidationError::InvalidInput(issues~)
+  }
+  let obj = Json::object(out)
+  let val_issues = self.validate(obj)
+  if !val_issues.is_empty() {
+    raise ValidationError::InvalidInput(issues=val_issues)
+  }
+  obj
+}
+
+///|
+/// Copy-on-write normalization: returns `(normalized, changed)` and reuses the original
+/// `Json` subtree with zero `Map`/`Array` allocations whenever all children are clean
+/// and no undeclared fields need to be stripped.
+fn normalize_compiled_cow(value : Json, node : CompiledNode) -> (Json, Bool) {
   match node {
     RefSlot(slot) =>
       match slot.target {
-        Some(target) => normalize_compiled_rec(value, target)
-        None => value
+        Some(target) => normalize_compiled_cow(value, target)
+        None => (value, false)
       }
     Nullable(inner) =>
       match value {
-        Null => Json::null()
-        other => normalize_compiled_rec(other, inner)
+        Null => (value, false)
+        other => normalize_compiled_cow(other, inner)
       }
     Object(fields~, field_index~, additional_properties~) =>
       match value {
         Object(map) => {
-          let out : Map[String, Json] = Map([])
-          for f in fields {
+          let mut out_opt : Map[String, Json]? = None
+          let mut matched_known = 0
+          for i in 0..<fields.length() {
+            let f = fields[i]
             match map.get(f.name) {
-              Some(v) => out[f.name] = normalize_compiled_rec(v, f.schema)
+              Some(v) => {
+                matched_known += 1
+                let (nv, ch) = normalize_compiled_cow(v, f.schema)
+                match out_opt {
+                  Some(out) => out[f.name] = nv
+                  None =>
+                    if ch {
+                      let out : Map[String, Json] = Map([])
+                      for j in 0..<i {
+                        let prev = fields[j]
+                        match map.get(prev.name) {
+                          Some(pv) => out[prev.name] = pv
+                          None => ()
+                        }
+                      }
+                      out[f.name] = nv
+                      out_opt = Some(out)
+                    }
+                }
+              }
               None => ()
             }
           }
-          if additional_properties {
-            map.each((k, v) => if !field_index.contains(k) { out[k] = v })
+          let needs_strip = !additional_properties &&
+            map.length() > matched_known
+          match out_opt {
+            None =>
+              if !needs_strip {
+                (value, false)
+              } else {
+                let out : Map[String, Json] = Map([])
+                for f in fields {
+                  match map.get(f.name) {
+                    Some(v) => out[f.name] = v
+                    None => ()
+                  }
+                }
+                (Json::object(out), true)
+              }
+            Some(out) => {
+              if additional_properties && map.length() > matched_known {
+                map.each((k, v) => if !field_index.contains(k) { out[k] = v })
+              }
+              (Json::object(out), true)
+            }
           }
-          Json::object(out)
         }
-        other => other
+        other => (other, false)
       }
     Array(items~, ..) =>
       match value {
-        Array(arr) =>
-          Json::array(arr.map(el => normalize_compiled_rec(el, items)))
-        other => other
+        Array(arr) => {
+          let mut out_opt : Array[Json]? = None
+          for i in 0..<arr.length() {
+            let el = arr[i]
+            let (nel, ch) = normalize_compiled_cow(el, items)
+            match out_opt {
+              Some(out) => out.push(nel)
+              None =>
+                if ch {
+                  let out : Array[Json] = Array(capacity=arr.length())
+                  for j in 0..<i {
+                    out.push(arr[j])
+                  }
+                  out.push(nel)
+                  out_opt = Some(out)
+                }
+            }
+          }
+          match out_opt {
+            Some(out) => (Json::array(out), true)
+            None => (value, false)
+          }
+        }
+        other => (other, false)
       }
     Record(value=val_schema) =>
       match value {
         Object(map) => {
-          let out : Map[String, Json] = Map([])
-          map.each((k, v) => out[k] = normalize_compiled_rec(v, val_schema))
-          Json::object(out)
+          let mut out_opt : Map[String, Json]? = None
+          for k, v in map {
+            let (nv, ch) = normalize_compiled_cow(v, val_schema)
+            match out_opt {
+              Some(out) => out[k] = nv
+              None =>
+                if ch {
+                  let out = map.copy()
+                  out[k] = nv
+                  out_opt = Some(out)
+                }
+            }
+          }
+          match out_opt {
+            Some(out) => (Json::object(out), true)
+            None => (value, false)
+          }
         }
-        other => other
+        other => (other, false)
       }
     Union(variants~, discriminator~, tag_index~, all_tagged~, ..) => {
       match (discriminator, value) {
@@ -719,7 +1107,7 @@ fn normalize_compiled_rec(value : Json, node : CompiledNode) -> Json {
           match map.get(tag_prop) {
             Some(String(tag_val)) =>
               match tag_index.get(tag_val) {
-                Some(selected) => return normalize_compiled_rec(value, selected)
+                Some(selected) => return normalize_compiled_cow(value, selected)
                 None => ()
               }
             _ => ()
@@ -740,21 +1128,32 @@ fn normalize_compiled_rec(value : Json, node : CompiledNode) -> Json {
         }
       }
       match best_variant {
-        Some(selected) => normalize_compiled_rec(value, selected)
+        Some(selected) => normalize_compiled_cow(value, selected)
         None =>
           match value {
-            Object(_) => Json::object(Map([]))
-            Array(_) => Json::array([])
-            other => other
+            Object(map) =>
+              if map.is_empty() {
+                (value, false)
+              } else {
+                (Json::object(Map([])), true)
+              }
+            Array(arr) =>
+              if arr.is_empty() {
+                (value, false)
+              } else {
+                (Json::array([]), true)
+              }
+            other => (other, false)
           }
       }
     }
-    _ => value
+    _ => (value, false)
   }
 }
 
 ///|
-/// Strips undeclared fields from `value` using this precompiled schema without allocating per-object lookup maps.
+/// Strips undeclared fields from `value` using this precompiled schema with copy-on-write
+/// fast paths (zero `Map`/`Array` allocations when `value` is already clean).
 pub fn CompiledSchema::normalize(self : CompiledSchema, value : Json) -> Json {
-  normalize_compiled_rec(value, self.root)
+  normalize_compiled_cow(value, self.root).0
 }

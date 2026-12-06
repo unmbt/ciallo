@@ -868,6 +868,8 @@ async test "REQ-SSR-06 / P1-1..P1-5: parallel ALS branches, embedded ALS, this b
     max_memory_bytes: -1L,
     max_stack_bytes: -1L,
     allow_external_fetch: false,
+    gc_interval_requests: -10,
+    max_requests_per_worker: -10,
   }
   let _ = mock_ext
   let engine = @ssr_qjs.QjsSsrEngine::from_embedded(bundle~, options=unclamped)
@@ -1288,5 +1290,65 @@ async test "SSR-02: CPU slice timeout caught by JS try/catch still taints and ev
   )
   assert_eq(r2.status, 200)
   assert_eq(r2.body.read_all_text(), "CLEAN")
+  assert_eq(engine.pool_stats().in_use, 0)
+}
+
+///|
+async test "QjsSsrEngine runs periodic GC, rotates workers after max_requests_per_worker, and detaches AbortSignal.any listeners" {
+  let entry_js =
+    #|let workerCounter = 0;
+    #|const longLived = new AbortController();
+    #|export default {
+    #|  async fetch() {
+    #|    workerCounter += 1;
+    #|    // Exercise MessageChannel cyclic cleanup and AbortSignal.any listener detachment
+    #|    const ch = new MessageChannel();
+    #|    ch.port1.close();
+    #|    ch.port2.close();
+    #|    const reqAc = new AbortController();
+    #|    const combined = AbortSignal.any([longLived.signal, reqAc.signal]);
+    #|    reqAc.abort("done");
+    #|    const remainingListeners = (longLived.signal._etListeners.get("abort") || []).length;
+    #|    return new Response(JSON.stringify({
+    #|      count: workerCounter,
+    #|      aborted: combined.aborted,
+    #|      remainingListeners,
+    #|    }), { headers: { "content-type": "application/json" } });
+    #|  }
+    #|};
+  let engine = @ssr_qjs.QjsSsrEngine::from_esm_sources(
+    entry_specifier="/entry.mjs",
+    modules=Map([("/entry.mjs", entry_js)]),
+    options=@ssr_qjs.QjsPoolOptions::QjsPoolOptions(
+      pool_size=1,
+      min_idle=0,
+      gc_interval_requests=2,
+      max_requests_per_worker=3,
+    ),
+  )
+  defer @async.protect_from_cancel(() => engine.on_stop())
+  let app = @core.App::App().use_bundle(@ssr.SsrBundle::SsrBundle(engine~))
+
+  let counts : Array[Int32] = []
+  for _ in 0..<5 {
+    let resp = app.fetch(
+      @http.Request::Request(meth=@http.Method::Get, url="/"),
+    )
+    assert_eq(resp.status, 200)
+    let parsed = @json.parse(resp.body.read_all_text())
+    match parsed {
+      Object(m) => {
+        match m.get("count") {
+          Some(Number(n, ..)) => counts.push(n.to_int())
+          _ => fail("missing count")
+        }
+        assert_eq(m.get("aborted"), Some(Json::boolean(true)))
+        assert_eq(m.get("remainingListeners"), Some(Json::number(0.0)))
+      }
+      _ => fail("expected JSON object")
+    }
+  }
+  // Worker serves requests 1, 2 (GC runs), 3 (rotated out), then fresh worker serves 1, 2!
+  assert_eq(counts, [1, 2, 3, 1, 2])
   assert_eq(engine.pool_stats().in_use, 0)
 }

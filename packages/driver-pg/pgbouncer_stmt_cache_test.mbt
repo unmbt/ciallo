@@ -106,3 +106,59 @@ async test "PgDriver statement_cache_size=0 uses unnamed statements and 26000 ev
   assert_eq(call_num.val, 3)
   conn1.close()
 }
+
+///|
+async test "PgConnection strips dynamic SQLCommenter traceparent so prepared statement cache hits 100%" {
+  let parse_count = Ref(0)
+  let bind_only_count = Ref(0)
+  let t = @pg.MockPgTransport::MockPgTransport(
+    responses=build_pg_auth_ok_ready(),
+    responder=frame => {
+      if frame.length() > 0 && frame[0] == b'P' {
+        parse_count.val += 1
+        [
+          build_pg_frame(b'1', b""),
+          build_pg_frame(b'n', b""),
+          build_pg_frame(b'2', b""),
+          build_pg_frame(b'C', b"SELECT 1\x00"),
+          build_pg_frame(b'Z', b"I"),
+        ]
+      } else if frame.length() > 0 && frame[0] == b'B' {
+        bind_only_count.val += 1
+        [
+          build_pg_frame(b'2', b""),
+          build_pg_frame(b'C', b"SELECT 1\x00"),
+          build_pg_frame(b'Z', b"I"),
+        ]
+      } else {
+        []
+      }
+    },
+  )
+  let conn = @pg.PgConnection::handshake(
+    t,
+    @pg.PgConfig::PgConfig(statement_cache_size=16),
+  )
+  ignore(
+    conn.run_extended(
+      "SELECT id FROM users WHERE id = $1 /* route='%2Fusers',loc='users.mbt:10:1',traceparent='00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01' */",
+      [@orm_schema.SqlValue::Int64(1L)],
+    ),
+  )
+  ignore(
+    conn.run_extended(
+      "SELECT id FROM users WHERE id = $1 /* route='%2Fusers',loc='users.mbt:10:1',traceparent='00-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-2222222222222222-01' */",
+      [@orm_schema.SqlValue::Int64(2L)],
+    ),
+  )
+  ignore(
+    conn.run_extended(
+      "SELECT id FROM users WHERE id = $1 /* route='%2Fusers',loc='users.mbt:10:1',traceparent='00-cccccccccccccccccccccccccccccccc-3333333333333333-01' */",
+      [@orm_schema.SqlValue::Int64(3L)],
+    ),
+  )
+  assert_eq(conn.cached_statement_count(), 1)
+  assert_eq(parse_count.val, 1)
+  assert_eq(bind_only_count.val, 2)
+  conn.close()
+}

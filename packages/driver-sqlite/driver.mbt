@@ -89,6 +89,45 @@ pub fn SqliteDriver::reader_stats(self : SqliteDriver) -> @pool.PoolStats? {
 }
 
 ///|
+/// Runs background pool maintenance (`min_idle` replenishment and idle expiry sweeping)
+/// on the writer pool and (when enabled) reader pool until `SqliteDriver::close`.
+pub async fn SqliteDriver::run_background(
+  self : SqliteDriver,
+  sweep_interval_ms~ : Int32 = 30000,
+) -> Unit {
+  if self.shared_mem_conn is Some(_) {
+    return
+  }
+  match self.reader_pool {
+    Some(rp) =>
+      @async.with_task_group(group => {
+        self.writer_pool.start_background(group, sweep_interval_ms~)
+        rp.run_background(sweep_interval_ms~)
+      }) catch {
+        _ => ()
+      }
+    None => self.writer_pool.run_background(sweep_interval_ms~)
+  }
+}
+
+///|
+/// Spawns background pool maintenance for writer/reader pools inside `group`.
+pub fn SqliteDriver::start_background(
+  self : SqliteDriver,
+  group : @async.TaskGroup,
+  sweep_interval_ms~ : Int32 = 30000,
+) -> Unit {
+  if self.shared_mem_conn is Some(_) {
+    return
+  }
+  self.writer_pool.start_background(group, sweep_interval_ms~)
+  match self.reader_pool {
+    Some(rp) => rp.start_background(group, sweep_interval_ms~)
+    None => ()
+  }
+}
+
+///|
 pub async fn SqliteDriver::close(self : SqliteDriver) -> Unit {
   self.closed = true
   self.tx_cond.broadcast()
@@ -477,4 +516,9 @@ pub impl @driver.SqlDriver for SqliteDriver with fn begin_tx(self) -> &@driver.S
 /// exact same physical writer connection under `tx_lock`, restoring `ON` on close.
 pub impl @driver.SqlDriver for SqliteDriver with fn begin_tx_sqlite_no_fk(self) -> &@driver.SqlTx raise @codec.DataError {
   self.begin_tx_internal(true)
+}
+
+///|
+pub impl @driver.SqlDriver for SqliteDriver with fn run_background(self) -> Unit {
+  SqliteDriver::run_background(self)
 }

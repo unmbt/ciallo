@@ -306,7 +306,13 @@ pub async fn PgConnection::run_extended(
     )
   }
   let encoded_params : Array[Bytes?] = params.map(@proto.encode_sql_param)
-  let cached = self.stmt_cache.get(sql)
+  let use_cache = self.stmt_cache.max_entries > 0
+  let stmt_sql = if use_cache {
+    @telemetry.strip_sql_commenter_traceparent(sql)
+  } else {
+    sql
+  }
+  let cached = if use_cache { self.stmt_cache.get(stmt_sql) } else { None }
   let frames : Array[Bytes] = []
   let mut active_fields : Array[@proto.FieldDesc] = []
   let mut active_col_index : @orm_schema.ColumnIndex? = None
@@ -328,7 +334,6 @@ pub async fn PgConnection::run_extended(
       frames.push(@proto.encode_sync())
     }
     None => {
-      let use_cache = self.stmt_cache.max_entries > 0
       let stmt_name = if use_cache { self.stmt_cache.next_name() } else { "" }
       if use_cache {
         preparing_name = Some(stmt_name)
@@ -343,7 +348,7 @@ pub async fn PgConnection::run_extended(
           self.stmt_cache.entries.remove(oldest_sql)
         }
       }
-      frames.push(@proto.encode_parse(stmt_name~, sql~))
+      frames.push(@proto.encode_parse(stmt_name~, sql=stmt_sql))
       frames.push(@proto.encode_describe(target=b'S', name=stmt_name))
       frames.push(
         @proto.encode_bind(portal_name="", stmt_name~, params=encoded_params),
@@ -428,7 +433,7 @@ pub async fn PgConnection::run_extended(
       Some(name) =>
         if saw_row_desc {
           ignore(
-            self.stmt_cache.put(sql, {
+            self.stmt_cache.put(stmt_sql, {
               name,
               fields: active_fields,
               col_index: active_col_index,
@@ -472,11 +477,11 @@ pub async fn PgConnection::run_extended(
         }
       }
       Some("0A000") => {
-        let evicted_name = match self.stmt_cache.get(sql) {
+        let evicted_name = match self.stmt_cache.get(stmt_sql) {
           Some(entry) => Some(entry.name)
           None => None
         }
-        self.stmt_cache.evict(sql)
+        self.stmt_cache.evict(stmt_sql)
         if self.tx_status == b'I' && self.wire_synced {
           match evicted_name {
             Some(name) if !name.is_empty() => {
@@ -647,6 +652,25 @@ pub fn PgDriver::with_connector(
 ///|
 pub fn PgDriver::pool_stats(self : PgDriver) -> @pool.PoolStats {
   self.pool.stats()
+}
+
+///|
+/// Runs background connection-pool maintenance (`min_idle` replenishment and idle expiry sweeping).
+pub async fn PgDriver::run_background(
+  self : PgDriver,
+  sweep_interval_ms~ : Int32 = 30000,
+) -> Unit {
+  self.pool.run_background(sweep_interval_ms~)
+}
+
+///|
+/// Spawns background connection-pool maintenance inside `group` (stops automatically on `PgDriver::close`).
+pub fn PgDriver::start_background(
+  self : PgDriver,
+  group : @async.TaskGroup,
+  sweep_interval_ms~ : Int32 = 30000,
+) -> Unit {
+  self.pool.start_background(group, sweep_interval_ms~)
 }
 
 ///|
@@ -931,4 +955,9 @@ pub impl @driver.SqlDriver for PgDriver with fn acquire_advisory_lock(
       _ => ()
     }
   }
+}
+
+///|
+pub impl @driver.SqlDriver for PgDriver with fn run_background(self) -> Unit {
+  self.pool.run_background()
 }

@@ -35,8 +35,10 @@ pub(all) struct QjsPoolOptions {
   max_memory_bytes : Int64
   max_stack_bytes : Int64
   allow_external_fetch : Bool
+  gc_interval_requests : Int32
+  max_requests_per_worker : Int32
 }
-pub fn QjsPoolOptions::QjsPoolOptions(pool_size? : Int32, min_idle? : Int32, acquire_timeout_ms? : Int32, max_cpu_slice_ms? : Int32, max_render_wall_ms? : Int32, max_memory_bytes? : Int64, max_stack_bytes? : Int64, allow_external_fetch? : Bool) -> Self
+pub fn QjsPoolOptions::QjsPoolOptions(pool_size? : Int32, min_idle? : Int32, acquire_timeout_ms? : Int32, max_cpu_slice_ms? : Int32, max_render_wall_ms? : Int32, max_memory_bytes? : Int64, max_stack_bytes? : Int64, allow_external_fetch? : Bool, gc_interval_requests? : Int32, max_requests_per_worker? : Int32) -> Self
 pub fn QjsPoolOptions::to_repr(Self) -> @debug.Repr
 
 pub struct QjsSsrEngine {

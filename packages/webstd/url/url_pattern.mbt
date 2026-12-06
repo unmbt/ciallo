@@ -15,11 +15,58 @@ pub(all) struct UrlPatternResult {
 
 ///|
 #derive(Debug, Eq)
+priv enum CompiledPatternSegment {
+  Literal(String)
+  Param(String)
+  Wildcard(String)
+}
+
+///|
+#derive(Debug, Eq)
+priv struct CompiledComponent {
+  catch_all : Bool
+  segments : Array[CompiledPatternSegment]
+}
+
+///|
+fn compile_component_pattern(
+  pattern : String,
+  sep : Char,
+  lowercase_literals~ : Bool = false,
+) -> CompiledComponent {
+  if pattern == "*" {
+    return { catch_all: true, segments: [], }
+  }
+  let sep_str = sep.to_string()
+  let segments : Array[CompiledPatternSegment] = []
+  let mut anon_idx = 0
+  for part in pattern.split(sep_str) {
+    let p = part.to_owned()
+    if p == "*" {
+      segments.push(Wildcard(anon_idx.to_string()))
+      anon_idx = anon_idx + 1
+    } else if p.has_prefix("*") && p.length() > 1 {
+      segments.push(Wildcard(p[1:].to_owned()))
+    } else if p.has_prefix(":") && p.length() > 1 {
+      segments.push(Param(p[1:].to_owned()))
+    } else {
+      segments.push(Literal(if lowercase_literals { p.to_lower() } else { p }))
+    }
+  }
+  { catch_all: false, segments, }
+}
+
+///|
+#derive(Debug, Eq)
 pub struct UrlPattern {
   protocol : String?
   hostname : String?
   port : String?
   pathname : String?
+  priv compiled_protocol : CompiledComponent?
+  priv compiled_hostname : CompiledComponent?
+  priv compiled_port : CompiledComponent?
+  priv compiled_pathname : CompiledComponent?
 }
 
 ///|
@@ -29,86 +76,106 @@ pub fn UrlPattern::UrlPattern(
   port? : String,
   pathname? : String,
 ) -> UrlPattern {
-  { protocol, hostname, port, pathname, }
+  {
+    protocol,
+    hostname,
+    port,
+    pathname,
+    compiled_protocol: protocol.map(p => compile_component_pattern(p, '.')),
+    compiled_hostname: hostname.map(p => {
+      compile_component_pattern(p, '.', lowercase_literals=true)
+    }),
+    compiled_port: port.map(p => compile_component_pattern(p, '.')),
+    compiled_pathname: pathname.map(p => compile_component_pattern(p, '/')),
+  }
 }
 
 ///|
-fn match_segments(
-  pattern : String,
+fn match_compiled_segments(
+  compiled : CompiledComponent,
   value : String,
   sep : Char,
 ) -> Map[String, String]? {
-  if pattern == "*" {
+  if compiled.catch_all {
     let m : Map[String, String] = Map([])
     m["0"] = value
     return Some(m)
   }
-  let p_segs : Array[String] = []
-  for part in pattern.split(sep.to_string()) {
-    p_segs.push(part.to_owned())
-  }
-  let v_segs : Array[String] = []
-  for part in value.split(sep.to_string()) {
-    v_segs.push(part.to_owned())
-  }
+  let p_segs = compiled.segments
+  let p_len = p_segs.length()
+  let sep_cu = sep.to_int().to_uint16()
+  let v_len = value.length()
   let groups : Map[String, String] = Map([])
   let mut pi = 0
-  let mut vi = 0
-  let mut anon_idx = 0
-  while pi < p_segs.length() {
-    let p = p_segs[pi]
-    if p == "*" {
-      // Wildcard consumes remaining segments
-      let rest : Array[String] = []
-      while vi < v_segs.length() {
-        rest.push(v_segs[vi])
-        vi = vi + 1
+  let mut v_pos = 0
+  let mut has_more_v = true
+  while pi < p_len {
+    match p_segs[pi] {
+      Wildcard(name) => {
+        if !has_more_v {
+          groups[name] = ""
+        } else {
+          groups[name] = value[v_pos:v_len].to_owned()
+        }
+        pi = pi + 1
+        has_more_v = false
+        v_pos = v_len
+        break
       }
-      groups[anon_idx.to_string()] = rest.join(sep.to_string())
-      anon_idx = anon_idx + 1
-      pi = pi + 1
-      break
-    }
-    if p.has_prefix("*") && p.length() > 1 {
-      let name = p[1:].to_owned()
-      let rest : Array[String] = []
-      while vi < v_segs.length() {
-        rest.push(v_segs[vi])
-        vi = vi + 1
+      Param(name) => {
+        if !has_more_v {
+          return None
+        }
+        let mut end = v_pos
+        while end < v_len && value.code_unit_at(end) != sep_cu {
+          end += 1
+        }
+        groups[name] = value[v_pos:end].to_owned()
+        if end < v_len {
+          v_pos = end + 1
+        } else {
+          has_more_v = false
+          v_pos = v_len
+        }
+        pi = pi + 1
       }
-      groups[name] = rest.join(sep.to_string())
-      pi = pi + 1
-      break
+      Literal(expected) => {
+        if !has_more_v {
+          return None
+        }
+        let mut end = v_pos
+        while end < v_len && value.code_unit_at(end) != sep_cu {
+          end += 1
+        }
+        if value[v_pos:end] != expected[:] {
+          return None
+        }
+        if end < v_len {
+          v_pos = end + 1
+        } else {
+          has_more_v = false
+          v_pos = v_len
+        }
+        pi = pi + 1
+      }
     }
-    if vi >= v_segs.length() {
-      return None
-    }
-    let v = v_segs[vi]
-    if p.has_prefix(":") && p.length() > 1 {
-      let name = p[1:].to_owned()
-      groups[name] = v
-    } else if p != v {
-      return None
-    }
-    pi = pi + 1
-    vi = vi + 1
   }
-  if pi != p_segs.length() || vi != v_segs.length() {
+  if pi != p_len || has_more_v {
     return None
   }
   Some(groups)
 }
 
 ///|
-fn match_component(
-  pattern : String?,
+fn match_compiled_component(
+  compiled : CompiledComponent?,
   value : String,
   sep : Char,
 ) -> UrlPatternGroup? {
-  match pattern {
+  match compiled {
     None => Some({ input: value, groups: Map([]), })
-    Some(pat) =>
-      match match_segments(pat, value, sep) {
+    Some(comp) =>
+      match match_compiled_segments(comp, value, sep) {
         Some(groups) => Some({ input: value, groups, })
         None => None
       }
@@ -117,35 +184,39 @@ fn match_component(
 
 ///|
 pub fn UrlPattern::exec_url(self : UrlPattern, url : Url) -> UrlPatternResult? {
-  let protocol = match match_component(self.protocol, url.scheme, '.') {
+  let protocol = match
+    match_compiled_component(self.compiled_protocol, url.scheme, '.') {
     Some(g) => g
     None => return None
   }
   let hostname = match
-    match_component(
-      self.hostname.map(p => p.to_lower()),
+    match_compiled_component(
+      self.compiled_hostname,
       url.hostname().to_lower(),
       '.',
     ) {
     Some(g) => g
     None => return None
   }
-  let eff_port_pat : String? = match self.port {
+  match self.port {
     Some(p) => {
       let def = default_port_for_scheme(url.scheme)
+      let url_port = url.port()
       if !def.is_empty() && p == def {
-        Some("")
+        if !url_port.is_empty() {
+          return None
+        }
       } else {
-        Some(p)
+        match match_compiled_component(self.compiled_port, url_port, '.') {
+          Some(_) => ()
+          None => return None
+        }
       }
     }
-    None => None
+    None => ()
   }
-  match match_component(eff_port_pat, url.port(), '.') {
-    Some(_) => ()
-    None => return None
-  }
-  let pathname = match match_component(self.pathname, url.path, '/') {
+  let pathname = match
+    match_compiled_component(self.compiled_pathname, url.path, '/') {
     Some(g) => g
     None => return None
   }

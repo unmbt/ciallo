@@ -57,6 +57,7 @@ pub(open) trait SqlDriver {
   async fn acquire_advisory_lock(Self, Int64) -> (async () -> Unit) raise @codec.DataError = _
   fn max_bind_params(Self) -> Int32 = _
   async fn begin_tx_sqlite_no_fk(Self) -> &SqlTx raise @codec.DataError = _
+  async fn run_background(Self) -> Unit = _
 }
 
 pub(open) trait SqlExecutor {

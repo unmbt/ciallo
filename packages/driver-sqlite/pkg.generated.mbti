@@ -2,6 +2,7 @@
 package "unmbt/ciallo-driver-sqlite"
 
 import {
+  "moonbitlang/core/async",
   "moonbitlang/core/debug",
   "unmbt/ciallo-data/codec",
   "unmbt/ciallo-data/pool",
@@ -39,6 +40,8 @@ pub async fn SqliteDriver::close(Self) -> Unit
 pub async fn SqliteDriver::open(SqliteConfig) -> Self raise @codec.DataError
 pub async fn SqliteDriver::open_memory() -> Self raise @codec.DataError
 pub fn SqliteDriver::reader_stats(Self) -> @pool.PoolStats?
+pub async fn SqliteDriver::run_background(Self, sweep_interval_ms? : Int32) -> Unit
+pub fn SqliteDriver::start_background(Self, @async.TaskGroup, sweep_interval_ms? : Int32) -> Unit
 pub fn SqliteDriver::writer_stats(Self) -> @pool.PoolStats
 pub impl @driver.SqlDriver for SqliteDriver
 

@@ -11,8 +11,7 @@ import {
 
 #cfg(target = "js")
 import {
-  "moonbitlang/core/encoding/base64",
-  "moonbitlang/core/json",
+  "moonbitlang/core/async/js_async",
 }
 
 import {
@@ -25,17 +24,25 @@ import {
   "moonbitlang/core/async/fs",
 } for "test"
 
+#cfg(target = "js")
+import {
+  "moonbitlang/core/async/js_async",
+} for "test"
+
 supported_targets = "-all+native+js+wasm"
 
 options(
   "allow-experimental-packages": [
     "moonbitlang/core/async",
     "moonbitlang/core/async/fs",
+    "moonbitlang/core/async/js_async",
   ],
   targets: {
+    "fs_stream_response.mbt": [ "native", "js" ],
     "fs_native.mbt": [ "native" ],
     "fs_native_test.mbt": [ "native" ],
     "fs_js.mbt": [ "js" ],
+    "fs_js_test.mbt": [ "js" ],
     "fs_wasm.mbt": [ "wasm" ],
   },
 )

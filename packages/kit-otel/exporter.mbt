@@ -1,7 +1,9 @@
 ///|
 /// Async batch OTLP/HTTP JSON exporter implementing `@runtime.Lifecycle`.
-/// Features bounded FIFO queue (`max_queue_size`), transient failure re-queueing,
-/// periodic timer flushing (`flush_interval_ms`), and single-backoff shutdown retry.
+/// Features an O(1) bounded circular ring queue (`max_queue_size`), non-blocking
+/// `record()` wake-up signaling, bounded export HTTP timeout (`export_timeout_ms`),
+/// transient failure re-queueing, periodic background flushing (`flush_interval_ms`),
+/// and single-backoff shutdown retry.
 pub struct OtlpBatchExporter {
   endpoint : String
   resource : ResourceInfo
@@ -10,15 +12,22 @@ pub struct OtlpBatchExporter {
   max_queue_size : Int32
   flush_interval_ms : Int32
   retry_backoff_ms : Int32
+  export_timeout_ms : Int32
   headers : Map[String, String]
-  pending : Array[OtelSpan]
+  priv ring_buf : FixedArray[OtelSpan?]
+  priv mut ring_head : Int32
+  priv mut ring_len : Int32
   mut exported_count : Int64
   mut dropped_count : Int64
   priv mut flushing : Bool
   priv flush_cond : @async.Cond
+  priv wake_cond : @async.Cond
+  priv stop_cond : @async.Cond
+  priv mut flush_requested : Bool
+  priv mut bg_running : Bool
   priv mut stopped : Bool
-  priv mut active_timer : @async.Timer?
   priv mut last_flush_ms : Int64
+  priv mut backoff_until_ms : Int64
 }
 
 ///|
@@ -30,22 +39,23 @@ pub fn OtlpBatchExporter::OtlpBatchExporter(
   max_queue_size~ : Int32 = 2048,
   flush_interval_ms~ : Int32 = 5000,
   retry_backoff_ms~ : Int32 = 100,
+  export_timeout_ms~ : Int32 = 5000,
   headers~ : Map[String, String] = Map([]),
 ) -> OtlpBatchExporter {
+  let cap = if max_queue_size < 1 { 1 } else { max_queue_size }
+  let clamped_batch = if max_batch_size < 1 {
+    1
+  } else if max_batch_size > cap {
+    cap
+  } else {
+    max_batch_size
+  }
   {
     endpoint,
     resource,
     http_client,
-    max_batch_size: if max_batch_size < 1 {
-      1
-    } else {
-      max_batch_size
-    },
-    max_queue_size: if max_queue_size < 1 {
-      1
-    } else {
-      max_queue_size
-    },
+    max_batch_size: clamped_batch,
+    max_queue_size: cap,
     flush_interval_ms: if flush_interval_ms < 0 {
       0
     } else {
@@ -56,21 +66,32 @@ pub fn OtlpBatchExporter::OtlpBatchExporter(
     } else {
       retry_backoff_ms
     },
+    export_timeout_ms: if export_timeout_ms < 0 {
+      0
+    } else {
+      export_timeout_ms
+    },
     headers,
-    pending: [],
+    ring_buf: FixedArray::make(cap, None),
+    ring_head: 0,
+    ring_len: 0,
     exported_count: 0L,
     dropped_count: 0L,
     flushing: false,
     flush_cond: @async.Cond::Cond(),
+    wake_cond: @async.Cond::Cond(),
+    stop_cond: @async.Cond::Cond(),
+    flush_requested: false,
+    bg_running: false,
     stopped: false,
-    active_timer: None,
     last_flush_ms: @async.now(),
+    backoff_until_ms: 0L,
   }
 }
 
 ///|
 pub fn OtlpBatchExporter::pending_count(self : OtlpBatchExporter) -> Int32 {
-  self.pending.length()
+  self.ring_len
 }
 
 ///|
@@ -84,27 +105,70 @@ pub fn OtlpBatchExporter::dropped_count(self : OtlpBatchExporter) -> Int64 {
 }
 
 ///|
+pub fn OtlpBatchExporter::is_background_running(
+  self : OtlpBatchExporter,
+) -> Bool {
+  self.bg_running
+}
+
+///|
+fn OtlpBatchExporter::is_flush_due(self : OtlpBatchExporter) -> Bool {
+  if self.ring_len == 0 {
+    return false
+  }
+  let now = @async.now()
+  if now < self.backoff_until_ms {
+    return false
+  }
+  let elapsed_due = self.flush_interval_ms > 0 &&
+    now - self.last_flush_ms >= self.flush_interval_ms.to_int64()
+  self.ring_len >= self.max_batch_size || elapsed_due
+}
+
+///|
+/// Enqueues a span into the O(1) bounded circular ring queue (dropping the oldest span if full)
+/// and wakes the background flusher when the batch threshold is reached. Never performs network I/O.
 pub fn OtlpBatchExporter::enqueue(
   self : OtlpBatchExporter,
   span : OtelSpan,
 ) -> Unit {
-  while self.pending.length() >= self.max_queue_size {
-    ignore(self.pending.remove(0))
+  let cap = self.max_queue_size
+  if self.ring_len >= cap {
+    self.ring_buf[self.ring_head] = Some(span)
+    self.ring_head = (self.ring_head + 1) % cap
     self.dropped_count = self.dropped_count + 1L
+  } else {
+    let tail = (self.ring_head + self.ring_len) % cap
+    self.ring_buf[tail] = Some(span)
+    self.ring_len = self.ring_len + 1
   }
-  self.pending.push(span)
+  if self.ring_len >= self.max_batch_size &&
+    @async.now() >= self.backoff_until_ms {
+    self.flush_requested = true
+    self.wake_cond.signal()
+  }
 }
 
 ///|
-pub async fn OtlpBatchExporter::record(
+/// Records a span synchronously into the bounded in-memory ring queue and signals
+/// the detached background flusher when a batch or interval is due.
+/// Never blocks business request coroutines on collector HTTP I/O.
+pub fn OtlpBatchExporter::record(
   self : OtlpBatchExporter,
   span : OtelSpan,
-) -> Unit noraise {
+) -> Unit {
   self.enqueue(span)
-  let elapsed_due = self.flush_interval_ms > 0 &&
-    @async.now() - self.last_flush_ms >= self.flush_interval_ms.to_int64()
-  if self.pending.length() >= self.max_batch_size || elapsed_due {
-    self.flush()
+  if self.is_flush_due() {
+    self.flush_requested = true
+    self.wake_cond.signal()
+  }
+}
+
+///|
+fn cancel_response_stream(body : @http.Body) -> Unit {
+  match body {
+    @http.Body::Stream(st) => (st.cancel)("otlp_export_complete")
+    _ => ()
   }
 }
 
@@ -126,8 +190,24 @@ async fn OtlpBatchExporter::try_send_batch(
   ) catch {
     _ => return false
   }
-  let resp = self.http_client.send(req) catch { _ => return false }
-  resp.status >= 200 && resp.status < 300
+  let resp_opt : @http.Response? = if self.export_timeout_ms > 0 {
+    @async.with_timeout_opt(self.export_timeout_ms, () => {
+      self.http_client.send(req)
+    }) catch {
+      _ => None
+    }
+  } else {
+    Some(self.http_client.send(req)) catch {
+      _ => None
+    }
+  }
+  match resp_opt {
+    Some(resp) => {
+      cancel_response_stream(resp.body)
+      resp.status >= 200 && resp.status < 300
+    }
+    None => false
+  }
 }
 
 ///|
@@ -135,17 +215,25 @@ fn OtlpBatchExporter::requeue_front(
   self : OtlpBatchExporter,
   batch : Array[OtelSpan],
 ) -> Unit {
-  let combined : Array[OtelSpan] = Array(
-    capacity=batch.length() + self.pending.length(),
-  )
+  let cap = self.max_queue_size
+  let existing_len = self.ring_len
+  let batch_len = batch.length()
+  let total = batch_len + existing_len
+  let combined : Array[OtelSpan] = Array(capacity=total)
   for sp in batch {
     combined.push(sp)
   }
-  for sp in self.pending {
-    combined.push(sp)
+  for i in 0..<existing_len {
+    let idx = (self.ring_head + i) % cap
+    match self.ring_buf[idx] {
+      Some(sp) => combined.push(sp)
+      None => ()
+    }
+    self.ring_buf[idx] = None
   }
-  self.pending.clear()
-  let excess = combined.length() - self.max_queue_size
+  self.ring_head = 0
+  self.ring_len = 0
+  let excess = combined.length() - cap
   let start_idx = if excess > 0 {
     self.dropped_count = self.dropped_count + excess.to_int64()
     excess
@@ -153,32 +241,33 @@ fn OtlpBatchExporter::requeue_front(
     0
   }
   for i in start_idx..<combined.length() {
-    self.pending.push(combined[i])
+    let pos = self.ring_len
+    self.ring_buf[pos] = Some(combined[i])
+    self.ring_len = pos + 1
   }
 }
 
 ///|
 fn OtlpBatchExporter::take_chunk(self : OtlpBatchExporter) -> Array[OtelSpan] {
-  let take_n = if self.pending.length() > self.max_batch_size {
+  let cap = self.max_queue_size
+  let take_n = if self.ring_len > self.max_batch_size {
     self.max_batch_size
   } else {
-    self.pending.length()
+    self.ring_len
   }
   let batch : Array[OtelSpan] = Array(capacity=take_n)
-  for i in 0..<take_n {
-    batch.push(self.pending[i])
+  for _ in 0..<take_n {
+    let idx = self.ring_head
+    match self.ring_buf[idx] {
+      Some(sp) => batch.push(sp)
+      None => ()
+    }
+    self.ring_buf[idx] = None
+    self.ring_head = (idx + 1) % cap
+    self.ring_len = self.ring_len - 1
   }
-  if take_n == self.pending.length() {
-    self.pending.clear()
-  } else {
-    let rem : Array[OtelSpan] = Array(capacity=self.pending.length() - take_n)
-    for i in take_n..<self.pending.length() {
-      rem.push(self.pending[i])
-    }
-    self.pending.clear()
-    for sp in rem {
-      self.pending.push(sp)
-    }
+  if self.ring_len == 0 {
+    self.ring_head = 0
   }
   batch
 }
@@ -188,7 +277,7 @@ pub async fn OtlpBatchExporter::flush(self : OtlpBatchExporter) -> Unit noraise 
   while self.flushing {
     self.flush_cond.wait()
   }
-  if self.pending.is_empty() {
+  if self.ring_len == 0 {
     return
   }
   self.flushing = true
@@ -196,7 +285,7 @@ pub async fn OtlpBatchExporter::flush(self : OtlpBatchExporter) -> Unit noraise 
     self.flushing = false
     self.flush_cond.broadcast()
   }
-  while !self.pending.is_empty() {
+  while self.ring_len > 0 {
     let batch = self.take_chunk()
     let mut delivered = false
     // Synchronous defer preserves `batch` even under sticky coroutine cancellation!
@@ -212,7 +301,7 @@ pub async fn OtlpBatchExporter::flush(self : OtlpBatchExporter) -> Unit noraise 
 }
 
 ///|
-/// Spawns the cancellable periodic flush loop inside `group` (auto-stopped on `on_stop`).
+/// Spawns the cancellable background flush loop inside `group` (auto-stopped on `on_stop`).
 pub fn OtlpBatchExporter::start_background(
   self : OtlpBatchExporter,
   group : @async.TaskGroup,
@@ -232,46 +321,94 @@ pub impl @runtime.Lifecycle for OtlpBatchExporter with fn lifecycle_name(_self) 
 ///|
 pub impl @runtime.Lifecycle for OtlpBatchExporter with fn on_start(self) -> Unit {
   self.stopped = false
+  self.backoff_until_ms = 0L
   self.last_flush_ms = @async.now()
 }
 
 ///|
 pub impl @runtime.Lifecycle for OtlpBatchExporter with fn run_background(self) -> Unit {
-  if self.flush_interval_ms <= 0 {
-    return
+  self.bg_running = true
+  defer {
+    self.bg_running = false
   }
   while !self.stopped {
-    let timer = @async.Timer::Timer(self.flush_interval_ms)
-    self.active_timer = Some(timer)
-    let cancelled = try {
-      timer.wait()
-      false
-    } catch {
-      _ => true
+    if self.flush_requested || self.is_flush_due() {
+      self.flush_requested = false
+      if self.ring_len > 0 {
+        let before_exported = self.exported_count
+        self.flush()
+        if self.stopped {
+          break
+        }
+        // If export failed (spans remain and nothing made progress), apply mandatory bounded
+        // backoff waiting only on `stop_cond` so incoming `record()` calls cannot trigger a retry storm.
+        if self.ring_len > 0 && self.exported_count == before_exported {
+          let backoff_ms = if self.retry_backoff_ms > 0 {
+            self.retry_backoff_ms
+          } else if self.flush_interval_ms > 0 {
+            self.flush_interval_ms
+          } else {
+            100
+          }
+          self.backoff_until_ms = @async.now() + backoff_ms.to_int64()
+          self.flush_requested = false
+          ignore(
+            @async.with_timeout_opt(backoff_ms, () => {
+              while !self.stopped {
+                self.stop_cond.wait()
+              }
+            }),
+          ) catch {
+            _ => ()
+          }
+          self.backoff_until_ms = 0L
+          continue
+        }
+      }
+      if self.stopped {
+        break
+      }
     }
-    self.active_timer = None
-    if cancelled || self.stopped {
-      break
+    if self.flush_interval_ms > 0 {
+      let woken = @async.with_timeout_opt(self.flush_interval_ms, () => {
+        while !self.stopped && !self.flush_requested {
+          self.wake_cond.wait()
+        }
+      }) catch {
+        _ => Some(())
+      }
+      if woken is None && !self.stopped && self.ring_len > 0 {
+        self.flush_requested = true
+      }
+    } else {
+      while !self.stopped && !self.flush_requested {
+        self.wake_cond.wait()
+      }
     }
-    self.flush()
   }
 }
 
 ///|
 pub impl @runtime.Lifecycle for OtlpBatchExporter with fn on_stop(self) -> Unit {
   self.stopped = true
-  match self.active_timer {
-    Some(timer) => {
-      self.active_timer = None
-      timer.cancel()
-    }
-    None => ()
-  }
-  self.flush()
-  if !self.pending.is_empty() {
-    if self.retry_backoff_ms > 0 {
-      @async.sleep(self.retry_backoff_ms)
-    }
-    self.flush()
+  self.backoff_until_ms = 0L
+  self.wake_cond.broadcast()
+  self.stop_cond.broadcast()
+  // Run shutdown drain inside a non-shielded child task so `export_timeout_ms`
+  // remains enforceable even if `on_stop` is invoked inside `protect_from_cancel`.
+  @async.with_task_group(group => {
+    ignore(
+      group.spawn(allow_failure=true, () => {
+        self.flush()
+        if self.ring_len > 0 {
+          if self.retry_backoff_ms > 0 {
+            @async.sleep(self.retry_backoff_ms)
+          }
+          self.flush()
+        }
+      }),
+    )
+  }) catch {
+    _ => ()
   }
 }

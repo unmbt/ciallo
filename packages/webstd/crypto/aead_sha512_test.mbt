@@ -89,3 +89,74 @@ test "FIPS 180-4 SHA-512 official test vectors" {
     "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
   )
 }
+
+///|
+test "Poly1305State streaming matches one-shot across chunk boundaries and modular reduction edges" {
+  let key = hex_to_bytes_test(
+    "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b",
+  )
+  let msg = b"Cryptographic Forum Research Group"
+  let expected = "a8061dc1305136c6c22b8baf0c0127a9"
+
+  // Feed 1 byte at a time
+  let s1 = @crypto.Poly1305State::Poly1305State(key=key[:])
+  for i in 0..<msg.length() {
+    s1.update(msg[i:i + 1])
+  }
+  let tag1 = s1.finalize()
+  assert_eq(@crypto.bytes_to_hex(tag1[:]), expected)
+  // Post-finalize update() is a no-op and finalize() is idempotent
+  s1.update(b"ignored-after-finalize"[:])
+  assert_eq(s1.finalize(), tag1)
+
+  // Feed odd chunk sizes (3, 13, 17, remainder)
+  let s2 = @crypto.Poly1305State::Poly1305State(key=key[:])
+  s2.update(msg[:3])
+  s2.update(msg[3:16])
+  s2.update(msg[16:33])
+  s2.update(msg[33:])
+  assert_eq(@crypto.bytes_to_hex(s2.finalize()[:]), expected)
+
+  // Empty message => tag equals s (second 16 bytes of key)
+  let empty_tag = @crypto.poly1305_mac(key=key[:], data=b""[:])
+  assert_eq(
+    @crypto.bytes_to_hex(empty_tag[:]),
+    "0103808afb0db2fd4abff6af4149f51b",
+  )
+
+  // Edge case: r = 1, s = 0, block with all 0xFF bytes exercises carry + conditional mod (2^130 - 5) reduction
+  let edge_key = hex_to_bytes_test(
+    "0100000000000000000000000000000000000000000000000000000000000000",
+  )
+  let ff_16 = Bytes::make(16, b'\xFF')
+  // n = 2^128 + (2^128 - 1) = 2^129 - 1; (2^129 - 1) * 1 mod (2^130 - 5) = 2^129 - 1; low 128 bits = 0xFF * 16
+  let edge_tag = @crypto.poly1305_mac(key=edge_key[:], data=ff_16[:])
+  assert_eq(edge_tag, ff_16)
+
+  // Two 16-byte all-0xFF blocks with r=1: ((2^129 - 1) + (2^129 - 1)) = 2^130 - 2 = (2^130 - 5) + 3 => 3 mod p
+  let ff_32 = Bytes::make(32, b'\xFF')
+  let wrap_tag = @crypto.poly1305_mac(key=edge_key[:], data=ff_32[:])
+  assert_eq(
+    @crypto.bytes_to_hex(wrap_tag[:]),
+    "03000000000000000000000000000000",
+  )
+
+  // Multi-block ChaCha20-Poly1305 roundtrip (4 KiB payload + unaligned AAD)
+  let big_key = Bytes::make(32, b'\x42')
+  let big_nonce = Bytes::make(12, b'\x09')
+  let big_aad = b"unaligned-aad-header-19"
+  let big_pt = Bytes::make(4111, b'\xAB')
+  let encrypted_payload = @crypto.chacha20_poly1305_encrypt(
+    key=big_key[:],
+    nonce=big_nonce[:],
+    aad=big_aad[:],
+    plaintext=big_pt[:],
+  )
+  let opened = @crypto.chacha20_poly1305_decrypt(
+    key=big_key[:],
+    nonce=big_nonce[:],
+    aad=big_aad[:],
+    ciphertext_and_tag=encrypted_payload[:],
+  )
+  assert_eq(opened, big_pt)
+}

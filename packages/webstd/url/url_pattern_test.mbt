@@ -51,4 +51,17 @@ test "UrlPattern matches hostname and port separately including IPv6 URLs" {
     pathname="/v6",
   )
   assert_true(pat_v6.test_url("http://[::1]:8080/v6"))
+
+  // Precompiled hostname param preserves mixed-case parameter name while matching host literals case-insensitively
+  let pat_tenant = @url.UrlPattern::UrlPattern(
+    hostname=":tenantId.API.Example.Com",
+    pathname="/items/:itemId",
+  )
+  match pat_tenant.exec("https://acme.api.example.com/items/99") {
+    Some(res) => {
+      assert_eq(res.hostname.groups.get("tenantId"), Some("acme"))
+      assert_eq(res.pathname.groups.get("itemId"), Some("99"))
+    }
+    None => fail("expected tenant pattern match")
+  }
 }

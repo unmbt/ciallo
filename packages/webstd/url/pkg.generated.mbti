@@ -45,6 +45,7 @@ pub struct UrlPattern {
   hostname : String?
   port : String?
   pathname : String?
+  // private fields
 }
 pub fn UrlPattern::UrlPattern(protocol? : String, hostname? : String, port? : String, pathname? : String) -> Self
 pub fn UrlPattern::exec(Self, StringView) -> UrlPatternResult?

@@ -461,22 +461,22 @@ pub async fn App::fetch(
             }
           }
           if (mask & STAGE_PARAMS_SCHEMA) != 0U {
-            match entry.options.params_schema {
-              Some(ps) => {
+            match plan.params_compiled {
+              Some(pc) => {
                 let raw_params : Map[String, String] = Map([])
                 for pair in ctx.params().entries() {
                   raw_params[pair.0] = pair.1
                 }
-                ignore(@schema.coerce_string_map(raw_params, ps))
+                ignore(pc.coerce_string_map(raw_params))
               }
               None => ()
             }
           }
           if (mask & STAGE_QUERY_SCHEMA) != 0U {
-            match entry.options.query_schema {
-              Some(qs) => {
+            match plan.query_compiled {
+              Some(qc) => {
                 let raw_q = ctx.queries()
-                let coerced = @schema.coerce_query_params(raw_q, qs)
+                let coerced = qc.coerce_query_params(raw_q)
                 ctx.cached_coerced_query = Some(coerced)
               }
               None => ()
@@ -709,7 +709,7 @@ pub async fn App::fetch(
     if !h.has("content-length") {
       match response.body {
         @http.Body::Text(s) =>
-          h.set("content-length", @utf8.encode(s).length().to_string())
+          h.set("content-length", utf8_byte_length(s).to_string())
         @http.Body::Bytes(b) => h.set("content-length", b.length().to_string())
         _ => ()
       }
@@ -757,4 +757,35 @@ pub async fn App::fetch(
     }
   }
   response
+}
+
+///|
+/// Computes the exact UTF-8 byte length of a UTF-16 `String` without allocating an encoded `Bytes` buffer.
+fn utf8_byte_length(s : String) -> Int32 {
+  let len = s.length()
+  let mut bytes = 0
+  let mut i = 0
+  while i < len {
+    let cu = s.code_unit_at(i).to_int()
+    if cu < 0x80 {
+      bytes += 1
+      i += 1
+    } else if cu < 0x800 {
+      bytes += 2
+      i += 1
+    } else if cu >= 0xD800 && cu <= 0xDBFF && i + 1 < len {
+      let next_cu = s.code_unit_at(i + 1).to_int()
+      if next_cu >= 0xDC00 && next_cu <= 0xDFFF {
+        bytes += 4
+        i += 2
+      } else {
+        bytes += 3
+        i += 1
+      }
+    } else {
+      bytes += 3
+      i += 1
+    }
+  }
+  bytes
 }

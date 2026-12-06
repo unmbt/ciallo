@@ -23,6 +23,38 @@ pub using @vfs {
 /// (compiled/embedded assets) and `FsAssetSource` (local filesystem on Native & Node/Bun).
 pub(open) trait AssetSource {
   async fn load_asset(Self, normalized_path : String) -> @vfs.EmbeddedAsset?
+  async fn serve_asset(
+    Self,
+    req : @http.Request,
+    normalized_path : String,
+    default_cache_control~ : String?,
+    immutable_prefixes~ : Array[String],
+    precompressed~ : Bool,
+  ) -> @http.Response? = _
+}
+
+///|
+impl AssetSource with fn serve_asset(
+  self,
+  req,
+  normalized_path,
+  default_cache_control~,
+  immutable_prefixes~,
+  precompressed~,
+) -> @http.Response? {
+  match self.load_asset(normalized_path) {
+    Some(found) =>
+      Some(
+        @vfs.serve_embedded_asset(
+          req,
+          found,
+          default_cache_control~,
+          immutable_prefixes~,
+          precompressed~,
+        ),
+      )
+    None => None
+  }
 }
 
 ///|
@@ -37,10 +69,16 @@ pub impl AssetSource for @vfs.MemoryAssetSource with fn load_asset(
 /// Filesystem-backed `AssetSource` with symlink-escape containment checks
 /// and optional precompressed `.br`/`.gz` sibling lookup.
 ///
+/// ETag & I/O semantics:
+/// - `serve_asset` performs `stat`-first metadata resolution (`304`/`HEAD`/`416` do zero file reads)
+///   and emits metadata-derived ETags (`"fs-<size>-<mtime_secs>-<mtime_subsec>[-enc]"`), streaming
+///   file bytes asynchronously in 64 KiB chunks.
+/// - `load_asset` loads the full `EmbeddedAsset` into memory (defaulting to SHA-256 ETags).
+///
 /// Target semantics:
 /// - Supported on `--target native` and `--target js` (Node.js / Bun host filesystems).
-/// - On `--target wasm` (where host filesystem access is not available), `load_asset`
-///   intentionally returns `None`. Wasm / Edge production deployments MUST use
+/// - On `--target wasm` (where host filesystem access is not available), `load_asset` and
+///   `serve_asset` intentionally return `None`. Wasm / Edge production deployments MUST use
 ///   `MemoryAssetSource` with embedded precompressed assets instead.
 pub struct FsAssetSource {
   root : String
@@ -60,6 +98,25 @@ pub fn FsAssetSource::FsAssetSource(
 ///|
 pub impl AssetSource for FsAssetSource with fn load_asset(self, normalized_path) -> @vfs.EmbeddedAsset? {
   fs_load_asset_impl(self, normalized_path)
+}
+
+///|
+pub impl AssetSource for FsAssetSource with fn serve_asset(
+  self,
+  req,
+  normalized_path,
+  default_cache_control~,
+  immutable_prefixes~,
+  precompressed~,
+) -> @http.Response? {
+  fs_serve_asset_impl(
+    self,
+    req,
+    normalized_path,
+    default_cache_control~,
+    immutable_prefixes~,
+    precompressed~,
+  )
 }
 
 ///|
@@ -198,8 +255,14 @@ async fn serve_static_request_internal(
     None => return None
   }
 
-  let mut asset = source.load_asset(rel_path)
-  if asset is None {
+  let mut resp = source.serve_asset(
+    req,
+    rel_path,
+    default_cache_control=options.cache_control,
+    immutable_prefixes=options.immutable_prefixes,
+    precompressed=options.precompressed,
+  )
+  if resp is None {
     match options.index_file {
       Some(idx) if !idx.is_empty() => {
         let idx_clean = idx.trim(chars="/").to_owned()
@@ -208,34 +271,35 @@ async fn serve_static_request_internal(
         } else {
           "\{rel_path}/\{idx_clean}"
         }
-        asset = source.load_asset(candidate)
+        resp = source.serve_asset(
+          req,
+          candidate,
+          default_cache_control=options.cache_control,
+          immutable_prefixes=options.immutable_prefixes,
+          precompressed=options.precompressed,
+        )
       }
       _ => ()
     }
   }
-  if asset is None && include_fallback {
+  if resp is None && include_fallback {
     match options.fallback_file {
       Some(fb) =>
         match @vfs.safe_normalize_path(fb[:]) {
-          Some(fb_norm) => asset = source.load_asset(fb_norm)
+          Some(fb_norm) =>
+            resp = source.serve_asset(
+              req,
+              fb_norm,
+              default_cache_control=options.cache_control,
+              immutable_prefixes=options.immutable_prefixes,
+              precompressed=options.precompressed,
+            )
           None => ()
         }
       None => ()
     }
   }
-  match asset {
-    Some(found) =>
-      Some(
-        @vfs.serve_embedded_asset(
-          req,
-          found,
-          default_cache_control=options.cache_control,
-          immutable_prefixes=options.immutable_prefixes,
-          precompressed=options.precompressed,
-        ),
-      )
-    None => None
-  }
+  resp
 }
 
 ///|
@@ -289,15 +353,15 @@ pub impl @core.CapabilityBundle for StaticBundle with fn install(self, app) -> U
                 if !last_segment_has_extension(norm_path) {
                   match @vfs.safe_normalize_path(fb[:]) {
                     Some(fb_norm) =>
-                      match source.load_asset(fb_norm) {
-                        Some(found) =>
-                          return @vfs.serve_embedded_asset(
-                            req,
-                            found,
-                            default_cache_control=options.cache_control,
-                            immutable_prefixes=options.immutable_prefixes,
-                            precompressed=options.precompressed,
-                          )
+                      match
+                        source.serve_asset(
+                          req,
+                          fb_norm,
+                          default_cache_control=options.cache_control,
+                          immutable_prefixes=options.immutable_prefixes,
+                          precompressed=options.precompressed,
+                        ) {
+                        Some(found_resp) => return found_resp
                         None => ()
                       }
                     None => ()

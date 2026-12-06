@@ -1175,6 +1175,27 @@ priv struct CompiledPattern {
   insts : Array[NfaInst]
   start : Int32
   supported : Bool
+  start_anchored : Bool
+}
+
+///|
+fn all_epsilon_paths_start_anchored(
+  insts : Array[NfaInst],
+  pc : Int32,
+  visited : Array[Bool],
+) -> Bool {
+  if pc < 0 || pc >= insts.length() || visited[pc] {
+    return true
+  }
+  visited[pc] = true
+  match insts[pc] {
+    StartAnchor(_) => true
+    Jump(next) => all_epsilon_paths_start_anchored(insts, next, visited)
+    Split(a, b) =>
+      all_epsilon_paths_start_anchored(insts, a, visited) &&
+      all_epsilon_paths_start_anchored(insts, b, visited)
+    _ => false
+  }
 }
 
 ///|
@@ -1185,14 +1206,38 @@ fn compile_pattern(pattern : String) -> CompiledPattern {
   }
   let parser : RegexParser = { chars: pat_chars, pos: 0, insts: [], }
   guard parser.parse_alt() is Some(frag) else {
-    return { raw: pattern, insts: [], start: 0, supported: false, }
+    return {
+      raw: pattern,
+      insts: [],
+      start: 0,
+      supported: false,
+      start_anchored: false,
+    }
   }
   if parser.pos != pat_chars.length() {
-    return { raw: pattern, insts: [], start: 0, supported: false, }
+    return {
+      raw: pattern,
+      insts: [],
+      start: 0,
+      supported: false,
+      start_anchored: false,
+    }
   }
   let match_pc = parser.emit(Match)
   patch_all(parser.insts, frag.outs, match_pc)
-  { raw: pattern, insts: parser.insts, start: frag.start, supported: true, }
+  let visited = Array::make(parser.insts.length(), false)
+  let start_anchored = all_epsilon_paths_start_anchored(
+    parser.insts,
+    frag.start,
+    visited,
+  )
+  {
+    raw: pattern,
+    insts: parser.insts,
+    start: frag.start,
+    supported: true,
+    start_anchored,
+  }
 }
 
 ///|
@@ -1202,14 +1247,28 @@ fn CompiledPattern::matches(self : CompiledPattern, input : String) -> Bool {
   }
   let insts = self.insts
   let num_insts = insts.length()
-  let input_chars : Array[Char] = []
-  for ch in input {
-    input_chars.push(ch)
+  let cu_len = input.length()
+  let mut ascii_fast = true
+  for k in 0..<cu_len {
+    if input.code_unit_at(k).to_int() >= 128 {
+      ascii_fast = false
+      break
+    }
   }
-  let n = input_chars.length()
 
-  // Simulate NFA allowing match starting at any position 0..=n with generation-stamped
-  // visited array and swapped state buffers (zero per-character array allocations).
+  let input_chars : Array[Char] = if ascii_fast {
+    []
+  } else {
+    let arr : Array[Char] = Array(capacity=cu_len)
+    for ch in input {
+      arr.push(ch)
+    }
+    arr
+  }
+  let n = if ascii_fast { cu_len } else { input_chars.length() }
+
+  // Simulate NFA with generation-stamped visited array and swapped state buffers.
+  // For `^`-anchored patterns, short-circuit immediately as soon as active states empty.
   let visited = Array::make(num_insts, 0)
   let mut gen = 1
   let mut cur : Array[Int32] = []
@@ -1221,7 +1280,14 @@ fn CompiledPattern::matches(self : CompiledPattern, input : String) -> Bool {
     }
   }
   for i in 0..<n {
-    let ch = input_chars[i]
+    if self.start_anchored && cur.is_empty() {
+      return false
+    }
+    let ch = if ascii_fast {
+      input.code_unit_at(i).to_int().unsafe_to_char()
+    } else {
+      input_chars[i]
+    }
     gen += 1
     next_states.clear()
     for pc in cur {
@@ -1265,8 +1331,10 @@ fn CompiledPattern::matches(self : CompiledPattern, input : String) -> Bool {
         _ => ()
       }
     }
-    // Also allow starting a new unanchored match at i + 1
-    add_nfa_state_gen(insts, next_states, visited, gen, self.start, i + 1, n)
+    if !self.start_anchored {
+      // Allow starting a new unanchored match at i + 1
+      add_nfa_state_gen(insts, next_states, visited, gen, self.start, i + 1, n)
+    }
     for pc in next_states {
       if insts[pc] is Match {
         return true

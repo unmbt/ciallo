@@ -76,5 +76,6 @@ pub using @vfs {type RangeParseResult}
 // Traits
 pub(open) trait AssetSource {
   async fn load_asset(Self, String) -> @vfs.EmbeddedAsset?
+  async fn serve_asset(Self, @http.Request, String, default_cache_control~ : String?, immutable_prefixes~ : Array[String], precompressed~ : Bool) -> @http.Response? = _
 }
 pub impl AssetSource for @vfs.MemoryAssetSource

@@ -1,9 +1,9 @@
 import {
   "moonbitlang/core/async",
-  "unmbt/ciallo-data/codec",
 }
 
 import {
+  "unmbt/ciallo-data/codec",
   "unmbt/ciallo-data/telemetry",
 } for "test"
 

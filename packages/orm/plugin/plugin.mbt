@@ -138,6 +138,7 @@ impl @runtime.HealthCheck for OrmHealthCheck with fn check(self) -> @runtime.Hea
 ///|
 priv struct OrmLifecycle {
   name : String
+  db : @query.Db
   on_close : (async () -> Unit)?
 }
 
@@ -149,6 +150,11 @@ impl @runtime.Lifecycle for OrmLifecycle with fn lifecycle_name(self) -> String 
 ///|
 impl @runtime.Lifecycle for OrmLifecycle with fn on_start(_self) -> Unit {
   @async.pause()
+}
+
+///|
+impl @runtime.Lifecycle for OrmLifecycle with fn run_background(self) -> Unit {
+  self.db.run_background()
 }
 
 ///|
@@ -198,7 +204,7 @@ impl @core.CapabilityBundle for OrmBundle with fn install(self, app) -> Unit rai
   )
   ignore(
     app.register_lifecycle(
-      ({ name: self.name, on_close: self.on_close, } : OrmLifecycle)
+      ({ name: self.name, db: self.db, on_close: self.on_close, } : OrmLifecycle)
       as &@runtime.Lifecycle,
     ),
   )

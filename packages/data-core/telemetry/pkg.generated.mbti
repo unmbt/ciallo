@@ -8,6 +8,8 @@ import {
 // Values
 pub fn inject_sql_commenter(String, traceparent? : String, source_loc? : String, route? : String) -> String
 
+pub fn strip_sql_commenter_traceparent(String) -> String
+
 // Errors
 
 // Types and methods

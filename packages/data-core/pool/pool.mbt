@@ -86,7 +86,8 @@ priv enum SlotResult[Conn] {
 }
 
 ///|
-/// 协作式无锁连接池（同步 while + @async.Cond::wait 防边缘信号丢失；defer + protect_from_cancel 保底归还/销毁）
+/// 协作式无锁连接池（同步 while + @async.Cond::wait 防边缘信号丢失；defer + protect_from_cancel 保底归还/销毁；
+/// 后台维护协程异步补齐 `min_idle` 并清扫过期空闲连接，绝不阻塞业务请求协程）
 pub struct Pool[Conn] {
   priv config : PoolConfig
   priv connect : async () -> Conn raise @codec.DataError
@@ -96,6 +97,9 @@ pub struct Pool[Conn] {
   priv mut total : Int32
   priv mut closed : Bool
   priv cond : @async.Cond
+  priv maint_cond : @async.Cond
+  priv stop_cond : @async.Cond
+  priv mut replenish_pending : Bool
 }
 
 ///|
@@ -114,6 +118,9 @@ pub fn[Conn] Pool::Pool(
     total: 0,
     closed: false,
     cond: @async.Cond::Cond(),
+    maint_cond: @async.Cond::Cond(),
+    stop_cond: @async.Cond::Cond(),
+    replenish_pending: false,
   }
 }
 
@@ -166,7 +173,7 @@ async fn[Conn] Pool::release_lease(
   self : Pool[Conn],
   lease : Lease[Conn],
   tainted~ : Bool,
-) -> Unit noraise {
+) -> Bool noraise {
   let now_ms = @async.now()
   let expired = self.config.max_lifetime_ms > 0L &&
     now_ms - lease.created_at_ms >= self.config.max_lifetime_ms
@@ -176,6 +183,7 @@ async fn[Conn] Pool::release_lease(
     }
     self.total = self.total - 1
     self.cond.signal()
+    true
   } else {
     self.idle.push({
       conn: lease.conn_val,
@@ -183,6 +191,7 @@ async fn[Conn] Pool::release_lease(
       last_used_at_ms: now_ms,
     })
     self.cond.signal()
+    false
   }
 }
 
@@ -252,56 +261,163 @@ pub async fn[Conn] Pool::warm_up(self : Pool[Conn]) -> Unit {
 }
 
 ///|
-async fn[Conn] Pool::replenish_one(self : Pool[Conn]) -> Unit noraise {
-  if self.closed || self.config.min_idle <= 0 {
-    return
+/// 清扫空闲栈中已超过 `idle_timeout_ms` 或 `max_lifetime_ms` 的陈旧连接（覆盖 LIFO 栈底），返回已驱逐数量
+pub async fn[Conn] Pool::sweep_expired(self : Pool[Conn]) -> Int32 noraise {
+  if self.closed || self.idle.is_empty() {
+    return 0
   }
-  if self.idle.length() >= self.config.min_idle ||
-    self.total >= self.config.max_connections {
-    return
+  let now_ms = @async.now()
+  let expired_conns : Array[Conn] = []
+  let kept : Array[IdleEntry[Conn]] = Array(capacity=self.idle.length())
+  for entry in self.idle {
+    if self.is_entry_expired(entry, now_ms) {
+      expired_conns.push(entry.conn)
+    } else {
+      kept.push(entry)
+    }
+  }
+  if expired_conns.is_empty() {
+    return 0
+  }
+  self.idle.clear()
+  for entry in kept {
+    self.idle.push(entry)
+  }
+  // Protect the entire teardown loop under a single `protect_from_cancel` so sticky
+  // cancellation cannot unwind mid-loop and permanently leak remaining connections / `total` slots.
+  @async.protect_from_cancel(() => {
+    for conn in expired_conns {
+      (self.close_conn)(conn) catch {
+        _ => ()
+      }
+      self.total = self.total - 1
+      self.cond.signal()
+    }
+  }) catch {
+    _ => ()
+  }
+  expired_conns.length()
+}
+
+///|
+async fn[Conn] Pool::replenish_one(self : Pool[Conn]) -> Bool noraise {
+  if self.closed || self.config.min_idle <= 0 {
+    return false
+  }
+  let target = if self.config.min_idle > self.config.max_connections {
+    self.config.max_connections
+  } else {
+    self.config.min_idle
+  }
+  if self.idle.length() >= target || self.total >= self.config.max_connections {
+    return false
   }
   let budget_ms = if self.config.acquire_timeout_ms > 1000 {
     1000
   } else {
     self.config.acquire_timeout_ms
   }
-  // Spawn a non-shielded child task so connect timeout works even if called from a shielded cleanup path
-  @async.with_task_group(group => {
+  self.total = self.total + 1
+  let mut created = false
+  defer (if !created {
+    self.total = self.total - 1
+    self.cond.signal()
+  })
+  let conn_opt = @async.with_timeout_opt(budget_ms, () => (self.connect)()) catch {
+    _ => None
+  }
+  match conn_opt {
+    Some(conn) =>
+      if self.closed {
+        @async.protect_from_cancel(() => {
+          (self.close_conn)(conn) catch {
+            _ => ()
+          }
+        }) catch {
+          _ => ()
+        }
+        false
+      } else {
+        let now = @async.now()
+        self.idle.push({ conn, created_at_ms: now, last_used_at_ms: now, })
+        created = true
+        self.cond.signal()
+        true
+      }
+    None => false
+  }
+}
+
+///|
+/// 后台维护循环：异步响应 `release` 触发的 `min_idle` 补齐信号，并周期性清扫 LIFO 栈底过期空闲连接。
+/// 彻底脱离业务请求协程，避免慢速 TCP/TLS/SCRAM 握手阻塞 HTTP 响应返回。
+pub async fn[Conn] Pool::run_background(
+  self : Pool[Conn],
+  sweep_interval_ms~ : Int32 = 30000,
+) -> Unit {
+  let interval = if sweep_interval_ms <= 0 { 30000 } else { sweep_interval_ms }
+  let fail_backoff_ms = if interval < 200 { interval } else { 200 }
+  while !self.closed {
+    ignore(self.sweep_expired())
+    let mut replenish_failed = false
+    if !self.closed && self.config.min_idle > 0 {
+      let target = if self.config.min_idle > self.config.max_connections {
+        self.config.max_connections
+      } else {
+        self.config.min_idle
+      }
+      self.replenish_pending = false
+      while !self.closed &&
+            self.idle.length() < target &&
+            self.total < self.config.max_connections {
+        if !self.replenish_one() {
+          replenish_failed = true
+          break
+        }
+      }
+    } else {
+      self.replenish_pending = false
+    }
+    if self.closed {
+      break
+    }
+    if replenish_failed {
+      // Clear any pending flag set during failed connect and wait on `stop_cond`
+      // with bounded backoff so a down backend never causes a zero-backoff retry loop.
+      self.replenish_pending = false
+      ignore(
+        @async.with_timeout_opt(fail_backoff_ms, () => {
+          while !self.closed {
+            self.stop_cond.wait()
+          }
+        }),
+      ) catch {
+        _ => ()
+      }
+      continue
+    }
     ignore(
-      group.spawn(allow_failure=true, () => {
-        if self.closed ||
-          self.idle.length() >= self.config.min_idle ||
-          self.total >= self.config.max_connections {
-          return
-        }
-        self.total = self.total + 1
-        let mut created = false
-        defer (if !created {
-          self.total = self.total - 1
-          self.cond.signal()
-        })
-        let conn_opt = @async.with_timeout_opt(budget_ms, () => (self.connect)()) catch {
-          _ => None
-        }
-        match conn_opt {
-          Some(conn) =>
-            if self.closed {
-              (self.close_conn)(conn) catch {
-                _ => ()
-              }
-            } else {
-              let now = @async.now()
-              self.idle.push({ conn, created_at_ms: now, last_used_at_ms: now, })
-              created = true
-              self.cond.signal()
-            }
-          None => ()
+      @async.with_timeout_opt(interval, () => {
+        while !self.closed && !self.replenish_pending {
+          self.maint_cond.wait()
         }
       }),
-    )
-  }) catch {
-    _ => ()
+    ) catch {
+      _ => ()
+    }
   }
+}
+
+///|
+/// 在 `group` 中挂载后台连接池维护任务（随 `Pool::close` 或任务组取消自动退出）
+pub fn[Conn] Pool::start_background(
+  self : Pool[Conn],
+  group : @async.TaskGroup,
+  sweep_interval_ms~ : Int32 = 30000,
+) -> Unit {
+  group.spawn_bg(no_wait=true, allow_failure=true, () => {
+    self.run_background(sweep_interval_ms~)
+  })
 }
 
 ///|
@@ -365,7 +481,26 @@ pub async fn[Conn] Pool::acquire(
         }
         let healthy = match self.health_check {
           Some(check) => {
-            let hc_rem = self.remaining_ms(deadline_ms)
+            let rem_before_hc = deadline_ms - @async.now()
+            if rem_before_hc <= 0L {
+              // Caller's acquire budget expired BEFORE touching `entry.conn`:
+              // return the healthy connection back to `self.idle` instead of destroying it!
+              handed_out = true
+              if !self.closed {
+                self.idle.push(entry)
+                self.cond.signal()
+              } else {
+                self.discard_conn(entry.conn)
+              }
+              raise @codec.DataError::PoolExhausted(
+                timeout_ms=self.config.acquire_timeout_ms,
+              )
+            }
+            let hc_rem = if rem_before_hc > 2147483647L {
+              2147483647
+            } else {
+              rem_before_hc.to_int()
+            }
             let hc_res = @async.with_timeout_opt(hc_rem, () => check(entry.conn)) catch {
               _ => Some(false)
             }
@@ -461,17 +596,16 @@ pub async fn[Conn] Pool::release(
   let was_cancelled = @async.is_being_cancelled()
   let should_taint = lease.tainted || was_cancelled
   @async.protect_from_cancel(() => {
-    let now_ms = @async.now()
-    let expired = self.config.max_lifetime_ms > 0L &&
-      now_ms - lease.created_at_ms >= self.config.max_lifetime_ms
-    let evicted = should_taint || expired
-    self.release_lease(lease, tainted=should_taint)
+    let evicted = self.release_lease(lease, tainted=should_taint)
     if evicted &&
       !was_cancelled &&
       !skip_replenish &&
       !self.closed &&
       self.config.min_idle > 0 {
-      self.replenish_one()
+      // Never block business request coroutines waiting on network connect();
+      // signal the detached background maintenance loop to replenish asynchronously.
+      self.replenish_pending = true
+      self.maint_cond.signal()
     }
   }) catch {
     _ => ()
@@ -505,15 +639,19 @@ pub async fn[Conn] Pool::close(self : Pool[Conn]) -> Unit {
   }
   self.closed = true
   self.cond.broadcast()
+  self.maint_cond.broadcast()
+  self.stop_cond.broadcast()
   let to_close = self.idle.copy()
   self.idle.clear()
-  for entry in to_close {
-    @async.protect_from_cancel(() => {
+  @async.protect_from_cancel(() => {
+    for entry in to_close {
       (self.close_conn)(entry.conn) catch {
         _ => ()
       }
       self.total = self.total - 1
-    })
+    }
+  }) catch {
+    _ => ()
   }
   self.cond.broadcast()
 }

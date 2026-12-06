@@ -113,6 +113,12 @@ pub fn Db::default_context(self : Db) -> QueryContext {
 }
 
 ///|
+/// Runs background pool maintenance on the underlying `SqlDriver` (async `min_idle` replenishment & idle sweeps).
+pub async fn Db::run_background(self : Db) -> Unit {
+  self.driver.run_background()
+}
+
+///|
 fn extract_sql_op(sql : String) -> String {
   let trimmed = sql.trim()
   let sb = StringBuilder()

@@ -38,7 +38,10 @@ pub impl Schema for Base64Bytes
 pub struct CompiledSchema {
   // private fields
 }
+pub fn CompiledSchema::coerce_query_params(Self, Map[String, Array[String]]) -> @json.Json raise ValidationError
+pub fn CompiledSchema::coerce_string_map(Self, Map[String, String]) -> @json.Json raise ValidationError
 pub fn CompiledSchema::compile(SchemaNode) -> Self
+pub fn CompiledSchema::compile_cached(SchemaNode) -> Self
 pub fn CompiledSchema::normalize(Self, @json.Json) -> @json.Json
 pub fn CompiledSchema::schema(Self) -> SchemaNode
 pub fn CompiledSchema::validate(Self, @json.Json) -> Array[ValidationIssue]

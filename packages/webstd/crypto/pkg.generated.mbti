@@ -50,6 +50,12 @@ pub(all) suberror CryptoError {
 }
 
 // Types and methods
+pub struct Poly1305State {
+  // private fields
+}
+pub fn Poly1305State::Poly1305State(key~ : BytesView) -> Self raise CryptoError
+pub fn Poly1305State::finalize(Self) -> Bytes
+pub fn Poly1305State::update(Self, BytesView) -> Unit
 
 // Type aliases
 

@@ -136,28 +136,113 @@ async test "Pool enforces unified acquire_timeout_ms on slow connect and maintai
   assert_eq(slow_pool.stats().total, 0)
   slow_pool.close()
 
-  // 2. warm_up & taint eviction replenish idle up to min_idle
+  // 2. warm_up & taint eviction replenish idle asynchronously via background maintenance
+  // without blocking the business request coroutine even when connect() is slow
   let seq : Ref[Int32] = { val: 0, }
+  let slow_connect = Ref(false)
   let warm_pool : @pool.Pool[Int32] = @pool.Pool::Pool(
     config=@pool.PoolConfig::PoolConfig(
       max_connections=4,
       min_idle=2,
-      acquire_timeout_ms=200,
+      acquire_timeout_ms=500,
     ),
     connect=() => {
+      if slow_connect.val {
+        @async.sleep(120)
+      }
       seq.val += 1
       seq.val
     },
     close=_ => (),
   )
-  warm_pool.warm_up()
-  assert_eq(warm_pool.stats().idle, 2)
-  ignore(
-    warm_pool.with_conn(lease => {
-      lease.mark_tainted()
-      lease.conn()
-    }),
+  @async.with_task_group(group => {
+    warm_pool.warm_up()
+    assert_eq(warm_pool.stats().idle, 2)
+    warm_pool.start_background(group, sweep_interval_ms=50)
+    slow_connect.val = true
+    let release_start = @async.now()
+    ignore(
+      warm_pool.with_conn(lease => {
+        lease.mark_tainted()
+        lease.conn()
+      }),
+    )
+    // Business request coroutine returns immediately instead of blocking 120ms on connect()
+    assert_true(@async.now() - release_start < 60L)
+    // Background maintenance finishes replenishment up to min_idle=2
+    @async.sleep(180)
+    assert_eq(warm_pool.stats().idle, 2)
+    warm_pool.close()
+  })
+}
+
+///|
+async test "Pool sweeps expired bottom-of-stack idle connections and preserves healthy conn on pre-health-check timeout" {
+  let seq : Ref[Int32] = { val: 0, }
+  let closed : Array[Int32] = []
+  let pool : @pool.Pool[Int32] = @pool.Pool::Pool(
+    config=@pool.PoolConfig::PoolConfig(
+      max_connections=3,
+      idle_timeout_ms=30L,
+      acquire_timeout_ms=100,
+    ),
+    connect=() => {
+      seq.val += 1
+      seq.val
+    },
+    close=id => closed.push(id),
   )
-  assert_eq(warm_pool.stats().idle, 2)
-  warm_pool.close()
+  let l1 = pool.acquire()
+  let l2 = pool.acquire()
+  pool.release(l1)
+  pool.release(l2)
+  assert_eq(pool.stats().idle, 2)
+  @async.sleep(45)
+  let swept = pool.sweep_expired()
+  assert_eq(swept, 2)
+  assert_eq(pool.stats().idle, 0)
+  assert_eq(closed.length(), 2)
+  pool.close()
+
+  // Pre-health-check deadline expiration must return untouched healthy conn to idle (NOT destroy it)
+  let hc_seq : Ref[Int32] = { val: 0, }
+  let hc_closed : Array[Int32] = []
+  let hc_calls : Ref[Int32] = { val: 0, }
+  let hc_pool : @pool.Pool[Int32] = @pool.Pool::Pool(
+    config=@pool.PoolConfig::PoolConfig(
+      max_connections=1,
+      acquire_timeout_ms=25,
+    ),
+    connect=() => {
+      hc_seq.val += 1
+      hc_seq.val
+    },
+    health_check=_c => {
+      hc_calls.val += 1
+      @async.sleep(10)
+      true
+    },
+    close=id => hc_closed.push(id),
+  )
+  // Seed one healthy connection in idle, then hold it slightly longer than waiter's 25ms budget
+  let first_lease = hc_pool.acquire()
+  let mut waiter_timed_out = false
+  @async.with_task_group(group => {
+    group.spawn_bg(() => {
+      @async.sleep(35)
+      hc_pool.release(first_lease)
+    })
+    ignore(hc_pool.acquire()) catch {
+      @codec.DataError::PoolExhausted(_) => waiter_timed_out = true
+      other => abort("unexpected error: \{Repr(other)}")
+    }
+  })
+  assert_true(waiter_timed_out)
+  assert_eq(hc_closed.length(), 0)
+  assert_eq(hc_pool.stats().idle, 1)
+  // Subsequent acquire reuses the same healthy connection (id == 1)
+  let reused_id = hc_pool.with_conn(l => l.conn())
+  assert_eq(reused_id, 1)
+  assert_true(hc_calls.val >= 1)
+  hc_pool.close()
 }

@@ -288,7 +288,11 @@ async test "OtlpBatchExporter enforces max_queue_size, preserves spans on transi
   let app = @core.App::App().register_lifecycle(exporter)
   @async.with_task_group(group => {
     app.start_lifecycles(group~)
-    @async.sleep(70)
+    let mut waited = 0
+    while exporter.exported_count() < 3L && waited < 500 {
+      @async.sleep(10)
+      waited += 10
+    }
     assert_eq(exporter.exported_count(), 3L)
     assert_eq(exporter.pending_count(), 0)
 
@@ -383,4 +387,75 @@ async test "OtlpBatchExporter chunks backlog by max_batch_size and preserves in-
   exporter.flush()
   assert_eq(exporter.pending_count(), 0)
   assert_eq(exporter.exported_count(), 7L)
+}
+
+///|
+async test "OtlpBatchExporter::record never blocks business coroutines and enforces export_timeout_ms" {
+  let slow_collector = @runtime.MockHttpClient::MockHttpClient(_req => {
+    @async.sleep(300)
+    @http.Response::empty(status=200)
+  })
+  let exporter = @ciallo_otel.OtlpBatchExporter::OtlpBatchExporter(
+    endpoint="http://otel.local:4318/v1/traces",
+    resource=@ciallo_otel.ResourceInfo::ResourceInfo(service_name="nonblock"),
+    http_client=slow_collector,
+    max_batch_size=2,
+    max_queue_size=16,
+    flush_interval_ms=50,
+    retry_backoff_ms=10,
+    export_timeout_ms=40,
+  )
+  let make_span = (name : String) => @ciallo_otel.OtelSpan::{
+    trace_id: "4bf92f3577b34da6a3ce929d0e0e4736",
+    span_id: "00f067aa0ba902b7",
+    parent_span_id: None,
+    name,
+    kind: @ciallo_otel.SpanKind::Client,
+    start_time_unix_nano: 1000L,
+    end_time_unix_nano: 2000L,
+    status: @ciallo_otel.SpanStatus::Ok,
+    attributes: Map([]),
+  }
+  // Recording >= max_batch_size spans MUST return immediately (< 20ms) without awaiting slow collector
+  let t0 = @async.now()
+  exporter.record(make_span("r1"))
+  exporter.record(make_span("r2"))
+  exporter.record(make_span("r3"))
+  assert_true(@async.now() - t0 < 20L)
+  assert_eq(exporter.pending_count(), 3)
+
+  // Direct flush hits export_timeout_ms (40ms) promptly instead of hanging 300ms, preserving spans
+  let t1 = @async.now()
+  exporter.flush()
+  assert_true(@async.now() - t1 < 180L)
+  assert_eq(exporter.exported_count(), 0L)
+  assert_eq(exporter.pending_count(), 3)
+
+  // Background loop enforces backoff on collector failure (no double-flush or per-span retry storm)
+  let fail_attempts = Ref(0)
+  let down_collector = @runtime.MockHttpClient::MockHttpClient(_req => {
+    fail_attempts.val += 1
+    @http.Response::empty(status=503)
+  })
+  let bg_exporter = @ciallo_otel.OtlpBatchExporter::OtlpBatchExporter(
+    endpoint="http://otel.local:4318/v1/traces",
+    resource=@ciallo_otel.ResourceInfo::ResourceInfo(service_name="backoff"),
+    http_client=down_collector,
+    max_batch_size=2,
+    max_queue_size=16,
+    flush_interval_ms=20,
+    retry_backoff_ms=120,
+  )
+  @async.with_task_group(group => {
+    bg_exporter.start_background(group)
+    bg_exporter.record(make_span("b1"))
+    bg_exporter.record(make_span("b2"))
+    @async.sleep(30)
+    // Additional incoming spans during backoff window must NOT re-trigger failing HTTP sends
+    bg_exporter.record(make_span("b3"))
+    bg_exporter.record(make_span("b4"))
+    @async.sleep(30)
+    assert_eq(fail_attempts.val, 1)
+    @runtime.Lifecycle::on_stop(bg_exporter)
+  })
 }

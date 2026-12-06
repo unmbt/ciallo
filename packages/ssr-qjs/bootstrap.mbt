@@ -350,6 +350,8 @@ let wintertc_bootstrap_js : String =
   #|    close() {
   #|      this._closed = true;
   #|      this._pendingMessages.length = 0;
+  #|      this._onmessage = null;
+  #|      this._etListeners.clear();
   #|      this._peer = null;
   #|    }
   #|    _scheduleDeliver(data, capturedAls) {
@@ -944,20 +946,33 @@ let wintertc_bootstrap_js : String =
   #|    }
   #|    static any(signals) {
   #|      const out = new AbortSignal();
-  #|      const list = Array.from(signals || []);
+  #|      const list = Array.from(new Set(signals || []));
   #|      for (const s of list) {
   #|        if (s && s.aborted) {
   #|          out._triggerAbort(s.reason);
   #|          return out;
   #|        }
   #|      }
+  #|      const cleanups = [];
+  #|      const detachAll = () => {
+  #|        while (cleanups.length > 0) {
+  #|          const [sig, fn] = cleanups.pop();
+  #|          try {
+  #|            if (sig && typeof sig.removeEventListener === "function") {
+  #|              sig.removeEventListener("abort", fn);
+  #|            }
+  #|          } catch (_) {}
+  #|        }
+  #|      };
   #|      for (const s of list) {
+  #|        if (out.aborted) break;
   #|        if (s && typeof s.addEventListener === "function") {
-  #|          s.addEventListener(
-  #|            "abort",
-  #|            () => out._triggerAbort(s.reason),
-  #|            { once: true }
-  #|          );
+  #|          const onAbort = () => {
+  #|            detachAll();
+  #|            out._triggerAbort(s.reason);
+  #|          };
+  #|          cleanups.push([s, onAbort]);
+  #|          s.addEventListener("abort", onAbort, { once: true });
   #|        }
   #|      }
   #|      return out;

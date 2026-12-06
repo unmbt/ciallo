@@ -30,6 +30,8 @@ pub(all) struct QjsPoolOptions {
   max_memory_bytes : Int64
   max_stack_bytes : Int64
   allow_external_fetch : Bool
+  gc_interval_requests : Int32
+  max_requests_per_worker : Int32
 }
 
 ///|
@@ -74,6 +76,16 @@ fn normalize_pool_options(opts : QjsPoolOptions) -> QjsPoolOptions {
       opts.max_stack_bytes
     },
     allow_external_fetch: opts.allow_external_fetch,
+    gc_interval_requests: if opts.gc_interval_requests < 0 {
+      0
+    } else {
+      opts.gc_interval_requests
+    },
+    max_requests_per_worker: if opts.max_requests_per_worker < 0 {
+      0
+    } else {
+      opts.max_requests_per_worker
+    },
   }
 }
 
@@ -87,6 +99,8 @@ pub fn QjsPoolOptions::QjsPoolOptions(
   max_memory_bytes~ : Int64 = 67_108_864L,
   max_stack_bytes~ : Int64 = 1_048_576L,
   allow_external_fetch~ : Bool = false,
+  gc_interval_requests~ : Int32 = 32,
+  max_requests_per_worker~ : Int32 = 1000,
 ) -> QjsPoolOptions {
   normalize_pool_options({
     pool_size,
@@ -97,6 +111,8 @@ pub fn QjsPoolOptions::QjsPoolOptions(
     max_memory_bytes,
     max_stack_bytes,
     allow_external_fetch,
+    gc_interval_requests,
+    max_requests_per_worker,
   })
 }
 
@@ -1253,7 +1269,8 @@ fn QjsSsrEngine::build_streaming_body(
         Some(r) => r.destroy()
         None => ()
       }
-      if !worker.reset_request_state(req_id) {
+      if !worker.reset_request_state(req_id) ||
+        !worker.finish_request_maintenance(self.options) {
         must_taint = true
       }
     }
@@ -1440,7 +1457,8 @@ pub impl @ssr.SsrEngine for QjsSsrEngine with fn render(self, req, ctx) -> @http
       worker.abort_request_and_cancel_reader(req_id, None, "Request cancelled")
       lease.mark_tainted()
     } else if !lease.is_tainted() {
-      if !worker.reset_request_state(req_id) {
+      if !worker.reset_request_state(req_id) ||
+        !worker.finish_request_maintenance(self.options) {
         lease.mark_tainted()
       }
     }
@@ -1599,9 +1617,14 @@ pub impl @runtime.Lifecycle for QjsSsrEngine with fn run_background(self) -> Uni
       _ => ()
     }
   }
-  while true {
-    let lease = self.release_queue.get() catch { _ => break }
-    self.pool.release(lease)
+  @async.with_task_group(group => {
+    self.pool.start_background(group)
+    while true {
+      let lease = self.release_queue.get() catch { _ => break }
+      self.pool.release(lease)
+    }
+  }) catch {
+    _ => ()
   }
 }
 

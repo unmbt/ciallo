@@ -39,7 +39,11 @@ fn should_skip_entry(name : String) -> Bool {
   lower == ".ds_store" ||
   lower == "thumbs.db" ||
   lower == ".env" ||
-  lower.has_prefix(".env.")
+  lower.has_prefix(".env.") ||
+  lower.has_suffix(".js.map") ||
+  lower.has_suffix(".mjs.map") ||
+  lower.has_suffix(".cjs.map") ||
+  lower.has_suffix(".css.map")
 }
 
 ///|

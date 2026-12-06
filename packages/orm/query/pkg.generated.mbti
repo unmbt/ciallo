@@ -95,6 +95,7 @@ pub fn Db::hooks(Self) -> Array[&QueryHook]
 pub async fn Db::insert(Self, @ast.InsertAst, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
 #callsite(autofill(loc))
 pub async fn Db::insert_many(Self, table~ : String, columns~ : Array[String], rows~ : Array[Array[@unmbt/ciallo-orm/schema.SqlValue]], batch_size? : Int32, tenant_col? : String, on_conflict? : @ast.OnConflict, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
+pub async fn Db::run_background(Self) -> Unit
 pub fn Db::telemetry(Self) -> @telemetry.TelemetryConfig
 #callsite(autofill(loc))
 pub async fn[R] Db::transaction(Self, loc~ : SourceLoc, async (DbTx) -> R) -> R
