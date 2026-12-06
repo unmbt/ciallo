@@ -8,27 +8,70 @@ pub(all) struct ProviderSpec {
   line : Int32
   fn_name : String
   is_async : Bool
+  can_raise : Bool
   params : Array[(String, String)]
   labelled_params : Array[Bool]
+  optional_params : Array[Bool]
   return_type : String
 }
 
 ///|
 fn is_wire_ignored_file(path : String) -> Bool {
   path.has_suffix("_test.mbt") ||
+  path.has_suffix("_wbtest.mbt") ||
   path.has_suffix(".gen.mbt") ||
+  path.has_suffix(".schema.gen.mbt") ||
   path.has_suffix(".orm_gen.mbt") ||
   path.has_suffix(".wire_gen.mbt")
 }
 
 ///|
-fn has_provider_attr(attrs : Array[String]) -> Bool {
+fn has_provider_attr(
+  attrs : Array[String],
+  file : String,
+  line : Int32,
+) -> Bool raise GenError {
+  let mut found = false
   for a in attrs {
-    if a == "#ciallo.provider" || a.has_prefix("#ciallo.provider(") {
-      return true
+    let trimmed = a.trim().to_owned()
+    if trimmed.has_prefix("#wire.") {
+      raise GenError::InvalidSource(
+        file~,
+        line~,
+        message="unknown directive '\{trimmed}'; use #ciallo.provider for DI providers",
+      )
+    }
+    match split_ciallo_directive(trimmed) {
+      Some(("provider", args_str)) => {
+        if !args_str.trim().is_empty() {
+          raise GenError::InvalidSource(
+            file~,
+            line~,
+            message="#ciallo.provider takes no parameters, got '(\{args_str})'",
+          )
+        }
+        found = true
+      }
+      Some(("schema", _))
+      | Some(("serde", _))
+      | Some(("rename", _))
+      | Some(("string", _))
+      | Some(("int", _))
+      | Some(("number", _))
+      | Some(("array", _))
+      | Some(("sensitive", _))
+      | Some(("desc", _))
+      | Some(("description", _)) => ()
+      Some((other, _)) =>
+        raise GenError::InvalidSource(
+          file~,
+          line~,
+          message="unknown directive #ciallo.\{other}; did you mean #ciallo.provider?",
+        )
+      None => ()
     }
   }
-  false
+  found
 }
 
 ///|
@@ -49,18 +92,24 @@ pub fn parse_wire_providers(
     for item in impls {
       match item {
         @syntax.Impl::TopFuncDef(fun_decl~, ..) => {
+          let line = fun_decl.loc.start.lnum
           let attrs = collect_attr_strings(fun_decl.attrs, fun_decl.doc)
-          if !has_provider_attr(attrs) {
+          if !has_provider_attr(attrs, file, line) {
             continue
           }
-          let line = fun_decl.loc.start.lnum
           let fn_name = match fun_decl.type_name {
             Some(tn) => "\{render_long_ident(tn.name)}::\{fun_decl.name.name}"
             None => fun_decl.name.name
           }
           let is_async = fun_decl.is_async is Some(_)
+          let can_raise = match fun_decl.error_type {
+            @syntax.ErrorType::NoErrorType | @syntax.ErrorType::Noraise(..) =>
+              false
+            _ => true
+          }
           let params : Array[(String, String)] = []
           let labelled_params : Array[Bool] = []
+          let optional_params : Array[Bool] = []
           match fun_decl.decl_params {
             Some(plist) => {
               let mut cur = plist
@@ -68,19 +117,21 @@ pub fn parse_wire_providers(
                 match cur {
                   @list.List::Empty => break
                   @list.List::More(p, tail~) => {
-                    let (binder_opt, ty_opt, is_labelled) : (
+                    let (binder_opt, ty_opt, is_labelled, is_optional) : (
                       @syntax.Binder?,
                       @syntax.Type?,
                       Bool,
+                      Bool,
                     ) = match p {
                       @syntax.Parameter::Positional(binder~, ty~) =>
-                        (Some(binder), ty, false)
-                      @syntax.Parameter::Labelled(binder~, ty~)
-                      | @syntax.Parameter::Optional(binder~, ty~, ..)
+                        (Some(binder), ty, false, false)
+                      @syntax.Parameter::Labelled(binder~, ty~) =>
+                        (Some(binder), ty, true, false)
+                      @syntax.Parameter::Optional(binder~, ty~, ..)
                       | @syntax.Parameter::QuestionOptional(binder~, ty~) =>
-                        (Some(binder), ty, true)
+                        (Some(binder), ty, true, true)
                       @syntax.Parameter::DiscardPositional(..) =>
-                        (None, None, false)
+                        (None, None, false, false)
                     }
                     match binder_opt {
                       Some(binder) =>
@@ -94,6 +145,7 @@ pub fn parse_wire_providers(
                             )
                             params.push((binder.name, render_syntax_type(t)))
                             labelled_params.push(is_labelled)
+                            optional_params.push(is_optional)
                           }
                           None =>
                             raise GenError::InvalidSource(
@@ -128,8 +180,10 @@ pub fn parse_wire_providers(
             line,
             fn_name,
             is_async,
+            can_raise,
             params,
             labelled_params,
+            optional_params,
             return_type,
           })
         }
@@ -167,21 +221,34 @@ pub fn generate_wire_source(
     adj.push([])
   }
   let external_inputs : Array[(String, String)] = []
-  let seen_ext : Map[String, Bool] = Map([])
+  let seen_ext_by_name : Map[String, String] = Map([])
 
   for idx in 0..<n {
     let p = providers[idx]
-    for param in p.params {
-      let (pname, pty) = param
+    for pi in 0..<p.params.length() {
+      let (pname, pty) = p.params[pi]
+      let is_opt = pi < p.optional_params.length() && p.optional_params[pi]
       match by_type.get(pty) {
         Some(dep_idx) => {
           adj[dep_idx].push(idx)
           indegree[idx] = indegree[idx] + 1
         }
         None =>
-          if !seen_ext.contains(pty) {
-            seen_ext[pty] = true
-            external_inputs.push((pname, pty))
+          if !is_opt {
+            match seen_ext_by_name.get(pname) {
+              Some(prev_ty) =>
+                if prev_ty != pty {
+                  raise GenError::InvalidSource(
+                    file=p.file,
+                    line=p.line,
+                    message="external #ciallo.provider parameter name conflict: '\{pname}' has type '\{pty}' in '\{p.fn_name}' but was already bound as '\{prev_ty}'",
+                  )
+                }
+              None => {
+                seen_ext_by_name[pname] = pty
+                external_inputs.push((pname, pty))
+              }
+            }
           }
       }
     }
@@ -226,6 +293,7 @@ pub fn generate_wire_source(
   }
 
   let has_async = providers.iter().any(p => p.is_async)
+  let has_raise = providers.iter().any(p => p.can_raise)
   let sb = StringBuilder()
   sb.write_string("// Code generated by ciallo-gen wire. DO NOT EDIT.\n\n")
 
@@ -237,15 +305,13 @@ pub fn generate_wire_source(
   sb.write_string("}\n\n")
 
   let async_kw = if has_async { "async " } else { "" }
+  let raise_kw = if has_raise { " raise" } else { "" }
   let ext_sig = external_inputs.map(e => "\{e.0}~ : \{e.1}").join(", ")
   sb.write_string(
-    "///|\npub \{async_kw}fn \{wire_fn_name}(\{ext_sig}) -> WiredContainer {\n",
+    "///|\npub \{async_kw}fn \{wire_fn_name}(\{ext_sig}) -> WiredContainer\{raise_kw} {\n",
   )
 
   let var_of_type : Map[String, String] = Map([])
-  for ext in external_inputs {
-    var_of_type[ext.1] = ext.0
-  }
   for idx in order {
     let p = providers[idx]
     let vname = "dep_\{sanitize_mbt_field_ident(to_snake_case(p.return_type))}"
@@ -253,12 +319,23 @@ pub fn generate_wire_source(
     let call_args : Array[String] = []
     for i in 0..<p.params.length() {
       let param = p.params[i]
-      let arg_var = var_of_type.get(param.1).unwrap_or(param.0)
+      let is_opt = i < p.optional_params.length() && p.optional_params[i]
       let is_lbl = i < p.labelled_params.length() && p.labelled_params[i]
-      if is_lbl {
-        call_args.push("\{param.0}=\{arg_var}")
-      } else {
-        call_args.push(arg_var)
+      match var_of_type.get(param.1) {
+        Some(dep_var) =>
+          if is_lbl {
+            call_args.push("\{param.0}=\{dep_var}")
+          } else {
+            call_args.push(dep_var)
+          }
+        None =>
+          if !is_opt {
+            if is_lbl {
+              call_args.push("\{param.0}=\{param.0}")
+            } else {
+              call_args.push(param.0)
+            }
+          }
       }
     }
     let joined_args = call_args.join(", ")

@@ -152,6 +152,12 @@ int32_t ciallo_sqlite_stmt_is_null(CialloSqliteStmt *sh) {
 }
 
 MOONBIT_FFI_EXPORT
+int32_t ciallo_sqlite_stmt_readonly(CialloSqliteStmt *sh) {
+  if (!sh || !sh->stmt) return 1;
+  return sqlite3_stmt_readonly(sh->stmt) ? 1 : 0;
+}
+
+MOONBIT_FFI_EXPORT
 void ciallo_sqlite_finalize(CialloSqliteStmt *sh) {
   if (sh && sh->stmt) {
     sqlite3_finalize(sh->stmt);

@@ -315,6 +315,159 @@ fn pick_trusted_hop_index_js(
 }
 
 ///|
+fn is_valid_js_proxy_host(host : String) -> Bool {
+  if host.is_empty() || host.length() > 255 {
+    return false
+  }
+  for ch in host {
+    let c = ch.to_int()
+    let ok = (c >= 48 && c <= 57) ||
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      ch == '.' ||
+      ch == '-' ||
+      ch == ':' ||
+      ch == '[' ||
+      ch == ']'
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn parse_forwarded_proto_host_js(
+  header : String,
+  trusted_proxy_hops : Int32,
+) -> (String?, String?) {
+  let hops = split_quoted_delim_js(header, ',')
+  if hops.is_empty() || trusted_proxy_hops <= 0 {
+    return (None, None)
+  }
+  let idx = pick_trusted_hop_index_js(hops.length(), trusted_proxy_hops)
+  let mut proto : String? = None
+  let mut host : String? = None
+  for part in split_quoted_delim_js(hops[idx], ';') {
+    match part.find("=") {
+      Some(eq_idx) => {
+        let k = part[:eq_idx].trim().to_lower().to_owned()
+        let mut v = part[eq_idx + 1:].trim().to_owned()
+        if v.length() >= 2 && v.has_prefix("\"") && v.has_suffix("\"") {
+          v = v[1:v.length() - 1].to_owned()
+        }
+        if k == "proto" {
+          let low_p = v.to_lower()
+          if low_p == "http" || low_p == "https" {
+            proto = Some(low_p)
+          }
+        } else if k == "host" && is_valid_js_proxy_host(v) {
+          host = Some(v)
+        }
+      }
+      None => ()
+    }
+  }
+  (proto, host)
+}
+
+///|
+fn apply_js_trusted_proxy_url(
+  req : @http.Request,
+  socket_addr : String,
+  trust_proxy : Bool,
+  proxy_header_strategy : ProxyHeaderStrategy,
+  trusted_proxy_cidrs : Array[String],
+  trusted_proxy_hops : Int32,
+) -> @http.Request {
+  if !trust_proxy ||
+    trusted_proxy_hops <= 0 ||
+    !is_trusted_proxy_peer_js(socket_addr, trusted_proxy_cidrs) {
+    return req
+  }
+  let allow_forwarded = match proxy_header_strategy {
+    ForwardedOnly | ForwardedThenXForwarded => true
+    _ => false
+  }
+  let allow_x_forwarded = match proxy_header_strategy {
+    XForwardedOnly | ForwardedThenXForwarded => true
+    _ => false
+  }
+  let mut next_scheme = req.url.scheme
+  let mut next_host = req.url.host
+  let mut changed = false
+  if allow_forwarded {
+    match req.headers.get("forwarded") {
+      Some(fwd) => {
+        let (p, h) = parse_forwarded_proto_host_js(fwd, trusted_proxy_hops)
+        match p {
+          Some(proto) if proto != next_scheme => {
+            next_scheme = proto
+            changed = true
+          }
+          _ => ()
+        }
+        match h {
+          Some(host) if host != next_host => {
+            next_host = host
+            changed = true
+          }
+          _ => ()
+        }
+      }
+      None => ()
+    }
+  }
+  let blocked_by_forwarded = allow_forwarded && req.headers.has("forwarded")
+  if allow_x_forwarded && !blocked_by_forwarded {
+    match req.headers.get("x-forwarded-proto") {
+      Some(p) => {
+        let hops = split_proxy_hops_js(p)
+        if !hops.is_empty() {
+          let idx = pick_trusted_hop_index_js(hops.length(), trusted_proxy_hops)
+          let proto = hops[idx].to_lower()
+          if (proto == "https" || proto == "http") && proto != next_scheme {
+            next_scheme = proto
+            changed = true
+          }
+        }
+      }
+      None => ()
+    }
+    match req.headers.get("x-forwarded-host") {
+      Some(h) => {
+        let hops = split_proxy_hops_js(h)
+        if !hops.is_empty() {
+          let idx = pick_trusted_hop_index_js(hops.length(), trusted_proxy_hops)
+          let cand = hops[idx]
+          if is_valid_js_proxy_host(cand) && cand != next_host {
+            next_host = cand
+            changed = true
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  if !changed {
+    return req
+  }
+  let next_url_str = if req.url.raw_query.is_empty() {
+    "\{next_scheme}://\{next_host}\{req.url.path}"
+  } else {
+    "\{next_scheme}://\{next_host}\{req.url.path}?\{req.url.raw_query}"
+  }
+  @http.Request::Request(
+    meth=req.meth,
+    url=next_url_str,
+    headers=req.headers,
+    body=req.body,
+  ) catch {
+    _ => req
+  }
+}
+
+///|
 fn extract_js_client_ip(
   headers : @http.Headers,
   socket_addr : String,
@@ -461,6 +614,10 @@ pub fn to_fetch_handler(
         trusted_proxy_cidrs,
         trusted_proxy_hops,
         real_ip_header,
+      )
+      let web_req = apply_js_trusted_proxy_url(
+        web_req, socket_ip, trust_proxy, proxy_header_strategy, trusted_proxy_cidrs,
+        trusted_proxy_hops,
       )
       let ws_slot = @runtime.WsUpgradeSlot::WsUpgradeSlot()
       let env_with_ws = base_env.with_binding(

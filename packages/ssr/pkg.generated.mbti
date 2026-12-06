@@ -11,6 +11,7 @@ import {
 }
 
 // Values
+pub async fn proxy_ws_peers(&@runtime.WsPeer, &@runtime.WsPeer) -> Unit
 
 // Errors
 #non_exhaustive
@@ -28,8 +29,10 @@ pub(all) suberror SsrError {
 pub struct DevProxyEngine {
   upstream_origin : String
   client : &@runtime.HttpClient
+  ws_connector : &DevWsConnector?
 }
-pub fn DevProxyEngine::DevProxyEngine(upstream_origin~ : String, client~ : &@runtime.HttpClient) -> Self
+pub fn DevProxyEngine::DevProxyEngine(upstream_origin~ : String, client~ : &@runtime.HttpClient, ws_connector? : &DevWsConnector) -> Self
+pub fn DevProxyEngine::install_hmr_ws(Self, @core.App, path? : String) -> Unit raise @core.AppBuildError
 pub impl SsrEngine for DevProxyEngine
 
 pub struct SsrBundle {
@@ -83,6 +86,10 @@ pub fn SsrRouteRule::swr(String, ttl_secs~ : Int32, stale_while_revalidate_secs?
 // Type aliases
 
 // Traits
+pub(open) trait DevWsConnector {
+  async fn connect(Self, String, @http.Headers) -> &@runtime.WsPeer raise @runtime.RuntimeError
+}
+
 pub(open) trait SsrEngine {
   fn engine_name(Self) -> String
   async fn render(Self, @http.Request, SsrRenderContext) -> @http.Response raise SsrError

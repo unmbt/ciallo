@@ -232,7 +232,13 @@ pub(all) struct CsrfOptions {
   /// Optional HMAC-SHA256 signing secret for stateless signed CSRF tokens (`nonce.mac`).
   secret : Bytes?
   /// Optional session cookie name bound into the HMAC-SHA256 CSRF signature to defeat subdomain cookie tossing.
+  /// When `SessionBundle` is installed, automatically prefers the stable internal `Session::id()` (`_sid`)
+  /// so AEAD cookie nonce rotations on `sess.set(...)` never invalidate open tabs' CSRF tokens.
   session_cookie_name : String?
+  /// Bind signed CSRF tokens directly to `Session::id()` from `session_key` (default `false`).
+  bind_session : Bool
+  /// Trust `X-Forwarded-Proto` / `X-Forwarded-Host` when inferring the request origin behind a TLS-terminating proxy (default `false`).
+  trust_proxy : Bool
   /// Enable Layer-1 browser Fetch Metadata (`Sec-Fetch-Site`) guard (default `true`).
   use_fetch_metadata : Bool
 }
@@ -245,6 +251,8 @@ pub fn CsrfOptions::CsrfOptions(
   allowed_origins~ : Array[String] = [],
   secret? : Bytes,
   session_cookie_name? : String,
+  bind_session~ : Bool = false,
+  trust_proxy~ : Bool = false,
   use_fetch_metadata~ : Bool = true,
 ) -> CsrfOptions {
   {
@@ -254,6 +262,8 @@ pub fn CsrfOptions::CsrfOptions(
     allowed_origins,
     secret,
     session_cookie_name,
+    bind_session,
+    trust_proxy,
     use_fetch_metadata,
   }
 }
@@ -338,11 +348,63 @@ fn origin_is_allowed(
 }
 
 ///|
-fn request_origin(req : @http.Request) -> String {
-  if req.url.scheme.is_empty() || req.url.host.is_empty() {
+fn is_safe_proxy_host(host : String) -> Bool {
+  if host.is_empty() || host.length() > 255 {
+    return false
+  }
+  for ch in host {
+    let c = ch.to_int()
+    let ok = (c >= 48 && c <= 57) ||
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      ch == '.' ||
+      ch == '-' ||
+      ch == ':' ||
+      ch == '[' ||
+      ch == ']'
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn last_comma_token(raw : String) -> String {
+  match raw.rev_find(",") {
+    Some(idx) => raw[idx + 1:].trim().to_owned()
+    None => raw.trim().to_owned()
+  }
+}
+
+///|
+fn request_origin(req : @http.Request, trust_proxy~ : Bool = false) -> String {
+  let mut scheme = req.url.scheme
+  let mut host = req.url.host
+  if trust_proxy {
+    match req.headers.get("x-forwarded-proto") {
+      Some(raw_p) => {
+        let p = last_comma_token(raw_p).to_lower()
+        if p == "https" || p == "http" {
+          scheme = p
+        }
+      }
+      None => ()
+    }
+    match req.headers.get("x-forwarded-host") {
+      Some(raw_h) => {
+        let h = last_comma_token(raw_h)
+        if is_safe_proxy_host(h) {
+          host = h
+        }
+      }
+      None => ()
+    }
+  }
+  if scheme.is_empty() || host.is_empty() {
     ""
   } else {
-    "\{req.url.scheme}://\{req.url.host}"
+    "\{scheme}://\{host}"
   }
 }
 
@@ -409,7 +471,7 @@ pub impl @core.CapabilityBundle for CsrfBundle with fn install(self, app) -> Uni
         meth == @http.Method::Options {
         return None
       }
-      let req_org = request_origin(ctx.request())
+      let req_org = request_origin(ctx.request(), trust_proxy=opts.trust_proxy)
       let origin_hdr = ctx.header("origin")
 
       // Layer 1: Browser Fetch Metadata (`Sec-Fetch-Site`)
@@ -493,9 +555,24 @@ pub impl @core.CapabilityBundle for CsrfBundle with fn install(self, app) -> Uni
           }
           match opts.secret {
             Some(sec) => {
-              let sid = match opts.session_cookie_name {
-                Some(sc) => ctx.cookie(sc).unwrap_or("")
-                None => ""
+              let sid = if opts.bind_session {
+                match ctx.get(session_key) {
+                  Some(sess) => sess.peek_id().unwrap_or("")
+                  None =>
+                    match opts.session_cookie_name {
+                      Some(sc) => ctx.cookie(sc).unwrap_or("")
+                      None => ""
+                    }
+                }
+              } else {
+                match opts.session_cookie_name {
+                  Some(sc) =>
+                    match ctx.get(session_key) {
+                      Some(sess) => sess.peek_id().unwrap_or("")
+                      None => ctx.cookie(sc).unwrap_or("")
+                    }
+                  None => ""
+                }
               }
               if !verify_signed_csrf_token(
                   c_tok[:],

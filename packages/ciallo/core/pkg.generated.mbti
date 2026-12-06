@@ -137,6 +137,7 @@ pub fn Context::cookies(Self) -> Map[String, String]
 pub fn[T : @json.ToJson + @schema.Schema] Context::created(Self, T) -> @http.Response
 pub fn[T : @json.FromJson] Context::decode_json(Self, @json.Json) -> T raise HttpError
 pub fn Context::delete_cookie(Self, StringView, path? : String, domain? : String) -> Unit
+pub fn Context::detach_for_background(Self, @http.Request) -> Self
 pub fn Context::env(Self) -> @runtime.Env
 pub fn Context::exec_ctx(Self) -> @runtime.ExecutionContext
 pub fn[T] Context::get(Self, @runtime.ContextKey[T]) -> T?
@@ -159,6 +160,7 @@ pub fn Context::remove_header(Self, StringView) -> Unit
 pub fn Context::request(Self) -> @http.Request
 pub fn[T] Context::require(Self, @runtime.ContextKey[T]) -> T raise HttpError
 pub fn Context::route_pattern(Self) -> String?
+pub fn Context::run_background_cleanups(Self) -> Unit
 pub fn[T] Context::set(Self, @runtime.ContextKey[T], T) -> Unit
 pub fn Context::set_cookie(Self, @http.Cookie) -> Unit
 pub fn Context::set_header(Self, StringView, StringView) -> Unit

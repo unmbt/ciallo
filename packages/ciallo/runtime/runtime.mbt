@@ -306,6 +306,12 @@ impl KvStore with fn put_if_absent(self, key, value, ttl_sec?) -> Bool raise Run
 /// 可移植出站 HTTP 客户端抽象
 pub(open) trait HttpClient {
   async fn send(Self, req : @http.Request) -> @http.Response raise RuntimeError
+  async fn send_no_redirect(Self, req : @http.Request) -> @http.Response raise RuntimeError = _
+}
+
+///|
+impl HttpClient with fn send_no_redirect(self : Self, req : @http.Request) -> @http.Response raise RuntimeError {
+  self.send(req)
 }
 
 ///|
@@ -524,7 +530,7 @@ pub fn TraceContext::child_span(
 }
 
 ///|
-/// 跨平台真实墙钟时钟（Native / JS / Wasm 三目标开箱即用，底层复用 `@async.now()` 毫秒时间戳）
+/// 跨平台墙钟时钟（Native / JS 使用 `@async.now()`；Wasm 零私有宿主导入，默认采用单调递增安全回退时钟并在 WASI 宿主中通过 `set_wasm_clock_provider` / `install_wasi_wall_clock()` 接入 `wasi:clocks/wall-clock@0.2.0`）
 pub struct SystemClock {}
 
 ///|
@@ -534,12 +540,12 @@ pub fn SystemClock::SystemClock() -> SystemClock {
 
 ///|
 pub impl Clock for SystemClock with fn now_micros(_self) -> Int64 {
-  @async.now() * 1000L
+  system_clock_now_micros()
 }
 
 ///|
 pub impl Clock for SystemClock with fn now_ms(_self) -> Int64 {
-  @async.now()
+  system_clock_now_ms()
 }
 
 ///|

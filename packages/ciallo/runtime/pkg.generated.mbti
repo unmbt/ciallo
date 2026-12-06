@@ -10,6 +10,8 @@ import {
 // Values
 pub fn parse_traceparent(StringView) -> TraceContext?
 
+pub fn set_wasm_clock_provider(() -> Int64) -> Unit
+
 pub let ws_upgrade_slot_key : ContextKey[WsUpgradeSlot]
 
 // Errors
@@ -136,6 +138,7 @@ pub(open) trait HealthCheck {
 
 pub(open) trait HttpClient {
   async fn send(Self, @http.Request) -> @http.Response raise RuntimeError
+  async fn send_no_redirect(Self, @http.Request) -> @http.Response raise RuntimeError = _
 }
 
 pub(open) trait KvStore {

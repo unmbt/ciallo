@@ -16,12 +16,34 @@ extern "js" fn js_sqlite_open(
 ) -> @js_async.Promise[JsSqliteHandle] =
   #| async (path, readOnly, walMode, synchronous, foreignKeys, busyTimeoutMs) => {
   #|   const isMemory = !path || path === ":memory:";
-  #|   const applyPragmas = (execFn) => {
-  #|     if (busyTimeoutMs > 0) execFn(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
-  #|     if (foreignKeys) execFn("PRAGMA foreign_keys = ON;");
+  #|   const isBusyErr = (e) => {
+  #|     const code = Number(e?.errcode ?? e?.errno ?? 0);
+  #|     const msg = String(e?.message ?? "").toLowerCase();
+  #|     return code === 5 || code === 6 || msg.includes("busy") || msg.includes("locked");
+  #|   };
+  #|   const execWithBusyRetry = async (execFn, sql) => {
+  #|     const maxWait = busyTimeoutMs > 0 ? busyTimeoutMs : 500;
+  #|     const start = Date.now();
+  #|     let delay = 2;
+  #|     for (;;) {
+  #|       try {
+  #|         execFn(sql);
+  #|         return;
+  #|       } catch (e) {
+  #|         if (!isBusyErr(e) || Date.now() - start >= maxWait) throw e;
+  #|         await new Promise((r) => setTimeout(r, delay));
+  #|         delay = Math.min(delay * 2, 50);
+  #|       }
+  #|     }
+  #|   };
+  #|   const applyPragmas = async (execFn) => {
+  #|     // Always set busy_timeout = 0 so synchronous JS calls never freeze the Node/Bun event loop;
+  #|     // MoonBit drives cooperative async backoff via @async.sleep instead.
+  #|     execFn("PRAGMA busy_timeout = 0;");
+  #|     if (foreignKeys) await execWithBusyRetry(execFn, "PRAGMA foreign_keys = ON;");
   #|     if (!readOnly && !isMemory) {
-  #|       if (walMode) execFn("PRAGMA journal_mode = WAL;");
-  #|       if (synchronous) execFn(`PRAGMA synchronous = ${synchronous};`);
+  #|       if (walMode) await execWithBusyRetry(execFn, "PRAGMA journal_mode = WAL;");
+  #|       if (synchronous) await execWithBusyRetry(execFn, `PRAGMA synchronous = ${synchronous};`);
   #|     }
   #|   };
   #|   // 1. Bun runtime (bun:sqlite)
@@ -34,7 +56,7 @@ extern "js" fn js_sqlite_open(
   #|       safeIntegers: true,
   #|     });
   #|     try {
-  #|       applyPragmas((sql) => db.exec(sql));
+  #|       await applyPragmas((sql) => db.exec(sql));
   #|     } catch (e) {
   #|       try { db.close(); } catch (_) {}
   #|       throw e;
@@ -49,7 +71,7 @@ extern "js" fn js_sqlite_open(
   #|     readBigInts: true,
   #|   });
   #|   try {
-  #|     applyPragmas((sql) => db.exec(sql));
+  #|     await applyPragmas((sql) => db.exec(sql));
   #|   } catch (e) {
   #|     try { db.close(); } catch (_) {}
   #|     throw e;
@@ -102,17 +124,36 @@ extern "js" fn js_sqlite_query(
   #|   try {
   #|     const args = decodeParams(paramsJson);
   #|     const stmt = handle.db.prepare(sql);
-  #|     if (handle.kind === "node" && typeof stmt.setReadBigInts === "function") {
-  #|       stmt.setReadBigInts(true);
+  #|     try {
+  #|       if (handle.kind === "bun" && typeof stmt.values === "function") {
+  #|         const rawRows = stmt.values(...args);
+  #|         const cols = Array.isArray(stmt.columnNames) ? stmt.columnNames.map((c) => String(c)) : [];
+  #|         const rows = rawRows.map((row) => row.map(encodeVal));
+  #|         return JSON.stringify({ ok: true, mode: "array", cols, rows });
+  #|       }
+  #|       if (handle.kind === "node") {
+  #|         if (typeof stmt.setReadBigInts === "function") stmt.setReadBigInts(true);
+  #|         if (typeof stmt.setReturnArrays === "function" && typeof stmt.columns === "function") {
+  #|           stmt.setReturnArrays(true);
+  #|           const cols = stmt.columns().map((c) => String(c.name));
+  #|           const rawRows = stmt.all(...args);
+  #|           const rows = rawRows.map((row) => row.map(encodeVal));
+  #|           return JSON.stringify({ ok: true, mode: "array", cols, rows });
+  #|         }
+  #|       }
+  #|       const rawRows = stmt.all(...args);
+  #|       const rows = [];
+  #|       for (const r of rawRows) {
+  #|         const cols = Object.keys(r);
+  #|         const vals = cols.map((c) => encodeVal(r[c]));
+  #|         rows.push({ cols, vals });
+  #|       }
+  #|       return JSON.stringify({ ok: true, mode: "object", rows });
+  #|     } finally {
+  #|       if (handle.kind === "bun" && typeof stmt.finalize === "function") {
+  #|         try { stmt.finalize(); } catch (_) {}
+  #|       }
   #|     }
-  #|     const rawRows = stmt.all(...args);
-  #|     const rows = [];
-  #|     for (const r of rawRows) {
-  #|       const cols = Object.keys(r);
-  #|       const vals = cols.map((c) => encodeVal(r[c]));
-  #|       rows.push({ cols, vals });
-  #|     }
-  #|     return JSON.stringify({ ok: true, rows });
   #|   } catch (e) {
   #|     const code = Number(e?.errcode ?? e?.errno ?? 1);
   #|     return JSON.stringify({ ok: false, code: Number.isFinite(code) ? code : 1, error: String(e?.message ?? e) });
@@ -153,14 +194,20 @@ extern "js" fn js_sqlite_exec(
   #|   try {
   #|     const args = decodeParams(paramsJson);
   #|     const stmt = handle.db.prepare(sql);
-  #|     const res = stmt.run(...args);
-  #|     const changes = res?.changes ?? 0;
-  #|     const lastId = res?.lastInsertRowid ?? 0;
-  #|     return JSON.stringify({
-  #|       ok: true,
-  #|       changes: typeof changes === "bigint" ? changes.toString() : String(changes),
-  #|       last_id: typeof lastId === "bigint" ? lastId.toString() : String(lastId),
-  #|     });
+  #|     try {
+  #|       const res = stmt.run(...args);
+  #|       const changes = res?.changes ?? 0;
+  #|       const lastId = res?.lastInsertRowid ?? 0;
+  #|       return JSON.stringify({
+  #|         ok: true,
+  #|         changes: typeof changes === "bigint" ? changes.toString() : String(changes),
+  #|         last_id: typeof lastId === "bigint" ? lastId.toString() : String(lastId),
+  #|       });
+  #|     } finally {
+  #|       if (handle.kind === "bun" && typeof stmt.finalize === "function") {
+  #|         try { stmt.finalize(); } catch (_) {}
+  #|       }
+  #|     }
   #|   } catch (e) {
   #|     const code = Number(e?.errcode ?? e?.errno ?? 1);
   #|     return JSON.stringify({ ok: false, code: Number.isFinite(code) ? code : 1, error: String(e?.message ?? e) });
@@ -183,6 +230,7 @@ extern "js" fn js_sqlite_is_open(handle : JsSqliteHandle) -> Bool =
 ///|
 priv struct SqliteConn {
   handle : JsSqliteHandle
+  busy_timeout_ms : Int32
   mut closed : Bool
 }
 
@@ -288,7 +336,54 @@ async fn open_sqlite_conn(
         "failed to open JS SQLite database '\{config.path}': \{err}",
       )
   }
-  { handle, closed: false, }
+  { handle, busy_timeout_ms: config.busy_timeout_ms, closed: false, }
+}
+
+///|
+fn is_js_sqlite_busy(code : Int32, msg : String) -> Bool {
+  let primary = code & 0xFF
+  primary == 5 ||
+  primary == 6 ||
+  msg.contains("database is locked") ||
+  msg.contains("SQLITE_BUSY") ||
+  msg.contains("SQLITE_LOCKED")
+}
+
+///|
+async fn js_busy_backoff_or_timeout(
+  start_ms : Int64,
+  deadline_ms : Int64,
+  attempt : Ref[Int32],
+) -> Unit raise @codec.DataError {
+  let now = @async.now()
+  if now >= deadline_ms {
+    raise @codec.DataError::Timeout(
+      op="sqlite_busy",
+      elapsed_ms=if now > start_ms { now - start_ms } else { 0L },
+    )
+  }
+  let n = attempt.val
+  attempt.val = n + 1
+  let step_ms : Int32 = if n < 2 {
+    1
+  } else if n < 5 {
+    2
+  } else if n < 10 {
+    5
+  } else {
+    10
+  }
+  let remaining = deadline_ms - now
+  let sleep_ms = if remaining < step_ms.to_int64() {
+    remaining.to_int()
+  } else {
+    step_ms
+  }
+  if sleep_ms > 0 {
+    @async.sleep(sleep_ms)
+  } else {
+    @async.pause()
+  }
 }
 
 ///|
@@ -298,69 +393,121 @@ async fn SqliteConn::query_rows(
   params : Array[@orm_schema.SqlValue],
 ) -> Array[@orm_schema.SqlRow] raise @codec.DataError {
   @async.pause()
-  let raw = js_sqlite_query(self.handle, sql, encode_js_sqlite_params(params))
-  let parsed = @json.parse(raw) catch {
-    err =>
-      raise @codec.DataError::ProtocolError("invalid JS SQLite JSON: \{err}")
+  let start_ms = @async.now()
+  let deadline_ms = if self.busy_timeout_ms > 0 {
+    start_ms + self.busy_timeout_ms.to_int64()
+  } else {
+    start_ms
   }
-  match parsed {
-    Object(map) => {
-      if map.get("ok") != Some(Json::boolean(true)) {
-        let code = match map.get("code") {
-          Some(Number(n, ..)) => n.to_int()
-          _ => 1
+  let attempt : Ref[Int32] = { val: 0, }
+  let params_json = encode_js_sqlite_params(params)
+  for ;; {
+    if self.closed {
+      raise @codec.DataError::ConnectionFailed("sqlite connection is closed")
+    }
+    let raw = js_sqlite_query(self.handle, sql, params_json)
+    let parsed = @json.parse(raw) catch {
+      err =>
+        raise @codec.DataError::ProtocolError("invalid JS SQLite JSON: \{err}")
+    }
+    match parsed {
+      Object(map) => {
+        if map.get("ok") != Some(Json::boolean(true)) {
+          let code = match map.get("code") {
+            Some(Number(n, ..)) => n.to_int()
+            _ => 1
+          }
+          let msg = match map.get("error") {
+            Some(String(s)) => s
+            _ => "unknown SQLite query error"
+          }
+          if is_js_sqlite_busy(code, msg) {
+            js_busy_backoff_or_timeout(start_ms, deadline_ms, attempt)
+            continue
+          }
+          raise map_sqlite_error(code, msg)
         }
-        let msg = match map.get("error") {
-          Some(String(s)) => s
-          _ => "unknown SQLite query error"
-        }
-        raise map_sqlite_error(code, msg)
-      }
-      let out : Array[@orm_schema.SqlRow] = []
-      let mut shared_index : @orm_schema.ColumnIndex? = None
-      match map.get("rows") {
-        Some(Array(rows)) =>
-          for r in rows {
-            match r {
-              Object(rm) => {
-                let col_index = match shared_index {
-                  Some(ci) => ci
-                  None => {
-                    let cols : Array[String] = []
-                    match rm.get("cols") {
-                      Some(Array(cs)) =>
-                        for c in cs {
-                          match c {
-                            String(name) => cols.push(name)
-                            _ => cols.push("")
-                          }
-                        }
-                      _ => ()
-                    }
-                    let ci = @orm_schema.ColumnIndex::ColumnIndex(cols)
-                    shared_index = Some(ci)
-                    ci
-                  }
+        let out : Array[@orm_schema.SqlRow] = []
+        if map.get("mode") == Some(Json::string("array")) {
+          let cols : Array[String] = []
+          match map.get("cols") {
+            Some(Array(cs)) =>
+              for c in cs {
+                match c {
+                  String(name) => cols.push(name)
+                  _ => cols.push("")
                 }
-                let vals : Array[@orm_schema.SqlValue] = []
-                match rm.get("vals") {
-                  Some(Array(vs)) =>
+              }
+            _ => ()
+          }
+          let ci = @orm_schema.ColumnIndex::ColumnIndex(cols)
+          match map.get("rows") {
+            Some(Array(rows)) =>
+              for r in rows {
+                match r {
+                  Array(vs) => {
+                    let vals : Array[@orm_schema.SqlValue] = Array(
+                      capacity=vs.length(),
+                    )
                     for v in vs {
                       vals.push(decode_js_sqlite_val(v))
                     }
+                    out.push(@orm_schema.SqlRow::with_index(ci, vals))
+                  }
                   _ => ()
                 }
-                out.push(@orm_schema.SqlRow::with_index(col_index, vals))
               }
-              _ => ()
-            }
+            _ => ()
           }
-        _ => ()
+          return out
+        }
+        let mut shared_index : @orm_schema.ColumnIndex? = None
+        match map.get("rows") {
+          Some(Array(rows)) =>
+            for r in rows {
+              match r {
+                Object(rm) => {
+                  let col_index = match shared_index {
+                    Some(ci) => ci
+                    None => {
+                      let cols : Array[String] = []
+                      match rm.get("cols") {
+                        Some(Array(cs)) =>
+                          for c in cs {
+                            match c {
+                              String(name) => cols.push(name)
+                              _ => cols.push("")
+                            }
+                          }
+                        _ => ()
+                      }
+                      let ci = @orm_schema.ColumnIndex::ColumnIndex(cols)
+                      shared_index = Some(ci)
+                      ci
+                    }
+                  }
+                  let vals : Array[@orm_schema.SqlValue] = []
+                  match rm.get("vals") {
+                    Some(Array(vs)) =>
+                      for v in vs {
+                        vals.push(decode_js_sqlite_val(v))
+                      }
+                    _ => ()
+                  }
+                  out.push(@orm_schema.SqlRow::with_index(col_index, vals))
+                }
+                _ => ()
+              }
+            }
+          _ => ()
+        }
+        return out
       }
-      out
+      _ =>
+        raise @codec.DataError::ProtocolError(
+          "expected JSON object from SQLite",
+        )
     }
-    _ =>
-      raise @codec.DataError::ProtocolError("expected JSON object from SQLite")
   }
 }
 
@@ -371,39 +518,58 @@ async fn SqliteConn::execute(
   params : Array[@orm_schema.SqlValue],
 ) -> @driver.ExecResult raise @codec.DataError {
   @async.pause()
-  let raw = js_sqlite_exec(self.handle, sql, encode_js_sqlite_params(params))
-  let parsed = @json.parse(raw) catch {
-    err =>
-      raise @codec.DataError::ProtocolError("invalid JS SQLite JSON: \{err}")
+  let start_ms = @async.now()
+  let deadline_ms = if self.busy_timeout_ms > 0 {
+    start_ms + self.busy_timeout_ms.to_int64()
+  } else {
+    start_ms
   }
-  match parsed {
-    Object(map) => {
-      if map.get("ok") != Some(Json::boolean(true)) {
-        let code = match map.get("code") {
-          Some(Number(n, ..)) => n.to_int()
-          _ => 1
-        }
-        let msg = match map.get("error") {
-          Some(String(s)) => s
-          _ => "unknown SQLite exec error"
-        }
-        raise map_sqlite_error(code, msg)
-      }
-      let changes = match map.get("changes") {
-        Some(String(s)) => @string.parse_int64(s) catch { _ => 0L }
-        _ => 0L
-      }
-      let last_id = match map.get("last_id") {
-        Some(String(s)) => @string.parse_int64(s) catch { _ => 0L }
-        _ => 0L
-      }
-      @driver.ExecResult::ExecResult(
-        rows_affected=changes,
-        last_insert_id?=if last_id > 0L { Some(last_id) } else { None },
-      )
+  let attempt : Ref[Int32] = { val: 0, }
+  let params_json = encode_js_sqlite_params(params)
+  for ;; {
+    if self.closed {
+      raise @codec.DataError::ConnectionFailed("sqlite connection is closed")
     }
-    _ =>
-      raise @codec.DataError::ProtocolError("expected JSON object from SQLite")
+    let raw = js_sqlite_exec(self.handle, sql, params_json)
+    let parsed = @json.parse(raw) catch {
+      err =>
+        raise @codec.DataError::ProtocolError("invalid JS SQLite JSON: \{err}")
+    }
+    match parsed {
+      Object(map) => {
+        if map.get("ok") != Some(Json::boolean(true)) {
+          let code = match map.get("code") {
+            Some(Number(n, ..)) => n.to_int()
+            _ => 1
+          }
+          let msg = match map.get("error") {
+            Some(String(s)) => s
+            _ => "unknown SQLite exec error"
+          }
+          if is_js_sqlite_busy(code, msg) {
+            js_busy_backoff_or_timeout(start_ms, deadline_ms, attempt)
+            continue
+          }
+          raise map_sqlite_error(code, msg)
+        }
+        let changes = match map.get("changes") {
+          Some(String(s)) => @string.parse_int64(s) catch { _ => 0L }
+          _ => 0L
+        }
+        let last_id = match map.get("last_id") {
+          Some(String(s)) => @string.parse_int64(s) catch { _ => 0L }
+          _ => 0L
+        }
+        return @driver.ExecResult::ExecResult(
+          rows_affected=changes,
+          last_insert_id?=if last_id > 0L { Some(last_id) } else { None },
+        )
+      }
+      _ =>
+        raise @codec.DataError::ProtocolError(
+          "expected JSON object from SQLite",
+        )
+    }
   }
 }
 

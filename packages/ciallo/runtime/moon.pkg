@@ -7,4 +7,8 @@ supported_targets = "-all+native+js+wasm"
 
 options(
   "allow-experimental-packages": [ "moonbitlang/core/async" ],
+  targets: {
+    "clock_native_js.mbt": [ "native", "js" ],
+    "clock_wasm.mbt": [ "wasm" ],
+  },
 )

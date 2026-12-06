@@ -142,12 +142,14 @@ pub fn PgConfig::from_url(dsn : StringView) -> PgConfig raise @codec.DataError {
   }
   let mut ssl_mode = SslMode::Prefer
   let mut application_name = "ciallo-driver-pg"
+  let mut statement_cache_size : Int32 = 256
+  let mut connect_timeout_ms : Int32 = 10_000
   if !query_str.is_empty() {
     for pair in query_str.split("&") {
       let s = pair.to_owned()
       match s.find("=") {
         Some(idx) => {
-          let k = s[:idx].to_owned()
+          let k = s[:idx].to_lower().to_owned()
           let v = @url.percent_decode(s[idx + 1:]) catch {
             _ => s[idx + 1:].to_owned()
           }
@@ -160,6 +162,38 @@ pub fn PgConfig::from_url(dsn : StringView) -> PgConfig raise @codec.DataError {
             }
           } else if k == "application_name" {
             application_name = v
+          } else if k == "statement_cache_size" {
+            let parsed = @string.parse_int(v.trim()) catch {
+              _ =>
+                raise @codec.DataError::ConnectionFailed(
+                  "invalid PostgreSQL statement_cache_size in URL: '\{v}'",
+                )
+            }
+            statement_cache_size = if parsed < 0 { 0 } else { parsed }
+          } else if k == "pgbouncer" {
+            let low = v.trim().to_lower()
+            if low == "true" || low == "1" || low == "yes" {
+              statement_cache_size = 0
+            }
+          } else if k == "prepare_statements" || k == "prepare" {
+            let low = v.trim().to_lower()
+            if low == "false" || low == "0" || low == "no" {
+              statement_cache_size = 0
+            }
+          } else if k == "connect_timeout" {
+            let secs = @string.parse_int(v.trim()) catch {
+              _ =>
+                raise @codec.DataError::ConnectionFailed(
+                  "invalid PostgreSQL connect_timeout in URL: '\{v}'",
+                )
+            }
+            if secs > 0 {
+              connect_timeout_ms = if secs > 2_000_000 {
+                2_000_000_000
+              } else {
+                secs * 1000
+              }
+            }
           }
         }
         None => ()
@@ -173,6 +207,8 @@ pub fn PgConfig::from_url(dsn : StringView) -> PgConfig raise @codec.DataError {
     password~,
     database~,
     ssl_mode~,
+    connect_timeout_ms~,
+    statement_cache_size~,
     application_name~,
   )
 }

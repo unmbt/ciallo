@@ -6,6 +6,28 @@
 priv struct CachedStmt {
   name : String
   fields : Array[@proto.FieldDesc]
+  col_index : @orm_schema.ColumnIndex?
+}
+
+///|
+fn StmtLruCache::evict(self : StmtLruCache, sql : String) -> Unit {
+  self.entries.remove(sql)
+  let mut idx = -1
+  for i in 0..<self.order.length() {
+    if self.order[i] == sql {
+      idx = i
+      break
+    }
+  }
+  if idx >= 0 {
+    ignore(self.order.remove(idx))
+  }
+}
+
+///|
+fn StmtLruCache::clear(self : StmtLruCache) -> Unit {
+  self.entries.clear()
+  self.order.clear()
 }
 
 ///|
@@ -273,6 +295,7 @@ pub async fn PgConnection::run_extended(
   self : PgConnection,
   sql : String,
   params : Array[@orm_schema.SqlValue],
+  retry_allowed~ : Bool = true,
 ) -> (Array[@orm_schema.SqlRow], Int64) raise @codec.DataError {
   if self.closed {
     raise @codec.DataError::ConnectionFailed("PostgreSQL connection is closed")
@@ -286,12 +309,14 @@ pub async fn PgConnection::run_extended(
   let cached = self.stmt_cache.get(sql)
   let frames : Array[Bytes] = []
   let mut active_fields : Array[@proto.FieldDesc] = []
+  let mut active_col_index : @orm_schema.ColumnIndex? = None
   let mut preparing_name : String? = None
   let mut cache_hit = false
   match cached {
     Some(entry) => {
       cache_hit = true
       active_fields = entry.fields
+      active_col_index = entry.col_index
       frames.push(
         @proto.encode_bind(
           portal_name="",
@@ -332,9 +357,9 @@ pub async fn PgConnection::run_extended(
   let rows : Array[@orm_schema.SqlRow] = []
   let mut rows_affected = 0L
   let mut first_err : @codec.DataError? = None
+  let mut first_sqlstate : String? = None
   let mut saw_parse_complete = false
   let mut saw_row_desc = false
-  let mut active_col_index : @orm_schema.ColumnIndex? = None
   for ;; {
     match self.recv_message() {
       @proto.BackendMessage::ParseComplete => saw_parse_complete = true
@@ -387,6 +412,7 @@ pub async fn PgConnection::run_extended(
       @proto.BackendMessage::NoticeResponse(_) => ()
       @proto.BackendMessage::ErrorResponse(err) =>
         if first_err is None {
+          first_sqlstate = Some(err.code)
           first_err = Some(@proto.map_pg_error(err))
         }
       @proto.BackendMessage::ReadyForQuery(status~) => {
@@ -401,7 +427,13 @@ pub async fn PgConnection::run_extended(
     match preparing_name {
       Some(name) =>
         if saw_row_desc {
-          ignore(self.stmt_cache.put(sql, { name, fields: active_fields, }))
+          ignore(
+            self.stmt_cache.put(sql, {
+              name,
+              fields: active_fields,
+              col_index: active_col_index,
+            }),
+          )
         } else if saw_parse_complete {
           // Parse succeeded on server before Bind/Describe failed; close statement so it does not leak.
           let cleanup = concat_frames([
@@ -428,6 +460,51 @@ pub async fn PgConnection::run_extended(
           }
         }
       None => ()
+    }
+  } else if retry_allowed {
+    // Evict stale prepared statement on 26000 (invalid_sql_statement_name, e.g. PgBouncer session swap)
+    // or 0A000 (cached plan must not change result type after DDL), and retry once if outside aborted tx.
+    match first_sqlstate {
+      Some("26000") => {
+        self.stmt_cache.clear()
+        if self.tx_status == b'I' && self.wire_synced {
+          return self.run_extended(sql, params, retry_allowed=false)
+        }
+      }
+      Some("0A000") => {
+        let evicted_name = match self.stmt_cache.get(sql) {
+          Some(entry) => Some(entry.name)
+          None => None
+        }
+        self.stmt_cache.evict(sql)
+        if self.tx_status == b'I' && self.wire_synced {
+          match evicted_name {
+            Some(name) if !name.is_empty() => {
+              // Close the invalidated named prepared statement on the PG backend before re-preparing
+              self.wire_synced = false
+              self.transport.write_all(
+                concat_frames([
+                  @proto.encode_close(target=b'S', name~),
+                  @proto.encode_sync(),
+                ]),
+              )
+              for ;; {
+                match self.recv_message() {
+                  @proto.BackendMessage::ReadyForQuery(status~) => {
+                    self.tx_status = status
+                    self.wire_synced = true
+                    break
+                  }
+                  _ => ()
+                }
+              }
+            }
+            _ => ()
+          }
+          return self.run_extended(sql, params, retry_allowed=false)
+        }
+      }
+      _ => ()
     }
   }
   match first_err {

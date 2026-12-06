@@ -47,13 +47,19 @@ extern "js" fn js_fetch_request(
   has_body : Bool,
   body_bytes : Bytes,
   ctrl : JsAbortController,
+  follow_redirects : Bool,
 ) -> @js_async.Promise[JsResponse] =
-  #| (url, method, headersFlat, hasBody, bodyBytes, ctrl) => {
+  #| (url, method, headersFlat, hasBody, bodyBytes, ctrl, followRedirects) => {
   #|   const headers = new Headers();
   #|   for (let i = 0; i + 1 < headersFlat.length; i += 2) {
   #|     headers.append(headersFlat[i], headersFlat[i + 1]);
   #|   }
-  #|   const init = { method, headers, signal: ctrl.signal };
+  #|   const init = {
+  #|     method,
+  #|     headers,
+  #|     signal: ctrl.signal,
+  #|     redirect: followRedirects ? "follow" : "manual",
+  #|   };
   #|   if (hasBody && method !== "GET" && method !== "HEAD") {
   #|     init.body = bodyBytes;
   #|   }
@@ -100,16 +106,24 @@ fn is_js_streaming_ct(ct : String) -> Bool {
 /// JavaScript / Edge outbound HTTP client implementing `@runtime.HttpClient`.
 pub struct FetchHttpClient {
   priv timeout_ms : Int32
+  priv follow_redirects : Bool
 }
 
 ///|
 /// Creates a Fetch-based `@runtime.HttpClient` with `AbortController` timeout & cancellation support.
-pub fn fetch_http_client(timeout_ms~ : Int32 = 30_000) -> FetchHttpClient {
-  { timeout_ms, }
+pub fn fetch_http_client(
+  timeout_ms~ : Int32 = 30_000,
+  follow_redirects~ : Bool = true,
+) -> FetchHttpClient {
+  { timeout_ms, follow_redirects, }
 }
 
 ///|
-pub impl @runtime.HttpClient for FetchHttpClient with fn send(self, req) -> @http.Response raise @runtime.RuntimeError {
+async fn FetchHttpClient::send_impl(
+  self : FetchHttpClient,
+  req : @http.Request,
+  follow_redirects : Bool,
+) -> @http.Response raise @runtime.RuntimeError {
   let pairs : Array[String] = []
   for pair in req.headers.entries() {
     pairs.push(pair.0)
@@ -147,6 +161,7 @@ pub impl @runtime.HttpClient for FetchHttpClient with fn send(self, req) -> @htt
     has_body,
     body_bytes,
     ctrl,
+    follow_redirects,
   ).wait() catch {
     err => {
       let msg = err.to_string()
@@ -203,4 +218,17 @@ pub impl @runtime.HttpClient for FetchHttpClient with fn send(self, req) -> @htt
     @http.Body::Bytes(out_bytes)
   }
   @http.Response::Response(status~, headers=resp_headers, body~)
+}
+
+///|
+pub impl @runtime.HttpClient for FetchHttpClient with fn send(self, req) -> @http.Response raise @runtime.RuntimeError {
+  self.send_impl(req, self.follow_redirects)
+}
+
+///|
+pub impl @runtime.HttpClient for FetchHttpClient with fn send_no_redirect(
+  self,
+  req,
+) -> @http.Response raise @runtime.RuntimeError {
+  self.send_impl(req, false)
 }

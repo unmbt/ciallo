@@ -554,6 +554,7 @@ async fn NativeHttpClient::send_once(
 async fn NativeHttpClient::execute(
   self : NativeHttpClient,
   req : @http.Request,
+  max_redirects~ : Int32 = self.max_redirects,
 ) -> @http.Response raise @runtime.RuntimeError {
   let mut cur_meth = req.meth
   let mut cur_url = req.url.to_string()
@@ -595,7 +596,7 @@ async fn NativeHttpClient::execute(
       )
     let can_follow_body = cur_stream is None || switches_to_get
     if is_redirect_status(resp_hdr.code) &&
-      redirects_done < self.max_redirects &&
+      redirects_done < max_redirects &&
       can_follow_body {
       match resp_headers.get("location") {
         Some(loc) if !loc.is_empty() => {
@@ -757,9 +758,15 @@ async fn NativeHttpClient::execute(
 }
 
 ///|
-pub impl @runtime.HttpClient for NativeHttpClient with fn send(self, req) -> @http.Response raise @runtime.RuntimeError {
+async fn NativeHttpClient::send_with_limit(
+  self : NativeHttpClient,
+  req : @http.Request,
+  max_redirects : Int32,
+) -> @http.Response raise @runtime.RuntimeError {
   if self.timeout_ms > 0 {
-    let opt = @async.with_timeout_opt(self.timeout_ms, () => self.execute(req)) catch {
+    let opt = @async.with_timeout_opt(self.timeout_ms, () => {
+      self.execute(req, max_redirects~)
+    }) catch {
       @runtime.RuntimeError::Unavailable(_) as e => raise e
       @runtime.RuntimeError::IoFailure(_) as e => raise e
       @runtime.RuntimeError::Timeout(_) as e => raise e
@@ -773,6 +780,19 @@ pub impl @runtime.HttpClient for NativeHttpClient with fn send(self, req) -> @ht
         )
     }
   } else {
-    self.execute(req)
+    self.execute(req, max_redirects~)
   }
+}
+
+///|
+pub impl @runtime.HttpClient for NativeHttpClient with fn send(self, req) -> @http.Response raise @runtime.RuntimeError {
+  self.send_with_limit(req, self.max_redirects)
+}
+
+///|
+pub impl @runtime.HttpClient for NativeHttpClient with fn send_no_redirect(
+  self,
+  req,
+) -> @http.Response raise @runtime.RuntimeError {
+  self.send_with_limit(req, 0)
 }

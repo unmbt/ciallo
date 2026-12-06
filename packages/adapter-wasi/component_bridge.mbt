@@ -49,7 +49,38 @@ pub(open) trait WasiStreamHost {
   fn drop_pollable(Self, pollable : WasiHandle) -> Unit
   fn drop_output_stream(Self, stream : WasiHandle) -> Unit
   fn outgoing_body_finish(Self, body : WasiHandle) -> Unit raise WasiErrorCode
+  fn drop_incoming_request(Self, req : WasiHandle) -> Unit = _
+  fn drop_incoming_body(Self, body : WasiHandle) -> Unit = _
+  fn drop_outgoing_response(Self, resp : WasiHandle) -> Unit = _
+  fn drop_outgoing_body(Self, body : WasiHandle) -> Unit = _
 }
+
+///|
+impl WasiStreamHost with fn drop_incoming_request(_self, _req) -> Unit {
+  ()
+}
+
+///|
+impl WasiStreamHost with fn drop_incoming_body(_self, _body) -> Unit {
+  ()
+}
+
+///|
+impl WasiStreamHost with fn drop_outgoing_response(_self, _resp) -> Unit {
+  ()
+}
+
+///|
+impl WasiStreamHost with fn drop_outgoing_body(_self, _body) -> Unit {
+  ()
+}
+
+///|
+/// Per `wasi:io/streams@0.2.0`, `output-stream.blocking-write-and-flush` traps if `contents.length() > 4096`.
+const MAX_WASI_BLOCKING_WRITE_BYTES : Int64 = 4096L
+
+///|
+const MAX_WASI_ZERO_BUDGET_POLLS : Int32 = 64
 
 ///|
 fn write_chunked_to_wasi_stream(
@@ -61,18 +92,25 @@ fn write_chunked_to_wasi_stream(
   let total = data.length()
   while offset < total {
     let mut budget = host.output_stream_check_write(out_stream)
-    if budget <= 0L {
-      let pollable = host.output_stream_subscribe(out_stream)
-      host.pollable_block(pollable)
-      host.drop_pollable(pollable)
-      budget = host.output_stream_check_write(out_stream)
-      if budget <= 0L {
-        budget = 4096L
+    let mut zero_polls : Int32 = 0
+    while budget <= 0L {
+      if zero_polls >= MAX_WASI_ZERO_BUDGET_POLLS {
+        raise WasiErrorCode::HttpProtocolError
       }
+      let pollable = host.output_stream_subscribe(out_stream)
+      defer host.drop_pollable(pollable)
+      host.pollable_block(pollable)
+      budget = host.output_stream_check_write(out_stream)
+      zero_polls = zero_polls + 1
+    }
+    let capped_budget = if budget > MAX_WASI_BLOCKING_WRITE_BYTES {
+      MAX_WASI_BLOCKING_WRITE_BYTES
+    } else {
+      budget
     }
     let remaining = (total - offset).to_int64()
-    let to_write = if budget < remaining {
-      budget.to_int()
+    let to_write = if capped_budget < remaining {
+      capped_budget.to_int()
     } else {
       total - offset
     }
@@ -80,6 +118,14 @@ fn write_chunked_to_wasi_stream(
     host.output_stream_blocking_write_and_flush(out_stream, data[offset:end])
     offset = end
   }
+}
+
+///|
+fn is_empty_body_status(status : Int32) -> Bool {
+  (status >= 100 && status < 200) ||
+  status == 204 ||
+  status == 205 ||
+  status == 304
 }
 
 ///|
@@ -94,30 +140,54 @@ pub async fn handle_wasi_component_request(
   read_chunk_bytes~ : Int64 = 16384L,
 ) -> Unit {
   ignore(app.freeze())
+  defer host.drop_incoming_request(incoming_req)
   let outparam_set = Ref(false)
   try {
     let meth = wasi_method_to_webstd(host.request_method(incoming_req))
     let scheme = host.request_scheme(incoming_req)
-    let authority = host.request_authority(incoming_req)
+    let raw_authority = host.request_authority(incoming_req)
     let raw_path = host.request_path_with_query(incoming_req)
     let path = if raw_path.has_prefix("/") { raw_path } else { "/\{raw_path}" }
-    let full_url = "\{scheme.as_str()}://\{authority}\{path}"
     let wasi_headers = host.request_headers(incoming_req)
     let headers = @http.Headers::Headers()
     for pair in wasi_headers.entries {
       let val = @utf8.decode(pair.1[:]) catch { _ => "" }
       headers.append(pair.0, val)
     }
+    let authority = if !raw_authority.is_empty() {
+      raw_authority
+    } else {
+      match headers.get("host") {
+        Some(h) if !h.is_empty() => h
+        _ => "localhost"
+      }
+    }
+    let full_url = "\{scheme.as_str()}://\{authority}\{path}"
 
     let in_body_handle = host.request_consume_body(incoming_req)
-    let in_stream_handle = host.incoming_body_stream(in_body_handle)
-    let in_closed = Ref(false)
+    let in_body_dropped = Ref(false)
+    let in_stream_opt : Ref[WasiHandle?] = Ref(None)
     let close_input_once = () => {
-      if !in_closed.val {
-        in_closed.val = true
-        host.drop_input_stream(in_stream_handle)
-        host.incoming_body_finish(in_body_handle)
+      if !in_body_dropped.val {
+        in_body_dropped.val = true
+        match in_stream_opt.val {
+          Some(stream_h) => {
+            in_stream_opt.val = None
+            host.drop_input_stream(stream_h)
+            host.incoming_body_finish(in_body_handle)
+          }
+          None => host.drop_incoming_body(in_body_handle)
+        }
       }
+    }
+    defer close_input_once()
+    let in_stream_handle = host.incoming_body_stream(in_body_handle)
+    in_stream_opt.val = Some(in_stream_handle)
+
+    let eff_read_chunk = if read_chunk_bytes <= 0L {
+      16384L
+    } else {
+      read_chunk_bytes
     }
     let req_body : @http.Body = if meth == @http.Method::Get ||
       meth == @http.Method::Head {
@@ -127,21 +197,27 @@ pub async fn handle_wasi_component_request(
       @http.Body::Stream(
         @http.ByteStream::ByteStream(
           next_chunk=() => {
-            if in_closed.val {
+            if in_body_dropped.val {
               return None
             }
-            match
-              host.input_stream_blocking_read(
-                in_stream_handle, read_chunk_bytes,
-              ) {
-              WasiStreamRead::Chunk(bytes) => Some(bytes)
-              WasiStreamRead::Closed => {
-                close_input_once()
-                None
-              }
-              WasiStreamRead::.. => {
-                close_input_once()
-                None
+            for ;; {
+              errdefer close_input_once()
+              let read_res = host.input_stream_blocking_read(
+                in_stream_handle, eff_read_chunk,
+              )
+              match read_res {
+                WasiStreamRead::Chunk(bytes) =>
+                  if !bytes.is_empty() {
+                    return Some(bytes)
+                  }
+                WasiStreamRead::Closed => {
+                  close_input_once()
+                  return None
+                }
+                WasiStreamRead::.. => {
+                  close_input_once()
+                  return None
+                }
               }
             }
           },
@@ -156,22 +232,37 @@ pub async fn handle_wasi_component_request(
       headers~,
       body=req_body,
     ) catch {
-      _ => {
-        close_input_once()
-        raise WasiErrorCode::HttpRequestUriInvalid
-      }
+      _ => raise WasiErrorCode::HttpRequestUriInvalid
     }
     let exec_ctx = @runtime.ExecutionContext::ExecutionContext()
     let resp = app.fetch(web_req, env~, exec_ctx~) catch {
-      err => {
-        close_input_once()
-        raise WasiErrorCode::InternalError(err.to_string())
+      err => raise WasiErrorCode::InternalError(err.to_string())
+    }
+    let resp_stream_closed = Ref(false)
+    let close_resp_stream_once = (reason : String) => {
+      if !resp_stream_closed.val {
+        resp_stream_closed.val = true
+        match resp.body {
+          @http.Body::Stream(stream) => (stream.cancel)(reason)
+          _ => ()
+        }
       }
     }
-    close_input_once()
+    defer close_resp_stream_once("wasi_stream_closed")
+    if !wasi_status_is_valid(resp.status) {
+      raise WasiErrorCode::InternalError("invalid HTTP status: \{resp.status}")
+    }
 
     let out_fields = WasiFields::WasiFields()
     for pair in resp.headers.entries() {
+      let low = pair.0.to_lower()
+      if low == "connection" ||
+        low == "keep-alive" ||
+        low == "transfer-encoding" ||
+        low == "upgrade" ||
+        low == "proxy-connection" {
+        continue
+      }
       out_fields.append_str(pair.0, pair.1)
     }
     for c in resp.cookies {
@@ -182,9 +273,18 @@ pub async fn handle_wasi_component_request(
     }
 
     let out_resp_handle = host.new_outgoing_response(resp.status, out_fields)
+    let out_resp_owned = Ref(true)
+    defer (if out_resp_owned.val {
+      host.drop_outgoing_response(out_resp_handle)
+    })
     let out_body_handle = host.outgoing_response_body(out_resp_handle)
+    let out_body_finished = Ref(false)
+    defer (if !out_body_finished.val {
+      host.drop_outgoing_body(out_body_handle)
+    })
     // Publish response headers before streaming body so SSE / chunked clients receive headers immediately
     host.response_outparam_set_ok(response_out, out_resp_handle)
+    out_resp_owned.val = false
     outparam_set.val = true
 
     let out_stream = host.outgoing_body_write(out_body_handle)
@@ -196,31 +296,41 @@ pub async fn handle_wasi_component_request(
       }
     }
     defer drop_out_stream()
-    match resp.body {
-      @http.Body::Empty => ()
-      @http.Body::Text(s) =>
-        if !s.is_empty() {
-          write_chunked_to_wasi_stream(host, out_stream, @utf8.encode(s)[:])
-        }
-      @http.Body::Bytes(b) =>
-        if !b.is_empty() {
-          write_chunked_to_wasi_stream(host, out_stream, b[:])
-        }
-      @http.Body::Stream(stream) => {
-        defer (stream.cancel)("wasi_stream_closed")
-        for ;; {
-          match ((stream.next_chunk)() catch { _ => None }) {
-            Some(chunk) =>
-              if !chunk.is_empty() {
-                write_chunked_to_wasi_stream(host, out_stream, chunk[:])
-              }
-            None => break
+    let suppress_body = meth == @http.Method::Head ||
+      is_empty_body_status(resp.status)
+    if suppress_body {
+      close_resp_stream_once("wasi_empty_body_status")
+    } else {
+      match resp.body {
+        @http.Body::Empty => ()
+        @http.Body::Text(s) =>
+          if !s.is_empty() {
+            write_chunked_to_wasi_stream(host, out_stream, @utf8.encode(s)[:])
           }
-        }
+        @http.Body::Bytes(b) =>
+          if !b.is_empty() {
+            write_chunked_to_wasi_stream(host, out_stream, b[:])
+          }
+        @http.Body::Stream(stream) =>
+          for ;; {
+            let next = (stream.next_chunk)() catch {
+              err => raise WasiErrorCode::InternalError(err.to_string())
+            }
+            match next {
+              Some(chunk) =>
+                if !chunk.is_empty() {
+                  write_chunked_to_wasi_stream(host, out_stream, chunk[:])
+                }
+              None => break
+            }
+          }
       }
     }
+    close_resp_stream_once("wasi_stream_closed")
     drop_out_stream()
     host.outgoing_body_finish(out_body_handle)
+    out_body_finished.val = true
+    close_input_once()
     exec_ctx.drain_background() catch {
       _ => ()
     }

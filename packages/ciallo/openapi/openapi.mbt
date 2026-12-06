@@ -410,25 +410,59 @@ fn convert_schema(
           ),
         ]),
       )
-    Ref(r) => {
-      let ref_path = "#/components/schemas/\{r.id}"
-      match components {
-        Some(comp_map) =>
-          if !comp_map.contains(r.id) && !visiting.contains(r.id) {
-            visiting[r.id] = true
-            let resolved_json = convert_schema(
-              r.resolve(),
-              components,
-              visiting,
-            )
-            comp_map[r.id] = resolved_json
-          }
-        None => ()
-      }
-      Json::object(Map([("$ref", Json::string(ref_path))]))
-    }
+    Ref(r) => convert_schema_ref(r, components, visiting)
     @schema.SchemaNode::.. => Json::empty_object()
   }
+}
+
+///|
+fn sanitize_component_key(raw : String) -> String {
+  let sb = StringBuilder()
+  let mut last_was_sep = false
+  for ch in raw {
+    let code = ch.to_int()
+    let valid = (code >= 48 && code <= 57) ||
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) ||
+      ch == '.' ||
+      ch == '_' ||
+      ch == '-'
+    if valid {
+      sb.write_char(ch)
+      last_was_sep = false
+    } else if !last_was_sep && !sb.is_empty() {
+      sb.write_char('_')
+      last_was_sep = true
+    }
+  }
+  let res = sb.to_string()
+  if last_was_sep && res.has_suffix("_") && res.length() > 1 {
+    res[:res.length() - 1].to_owned()
+  } else if res.is_empty() {
+    "Schema"
+  } else {
+    res
+  }
+}
+
+///|
+fn convert_schema_ref(
+  r : @schema.SchemaRef,
+  components : Map[String, Json]?,
+  visiting : Map[String, Bool],
+) -> Json {
+  let comp_key = sanitize_component_key(r.id)
+  let ref_path = "#/components/schemas/\{comp_key}"
+  match components {
+    Some(comp_map) =>
+      if !comp_map.contains(comp_key) && !visiting.contains(comp_key) {
+        visiting[comp_key] = true
+        let resolved_json = convert_schema(r.resolve(), components, visiting)
+        comp_map[comp_key] = resolved_json
+      }
+    None => ()
+  }
+  Json::object(Map([("$ref", Json::string(ref_path))]))
 }
 
 ///|

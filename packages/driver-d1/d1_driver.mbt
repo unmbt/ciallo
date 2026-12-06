@@ -32,17 +32,58 @@ extern "js" fn js_d1_query(
   #|       return p.v;
   #|     });
   #|   };
-  #|   const stringifySafe = (obj) => JSON.stringify(obj, (_k, val) => (
-  #|     typeof val === "bigint" ? { __ciallo_i64__: val.toString() } : val
-  #|   ));
+  #|   const encodeBytesB64 = (u8) => {
+  #|     let bin = "";
+  #|     for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+  #|     return btoa(bin);
+  #|   };
+  #|   const normalizeCell = (val) => {
+  #|     if (val === null || val === undefined) return null;
+  #|     if (typeof val === "bigint") return { __ciallo_i64__: val.toString() };
+  #|     if (val instanceof Uint8Array) return { __ciallo_bytes__: encodeBytesB64(val) };
+  #|     if (val instanceof ArrayBuffer) return { __ciallo_bytes__: encodeBytesB64(new Uint8Array(val)) };
+  #|     if (Array.isArray(val)) {
+  #|       let allBytes = true;
+  #|       for (let i = 0; i < val.length; i++) {
+  #|         const x = val[i];
+  #|         if (typeof x !== "number" || !Number.isInteger(x) || x < 0 || x > 255) {
+  #|           allBytes = false;
+  #|           break;
+  #|         }
+  #|       }
+  #|       if (allBytes) return { __ciallo_bytes__: encodeBytesB64(new Uint8Array(val)) };
+  #|     }
+  #|     return val;
+  #|   };
   #|   return (async () => {
   #|     try {
   #|       const args = decodeParams(paramsJson);
   #|       let stmt = db.prepare(sql);
   #|       if (args.length > 0) stmt = stmt.bind(...args);
+  #|       if (typeof stmt.raw === "function") {
+  #|         const rawRows = await stmt.raw({ columnNames: true });
+  #|         if (!Array.isArray(rawRows) || rawRows.length === 0) {
+  #|           return JSON.stringify({ ok: true, mode: "raw", cols: [], rows: [] });
+  #|         }
+  #|         const cols = Array.isArray(rawRows[0]) ? rawRows[0].map((c) => String(c)) : [];
+  #|         const rows = [];
+  #|         for (let r = 1; r < rawRows.length; r++) {
+  #|           const row = Array.isArray(rawRows[r]) ? rawRows[r] : [];
+  #|           rows.push(row.map(normalizeCell));
+  #|         }
+  #|         return JSON.stringify({ ok: true, mode: "raw", cols, rows });
+  #|       }
   #|       const res = await stmt.all();
-  #|       const rows = Array.isArray(res?.results) ? res.results : [];
-  #|       return stringifySafe({ ok: true, results: rows });
+  #|       if (res && res.success === false) {
+  #|         return JSON.stringify({ ok: false, error: String(res.error ?? "D1 query failed") });
+  #|       }
+  #|       const rows = Array.isArray(res?.results) ? res.results.map((r) => {
+  #|         if (!r || typeof r !== "object") return r;
+  #|         const out = {};
+  #|         for (const [k, v] of Object.entries(r)) out[k] = normalizeCell(v);
+  #|         return out;
+  #|       }) : [];
+  #|       return JSON.stringify({ ok: true, mode: "all", results: rows });
   #|     } catch (e) {
   #|       return JSON.stringify({ ok: false, error: String(e?.message ?? e) });
   #|     }
@@ -84,6 +125,9 @@ extern "js" fn js_d1_exec(
   #|       let stmt = db.prepare(sql);
   #|       if (args.length > 0) stmt = stmt.bind(...args);
   #|       const res = await stmt.run();
+  #|       if (res && res.success === false) {
+  #|         return JSON.stringify({ ok: false, error: String(res.error ?? "D1 exec failed") });
+  #|       }
   #|       const changes = res?.meta?.changes ?? 0;
   #|       const lastRowId = res?.meta?.last_row_id ?? null;
   #|       return JSON.stringify({
@@ -224,10 +268,13 @@ fn encode_batch_json(
 
 ///|
 fn map_d1_error(msg : String) -> @codec.DataError {
-  if msg.contains("UNIQUE constraint failed") {
+  if msg.contains("UNIQUE constraint failed") ||
+    msg.contains("PRIMARY KEY constraint failed") {
     @codec.DataError::UniqueViolation(constraint="d1_unique", detail=msg)
   } else if msg.contains("FOREIGN KEY constraint failed") {
     @codec.DataError::ForeignKeyViolation(constraint="d1_fk", detail=msg)
+  } else if msg.contains("SQLITE_BUSY") || msg.contains("database is locked") {
+    @codec.DataError::Timeout(op="d1_busy", elapsed_ms=0)
   } else {
     @codec.DataError::BackendError(code="D1_ERROR", message=msg)
   }
@@ -261,7 +308,14 @@ fn json_to_sql_value(j : Json) -> @orm_schema.SqlValue {
               Some(v) => @orm_schema.SqlValue::Int64(v)
               None => @orm_schema.SqlValue::Text(raw)
             }
-          _ => @orm_schema.SqlValue::Json(j)
+          _ =>
+            match m.get("__ciallo_bytes__") {
+              Some(String(b64)) => {
+                let raw = @base64.decode(b64[:]) catch { _ => b"" }
+                @orm_schema.SqlValue::Bytes(raw)
+              }
+              _ => @orm_schema.SqlValue::Json(j)
+            }
         }
       } else {
         @orm_schema.SqlValue::Json(j)
@@ -330,6 +384,39 @@ async fn D1Driver::run_query(
         raise map_d1_error(msg)
       }
       let out : Array[@orm_schema.SqlRow] = []
+      if map.get("mode") == Some(Json::string("raw")) {
+        let cols : Array[String] = []
+        match map.get("cols") {
+          Some(Array(cs)) =>
+            for c in cs {
+              match c {
+                String(name) => cols.push(name)
+                _ => cols.push("")
+              }
+            }
+          _ => ()
+        }
+        let ci = @orm_schema.ColumnIndex::ColumnIndex(cols)
+        match map.get("rows") {
+          Some(Array(rows)) =>
+            for r in rows {
+              match r {
+                Array(vs) => {
+                  let vals : Array[@orm_schema.SqlValue] = Array(
+                    capacity=vs.length(),
+                  )
+                  for v in vs {
+                    vals.push(json_to_sql_value(v))
+                  }
+                  out.push(@orm_schema.SqlRow::with_index(ci, vals))
+                }
+                _ => ()
+              }
+            }
+          _ => ()
+        }
+        return out
+      }
       let mut shared_index : @orm_schema.ColumnIndex? = None
       match map.get("results") {
         Some(Array(rows)) =>
@@ -545,12 +632,16 @@ fn is_read_only_d1_sql(sql : String) -> Bool {
     return false
   }
   let kw = sql[start:i].to_upper()
-  if kw != "SELECT" && kw != "VALUES" && kw != "EXPLAIN" {
+  if kw != "SELECT" && kw != "VALUES" && kw != "EXPLAIN" && kw != "WITH" {
     return false
   }
-  // Reject any second statement after a `;` outside strings/comments
+  // Reject any second statement after a `;` outside strings/comments/quoted-identifiers,
+  // and for `WITH` CTEs reject any write keyword outside strings/comments/identifiers.
+  let check_write_keywords = kw == "WITH"
   let mut in_single = false
   let mut in_double = false
+  let mut in_backtick = false
+  let mut in_bracket = false
   let mut in_line_comment = false
   let mut in_block_comment = false
   let mut saw_semicolon = false
@@ -595,6 +686,22 @@ fn is_read_only_d1_sql(sql : String) -> Bool {
       } else {
         i += 1
       }
+    } else if in_backtick {
+      if cu == '`' {
+        if next_cu == Some('`') {
+          i += 2
+        } else {
+          in_backtick = false
+          i += 1
+        }
+      } else {
+        i += 1
+      }
+    } else if in_bracket {
+      if cu == ']' {
+        in_bracket = false
+      }
+      i += 1
     } else if cu == '-' && next_cu == Some('-') {
       in_line_comment = true
       i += 2
@@ -613,9 +720,44 @@ fn is_read_only_d1_sql(sql : String) -> Bool {
     } else if cu == '"' {
       in_double = true
       i += 1
+    } else if cu == '`' {
+      in_backtick = true
+      i += 1
+    } else if cu == '[' {
+      in_bracket = true
+      i += 1
     } else if cu == ';' {
       saw_semicolon = true
       i += 1
+    } else if check_write_keywords &&
+      ((cu >= 'A' && cu <= 'Z') || (cu >= 'a' && cu <= 'z') || cu == '_') {
+      let w_start = i
+      while i < len {
+        let wc = sql.code_unit_at(i)
+        if (wc >= 'A' && wc <= 'Z') ||
+          (wc >= 'a' && wc <= 'z') ||
+          (wc >= '0' && wc <= '9') ||
+          wc == '_' {
+          i += 1
+        } else {
+          break
+        }
+      }
+      match sql[w_start:i].to_upper() {
+        "INSERT"
+        | "UPDATE"
+        | "DELETE"
+        | "REPLACE"
+        | "CREATE"
+        | "DROP"
+        | "ALTER"
+        | "ATTACH"
+        | "DETACH"
+        | "VACUUM"
+        | "REINDEX"
+        | "PRAGMA" => return false
+        _ => ()
+      }
     } else {
       i += 1
     }
@@ -689,6 +831,10 @@ impl @driver.SqlTx for D1Tx with fn release_savepoint(self, name) -> Unit raise 
     }
     idx -= 1
   }
+  raise @codec.DataError::BackendError(
+    code="D1_NO_SUCH_SAVEPOINT",
+    message="no such savepoint: \{name}",
+  )
 }
 
 ///|
@@ -703,13 +849,18 @@ impl @driver.SqlTx for D1Tx with fn rollback_to_savepoint(self, name) -> Unit ra
       while self.staged.length() > watermark {
         ignore(self.staged.pop())
       }
-      while self.savepoints.length() > idx {
+      // Keep the target savepoint active per SQL standard (only pop nested savepoints above it)
+      while self.savepoints.length() > idx + 1 {
         ignore(self.savepoints.pop())
       }
       return
     }
     idx -= 1
   }
+  raise @codec.DataError::BackendError(
+    code="D1_NO_SUCH_SAVEPOINT",
+    message="no such savepoint: \{name}",
+  )
 }
 
 ///|

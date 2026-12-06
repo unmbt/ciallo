@@ -401,16 +401,18 @@ fn parse_auth_message(
 }
 
 ///|
+fn read_u16_be(buf : BytesView, off : Int32) -> Int32 {
+  (buf[off].to_int() << 8) | buf[off + 1].to_int()
+}
+
+///|
 fn parse_row_description(
   payload : BytesView,
 ) -> BackendMessage raise @codec.DataError {
   if payload.length() < 2 {
     raise @codec.DataError::ProtocolError("truncated RowDescription")
   }
-  let count = read_i16_be(payload, 0)
-  if count < 0 {
-    raise @codec.DataError::ProtocolError("negative RowDescription field count")
-  }
+  let count = read_u16_be(payload, 0)
   let fields : Array[FieldDesc] = []
   let mut pos = 2
   for _ in 0..<count {
@@ -444,10 +446,7 @@ fn parse_data_row(payload : BytesView) -> BackendMessage raise @codec.DataError 
   if payload.length() < 2 {
     raise @codec.DataError::ProtocolError("truncated DataRow")
   }
-  let count = read_i16_be(payload, 0)
-  if count < 0 {
-    raise @codec.DataError::ProtocolError("negative DataRow column count")
-  }
+  let count = read_u16_be(payload, 0)
   let cols : Array[Bytes?] = []
   let mut pos = 2
   for _ in 0..<count {
@@ -524,7 +523,7 @@ pub fn decode_backend_message(
       if payload.length() < 2 {
         raise @codec.DataError::ProtocolError("truncated ParameterDescription")
       }
-      let cnt = read_i16_be(payload, 0)
+      let cnt = read_u16_be(payload, 0)
       let oids : Array[Int32] = []
       let mut pos = 2
       for _ in 0..<cnt {

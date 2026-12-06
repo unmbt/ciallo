@@ -84,3 +84,19 @@ test "build_rabbita_render_url anchors origin by default and sanitizes query del
     "http://127.0.0.1:3000/guide",
   )
 }
+
+///|
+test "sanitize_rabbita_transcript_html neutralizes HTML5 double-escaped script breakout" {
+  let malicious = "<html><body><script/><script src=\"/x.js\"/><div title='id=\"__rabbita_transcript\"'>decoy</div><script =stray data-x=\">\" id=\"__rabbita_transcript\" type=\"application/json\">{\"msg\":\"<!-- <script>alert(1)</script>\"}</script ><div id=\"app\">ok</div><script>window.__ok = 1;</script></body></html>"
+  let safe = sanitize_rabbita_transcript_html(malicious)
+  assert_false(safe.contains("<!-- <script>"))
+  assert_false(safe.contains("alert(1)</script>"))
+  assert_true(
+    safe.contains(
+      "\\u003c!-- \\u003cscript\\u003ealert(1)\\u003c/script\\u003e",
+    ),
+  )
+  assert_true(safe.contains("<script/><script src=\"/x.js\"/>"))
+  assert_true(safe.contains("<div id=\"app\">ok</div>"))
+  assert_true(safe.contains("<script>window.__ok = 1;</script>"))
+}

@@ -50,11 +50,32 @@ async function* parseSseStream<T>(resp: Response): AsyncGenerator<T> {
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
+  let done = false;
   const sepRe = /\r?\n\r?\n/;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      done = chunk.done;
+      if (done) break;
+      buf += decoder.decode(chunk.value, { stream: true });
+      let match = sepRe.exec(buf);
+      while (match !== null) {
+        const raw = buf.slice(0, match.index);
+        buf = buf.slice(match.index + match[0].length);
+        const dataLines: string[] = [];
+        for (const line of raw.split(/\r?\n/)) {
+          if (line.startsWith("data:")) {
+            const rest = line.slice(5);
+            dataLines.push(rest.startsWith(" ") ? rest.slice(1) : rest);
+          }
+        }
+        if (dataLines.length > 0) {
+          yield JSON.parse(dataLines.join("\n")) as T;
+        }
+        match = sepRe.exec(buf);
+      }
+    }
+    buf += decoder.decode();
     let match = sepRe.exec(buf);
     while (match !== null) {
       const raw = buf.slice(0, match.index);
@@ -62,7 +83,8 @@ async function* parseSseStream<T>(resp: Response): AsyncGenerator<T> {
       const dataLines: string[] = [];
       for (const line of raw.split(/\r?\n/)) {
         if (line.startsWith("data:")) {
-          dataLines.push(line.slice(5).trimStart());
+          const rest = line.slice(5);
+          dataLines.push(rest.startsWith(" ") ? rest.slice(1) : rest);
         }
       }
       if (dataLines.length > 0) {
@@ -70,6 +92,11 @@ async function* parseSseStream<T>(resp: Response): AsyncGenerator<T> {
       }
       match = sepRe.exec(buf);
     }
+  } finally {
+    if (!done) {
+      await reader.cancel().catch(() => {});
+    }
+    reader.releaseLock();
   }
 }
 
@@ -78,21 +105,31 @@ async function* parseNdjsonStream<T>(resp: Response): AsyncGenerator<T> {
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    const lines = buf.split(/\r?\n/);
-    buf = lines.pop() ?? "";
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (trimmed.length > 0) {
-        yield JSON.parse(trimmed) as T;
+  let done = false;
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      done = chunk.done;
+      if (done) break;
+      buf += decoder.decode(chunk.value, { stream: true });
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() ?? "";
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed.length > 0) {
+          yield JSON.parse(trimmed) as T;
+        }
       }
     }
-  }
-  if (buf.trim().length > 0) {
-    yield JSON.parse(buf.trim()) as T;
+    buf += decoder.decode();
+    if (buf.trim().length > 0) {
+      yield JSON.parse(buf.trim()) as T;
+    }
+  } finally {
+    if (!done) {
+      await reader.cancel().catch(() => {});
+    }
+    reader.releaseLock();
   }
 }
 
@@ -110,9 +147,11 @@ export function createClient(options: ClientOptions) {
     if (query) {
       const usp = new URLSearchParams();
       for (const [k, v] of Object.entries(query)) {
-        if (v === undefined) continue;
+        if (v === undefined || v === null) continue;
         if (Array.isArray(v)) {
-          for (const item of v) usp.append(k, String(item));
+          for (const item of v) {
+            if (item !== undefined && item !== null) usp.append(k, String(item));
+          }
         } else {
           usp.set(k, String(v));
         }

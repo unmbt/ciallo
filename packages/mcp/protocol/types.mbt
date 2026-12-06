@@ -227,6 +227,7 @@ pub(all) struct McpHttpOptions {
   keep_alive_ms : Int32
   allowed_origins : Array[String]?
   allowed_hosts : Array[String]?
+  allow_any_origin : Bool
 }
 
 ///|
@@ -237,6 +238,7 @@ pub fn McpHttpOptions::McpHttpOptions(
   keep_alive_ms~ : Int32 = 15000,
   allowed_origins? : Array[String],
   allowed_hosts? : Array[String],
+  allow_any_origin~ : Bool = false,
 ) -> McpHttpOptions {
   {
     legacy_mode,
@@ -253,6 +255,7 @@ pub fn McpHttpOptions::McpHttpOptions(
     },
     allowed_origins,
     allowed_hosts,
+    allow_any_origin,
   }
 }
 

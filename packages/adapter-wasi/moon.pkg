@@ -14,5 +14,9 @@ supported_targets = "-all+native+js+wasm"
 
 options(
   "allow-experimental-packages": [ "moonbitlang/core/async" ],
-  targets: { "wasi_abi_wasm.mbt": [ "wasm" ] },
+  targets: {
+    "wasi_abi_wasm.mbt": [ "wasm" ],
+    "wasi_abi_wasm_wbtest.mbt": [ "wasm" ],
+    "wasi_abi_nonwasm.mbt": [ "native", "js" ],
+  },
 )

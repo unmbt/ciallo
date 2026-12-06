@@ -1711,6 +1711,7 @@ fn negotiate_protocol_version(
 pub struct McpDispatchResult {
   response : Json?
   http_status : Int32
+  http_headers : Array[(String, String)]
   protocol_version : String
   era : McpEra
 }
@@ -1908,6 +1909,7 @@ pub async fn McpServer::handle_jsonrpc_detailed(
           jsonrpc_err(Json::null(), err_invalid_request, "Invalid Request"),
         ),
         http_status: 400,
+        http_headers: [],
         protocol_version: current_negotiated_ver,
         era: McpEra::Legacy,
       }
@@ -1920,6 +1922,7 @@ pub async fn McpServer::handle_jsonrpc_detailed(
           jsonrpc_err(Json::null(), err_invalid_request, "Missing method"),
         ),
         http_status: 400,
+        http_headers: [],
         protocol_version: current_negotiated_ver,
         era: McpEra::Legacy,
       }
@@ -1938,6 +1941,7 @@ pub async fn McpServer::handle_jsonrpc_detailed(
           ),
         ),
         http_status: 400,
+        http_headers: [],
         protocol_version: current_negotiated_ver,
         era: match era_override {
           Some((e, _)) => e
@@ -1972,6 +1976,7 @@ pub async fn McpServer::handle_jsonrpc_detailed(
     return {
       response: None,
       http_status: 202,
+      http_headers: [],
       protocol_version: notif_ver,
       era: notif_era,
     }
@@ -1998,6 +2003,7 @@ pub async fn McpServer::handle_jsonrpc_detailed(
                 ),
               ),
               http_status: 400,
+              http_headers: [],
               protocol_version: fallback_modern_ver,
               era: McpEra::Modern,
             }
@@ -2016,6 +2022,7 @@ pub async fn McpServer::handle_jsonrpc_detailed(
               ),
             ),
             http_status: 400,
+            http_headers: [],
             protocol_version: fallback_modern_ver,
             era: McpEra::Modern,
           }
@@ -2041,6 +2048,7 @@ pub async fn McpServer::handle_jsonrpc_detailed(
             ),
           ),
           http_status: 400,
+          http_headers: [],
           protocol_version: fallback_modern_ver,
           era: McpEra::Modern,
         }
@@ -2054,6 +2062,7 @@ pub async fn McpServer::handle_jsonrpc_detailed(
             ),
           ),
           http_status: 400,
+          http_headers: [],
           protocol_version: fallback_modern_ver,
           era: McpEra::Modern,
         }
@@ -2074,6 +2083,7 @@ pub async fn McpServer::handle_jsonrpc_detailed(
                 ),
               ),
               http_status: 400,
+              http_headers: [],
               protocol_version: modern_protocol_versions[0],
               era: McpEra::Modern,
             }
@@ -2092,6 +2102,7 @@ pub async fn McpServer::handle_jsonrpc_detailed(
               ),
             ),
             http_status: 400,
+            http_headers: [],
             protocol_version: modern_protocol_versions[0],
             era: McpEra::Modern,
           }
@@ -2114,11 +2125,13 @@ pub async fn McpServer::handle_jsonrpc_detailed(
         jsonrpc_err(id, err_method_not_found, "Method not found: \{meth}"),
       ),
       http_status: 404,
+      http_headers: [],
       protocol_version: effective_version,
       era,
     }
   }
 
+  let extra_http_headers : Array[(String, String)] = []
   let (raw_resp, http_status, cache_hint_opt) = self.dispatch_request_method(
     id,
     meth,
@@ -2131,6 +2144,7 @@ pub async fn McpServer::handle_jsonrpc_detailed(
     exec_ctx~,
     headers~,
     transport~,
+    extra_http_headers~,
     on_notification?,
     request_client?,
     session?,
@@ -2142,7 +2156,13 @@ pub async fn McpServer::handle_jsonrpc_detailed(
     era == McpEra::Modern,
     cache_hint?=cache_hint_opt,
   )
-  { response: encoded, http_status, protocol_version: effective_version, era, }
+  {
+    response: encoded,
+    http_status,
+    http_headers: extra_http_headers,
+    protocol_version: effective_version,
+    era,
+  }
 }
 
 ///|
@@ -2159,6 +2179,7 @@ async fn McpServer::dispatch_request_method(
   exec_ctx~ : @runtime.ExecutionContext,
   headers~ : @http.Headers,
   transport~ : McpTransport,
+  extra_http_headers~ : Array[(String, String)],
   on_notification? : (Json) -> Unit,
   request_client? : async (String, Json?) -> Json raise McpProtocolError,
   session? : McpSessionState,
@@ -2697,6 +2718,36 @@ async fn McpServer::dispatch_request_method(
             None,
           )
         }
+      }
+      // Preserve OAuth 2.1 / RFC 9728 HTTP 401 (or 403 + WWW-Authenticate) authorization
+      // challenges instead of swallowing them into HTTP 200 CallToolResult(isError=true).
+      if resp.status == 401 ||
+        (resp.status == 403 && resp.headers.has("www-authenticate")) {
+        for challenge in resp.headers.get_all("www-authenticate") {
+          extra_http_headers.push(("www-authenticate", challenge))
+        }
+        let err_detail = resp.body.read_all_text(
+          max_bytes=self.max_response_bytes,
+        ) catch {
+          _ => ""
+        }
+        if !exec_ctx.has_scheduler() {
+          exec_ctx.drain_background()
+        }
+        let msg = if err_detail.trim().is_empty() {
+          if resp.status == 401 {
+            "Unauthorized"
+          } else {
+            "Forbidden"
+          }
+        } else {
+          err_detail
+        }
+        return (
+          Some(jsonrpc_err(id, err_server_overloaded, msg)),
+          resp.status,
+          None,
+        )
       }
       let ct_mime = extract_mime_base(
         resp.headers.get("content-type").unwrap_or(""),

@@ -10,13 +10,19 @@ import {
 // Values
 pub fn extract_orm_snapshot(String, file_name? : String) -> @ciallo-migrate.SchemaSnapshot raise GenError
 
+pub fn extract_orm_snapshot_from_files(Array[(String, String)]) -> @ciallo-migrate.SchemaSnapshot raise GenError
+
 pub fn generate_eden_mbt(@json.Json) -> String raise GenError
 
 pub fn generate_eden_ts(@json.Json) -> String raise GenError
 
 pub fn generate_orm_source(String, file_name? : String) -> String raise GenError
 
+pub fn generate_orm_sources(Array[(String, String)]) -> String raise GenError
+
 pub fn generate_schema_source(String, file_name? : String) -> String raise GenError
+
+pub fn generate_schema_sources(Array[(String, String)]) -> String raise GenError
 
 pub fn generate_wire_source(Array[(String, String)], wire_fn_name? : String) -> String raise GenError
 
@@ -41,8 +47,10 @@ pub(all) struct ProviderSpec {
   line : Int32
   fn_name : String
   is_async : Bool
+  can_raise : Bool
   params : Array[(String, String)]
   labelled_params : Array[Bool]
+  optional_params : Array[Bool]
   return_type : String
 }
 

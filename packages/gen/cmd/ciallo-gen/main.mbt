@@ -52,209 +52,84 @@ async fn load_migrations_from_dir(
 }
 
 ///|
-/// Loads sorted `.sql` seed files from `dir`.
-async fn load_seeds_from_dir(dir : String) -> Array[@migrate.SeedFile] {
-  let entries = @fs.readdir(dir, sort=true)
-  let out : Array[@migrate.SeedFile] = []
-  for name in entries {
-    if name.has_suffix(".sql") {
-      let stem = name[:name.length() - 4].to_owned()
-      let sql = @fs.read_text("\{dir}/\{name}")
-      out.push({ name: stem, sql, })
-    }
+/// Offline checksum verification against a checked-in ledger JSON (never executes SQL against a database).
+async fn verify_offline_ledger(dir_path : String, state_path : String) -> Int32 {
+  let migrations = load_migrations_from_dir(dir_path)
+  let by_version : Map[String, @migrate.MigrationFile] = Map([])
+  for m in migrations {
+    by_version[m.version] = m
   }
-  out
-}
-
-///|
-/// Portable JSON-file-backed ledger driver for `ciallo-gen migrate status|apply|down|verify|seed`.
-async fn load_state_driver(
-  state_path : String,
-  dialect : @dialect.DialectKind,
-) -> @driver.MemoryMockDriver {
-  let mock = @driver.MemoryMockDriver::MemoryMockDriver(dialect~)
-  let existing_text : String? = Some(@fs.read_text(state_path)) catch {
-    _ => None
+  let raw_ledger = @fs.read_text(state_path) catch {
+    _ =>
+      abort(
+        "ciallo-gen migrate verify-offline failed: cannot read ledger '\{state_path}'",
+      )
   }
-  match existing_text {
-    Some(txt) => {
-      let parsed_opt : Json? = Some(@json.parse(txt)) catch { _ => None }
-      match parsed_opt {
-        Some(Object(root)) => {
-          match root.get("migrations") {
-            Some(Array(items)) => {
-              let rows : Array[@orm_schema.SqlRow] = []
-              for item in items {
-                match item {
-                  Object(m) => {
-                    let ver = match m.get("version") {
-                      Some(String(s)) => s
-                      _ => ""
+  let parsed = @json.parse(raw_ledger) catch {
+    err =>
+      abort(
+        "ciallo-gen migrate verify-offline failed: invalid JSON in '\{state_path}': \{err}",
+      )
+  }
+  match parsed {
+    Object(root) =>
+      match root.get("migrations") {
+        Some(Array(items)) =>
+          for item in items {
+            match item {
+              Object(m) => {
+                let ver = match m.get("version") {
+                  Some(String(s)) => s
+                  _ => ""
+                }
+                let expected = match m.get("checksum_sha256") {
+                  Some(String(s)) => s
+                  _ => ""
+                }
+                match by_version.get(ver) {
+                  Some(file) => {
+                    let actual = file.checksum()
+                    if actual != expected {
+                      abort(
+                        "ciallo-gen migrate verify-offline failed: ChecksumDrift(version=\"\{ver}\", expected=\"\{expected}\", actual=\"\{actual}\")",
+                      )
                     }
-                    let nm = match m.get("name") {
-                      Some(String(s)) => s
-                      _ => ""
-                    }
-                    let cs = match m.get("checksum_sha256") {
-                      Some(String(s)) => s
-                      _ => ""
-                    }
-                    let ts = match m.get("applied_at_ms") {
-                      Some(Number(n, ..)) => n.to_int64()
-                      _ => 0L
-                    }
-                    rows.push(
-                      @orm_schema.SqlRow::SqlRow(
-                        columns=[
-                          "version", "name", "checksum_sha256", "applied_at_ms",
-                        ],
-                        values=[
-                          @orm_schema.SqlValue::Text(ver),
-                          @orm_schema.SqlValue::Text(nm),
-                          @orm_schema.SqlValue::Text(cs),
-                          @orm_schema.SqlValue::Int64(ts),
-                        ],
-                      ),
-                    )
                   }
-                  _ => ()
+                  None =>
+                    abort(
+                      "ciallo-gen migrate verify-offline failed: recorded migration version '\{ver}' missing from '\{dir_path}'",
+                    )
                 }
               }
-              mock.set_table_rows("_ciallo_migrations", rows)
+              _ => ()
             }
-            _ => ()
           }
-          match root.get("seeds") {
-            Some(Array(items)) => {
-              let rows : Array[@orm_schema.SqlRow] = []
-              for item in items {
-                match item {
-                  Object(m) => {
-                    let nm = match m.get("name") {
-                      Some(String(s)) => s
-                      _ => ""
-                    }
-                    let cs = match m.get("checksum_sha256") {
-                      Some(String(s)) => s
-                      _ => ""
-                    }
-                    let ts = match m.get("applied_at_ms") {
-                      Some(Number(n, ..)) => n.to_int64()
-                      _ => 0L
-                    }
-                    rows.push(
-                      @orm_schema.SqlRow::SqlRow(
-                        columns=["name", "checksum_sha256", "applied_at_ms"],
-                        values=[
-                          @orm_schema.SqlValue::Text(nm),
-                          @orm_schema.SqlValue::Text(cs),
-                          @orm_schema.SqlValue::Int64(ts),
-                        ],
-                      ),
-                    )
-                  }
-                  _ => ()
-                }
-              }
-              mock.set_table_rows("_ciallo_seeds", rows)
-            }
-            _ => ()
-          }
-        }
         _ => ()
       }
-    }
-    None => ()
+    _ =>
+      abort(
+        "ciallo-gen migrate verify-offline failed: expected JSON object in '\{state_path}'",
+      )
   }
-  mock.set_query_handler((sql, _params, tables) => {
-    if sql.contains("\"_ciallo_migrations\"") {
-      tables.get("_ciallo_migrations").unwrap_or([])
-    } else if sql.contains("\"_ciallo_seeds\"") {
-      tables.get("_ciallo_seeds").unwrap_or([])
-    } else {
-      []
-    }
-  })
-  mock.set_exec_handler((sql, params, tables) => {
-    if sql.contains("INSERT INTO \"_ciallo_migrations\"") {
-      let cur = tables.get("_ciallo_migrations").unwrap_or([]).copy()
-      cur.push(
-        @orm_schema.SqlRow::SqlRow(
-          columns=["version", "name", "checksum_sha256", "applied_at_ms"],
-          values=params,
-        ),
-      )
-      tables["_ciallo_migrations"] = cur
-    } else if sql.contains("DELETE FROM \"_ciallo_migrations\"") {
-      let target = match params[0] {
-        @orm_schema.SqlValue::Text(v) => v
-        _ => ""
-      }
-      let cur = tables.get("_ciallo_migrations").unwrap_or([])
-      let kept : Array[@orm_schema.SqlRow] = []
-      for r in cur {
-        let v : String = r.decode_at(0)
-        if v != target {
-          kept.push(r)
-        }
-      }
-      tables["_ciallo_migrations"] = kept
-    } else if sql.contains("INSERT INTO \"_ciallo_seeds\"") {
-      let cur = tables.get("_ciallo_seeds").unwrap_or([]).copy()
-      cur.push(
-        @orm_schema.SqlRow::SqlRow(
-          columns=["name", "checksum_sha256", "applied_at_ms"],
-          values=params,
-        ),
-      )
-      tables["_ciallo_seeds"] = cur
-    }
-    @driver.ExecResult::ExecResult(rows_affected=1L)
-  })
-  mock
+  migrations.length()
 }
 
 ///|
-async fn save_state_driver(
-  state_path : String,
-  mock : @driver.MemoryMockDriver,
-) -> Unit {
-  let migs : Array[Json] = []
-  for r in mock.table_rows("_ciallo_migrations") {
-    let ver : String = r.decode_at(0) catch { _ => "" }
-    let nm : String = r.decode_at(1) catch { _ => "" }
-    let cs : String = r.decode_at(2) catch { _ => "" }
-    let ts : Int64 = r.decode_at(3) catch { _ => 0L }
-    migs.push(
-      Json::object(
-        Map([
-          ("version", Json::string(ver)),
-          ("name", Json::string(nm)),
-          ("checksum_sha256", Json::string(cs)),
-          ("applied_at_ms", Json::number(ts.to_double())),
-        ]),
-      ),
-    )
+/// Reads either a single `.mbt` file or all `.mbt` files in a package directory.
+async fn read_mbt_input_files(path : String) -> Array[(String, String)] {
+  if path.has_suffix(".mbt") {
+    return [(path, @fs.read_text(path))]
   }
-  let seeds : Array[Json] = []
-  for r in mock.table_rows("_ciallo_seeds") {
-    let nm : String = r.decode_at(0) catch { _ => "" }
-    let cs : String = r.decode_at(1) catch { _ => "" }
-    let ts : Int64 = r.decode_at(2) catch { _ => 0L }
-    seeds.push(
-      Json::object(
-        Map([
-          ("name", Json::string(nm)),
-          ("checksum_sha256", Json::string(cs)),
-          ("applied_at_ms", Json::number(ts.to_double())),
-        ]),
-      ),
-    )
+  let entries = @fs.readdir(path, sort=true)
+  let files : Array[(String, String)] = []
+  for name in entries {
+    if name.has_suffix(".mbt") {
+      let full = "\{path}/\{name}"
+      let content = @fs.read_text(full)
+      files.push((name, content))
+    }
   }
-  let doc = Json::object(
-    Map([("migrations", Json::array(migs)), ("seeds", Json::array(seeds))]),
-  )
-  @fs.write_text(state_path, doc.stringify(indent=2))
+  files
 }
 
 ///|
@@ -280,13 +155,7 @@ priv enum GenCliAction {
     snapshot_out~ : String,
     check_only~ : Bool,
   )
-  MigrateLedger(
-    sub~ : String,
-    dir_path~ : String,
-    state_path~ : String,
-    dialect_str~ : String,
-    steps~ : Int32,
-  )
+  MigrateVerifyOffline(dir_path~ : String, state_path~ : String)
 }
 
 ///|
@@ -367,13 +236,13 @@ fn build_gen_root_cli() -> @cac.CAC {
   cli
   .command(
     "migrate <subcommand>",
-    description="Database migration CLI (diff | status | apply | down | verify | seed)",
+    description="Offline migration schema diff & ledger verification (diff | verify-offline; use ciallo-migrate for live DB execution)",
   )
   .example(
     "ciallo-gen migrate diff --schema models.mbt --dialect pg -o 0001_init.up.sql",
   )
   .example(
-    "ciallo-gen migrate verify --dir migrations --state ledger.json --dialect pg",
+    "ciallo-gen migrate verify-offline --dir migrations --state ledger.json",
   )
   |> ignore
 
@@ -445,37 +314,11 @@ fn build_migrate_cli() -> @cac.CAC {
   .option("--check", "Verify generated files match disk without writing")
   |> ignore
 
-  for
-    spec in [
-      ("status", "Show applied/pending/drift migration status"),
-      ("apply", "Apply pending migrations"),
-      ("verify", "Verify applied migration checksums against directory"),
-      ("seed", "Execute SQL seed files"),
-    ] {
-    cli
-    .command(spec.0, description=spec.1)
-    .option(
-      "--dir <directory>",
-      "Migrations or seeds directory",
-      option_type=@cac.OptionType::String,
-    )
-    .option(
-      "--state <state>",
-      "Ledger JSON state file path (default: .ciallo-migrate-state.json)",
-      default=Json::string(".ciallo-migrate-state.json"),
-      option_type=@cac.OptionType::String,
-    )
-    .option(
-      "--dialect <dialect>",
-      "SQL dialect: pg | sqlite | d1 | mysql (default: pg)",
-      default=Json::string("pg"),
-      option_type=@cac.OptionType::String,
-    )
-    |> ignore
-  }
-
   cli
-  .command("down", description="Roll back applied migrations")
+  .command(
+    "verify-offline",
+    description="Verify migration file SHA-256 checksums against an offline ledger JSON (does not connect to a database)",
+  )
   .option(
     "--dir <directory>",
     "Migrations directory",
@@ -483,20 +326,8 @@ fn build_migrate_cli() -> @cac.CAC {
   )
   .option(
     "--state <state>",
-    "Ledger JSON state file path (default: .ciallo-migrate-state.json)",
+    "Offline ledger JSON file path (default: .ciallo-migrate-state.json)",
     default=Json::string(".ciallo-migrate-state.json"),
-    option_type=@cac.OptionType::String,
-  )
-  .option(
-    "--dialect <dialect>",
-    "SQL dialect: pg | sqlite | d1 | mysql (default: pg)",
-    default=Json::string("pg"),
-    option_type=@cac.OptionType::String,
-  )
-  .option(
-    "--steps <n>",
-    "Number of migrations to roll back (default: 1)",
-    default=Json::string("1"),
     option_type=@cac.OptionType::String,
   )
   |> ignore
@@ -546,6 +377,15 @@ fn parse_orm_introspect_cli(
 
 ///|
 fn parse_migrate_cli(argv : Array[String]) -> Result[GenCliAction, String] {
+  if !argv.is_empty() {
+    match argv[0] {
+      "status" | "apply" | "down" | "verify" | "seed" =>
+        return Err(
+          "ciallo-gen is an offline Wasm code generator and does not connect to live databases. Run the native `ciallo-migrate \{argv[0]} --url <postgres://...|sqlite://...>` CLI instead (or `ciallo-gen migrate verify-offline --dir <dir> --state <ledger.json>` for offline checksum verification).",
+        )
+      _ => ()
+    }
+  }
   let cli = build_migrate_cli()
   let outcome = cli.parse(argv~, run=false) catch {
     err => return Err("ciallo-gen migrate: \{err}")
@@ -560,7 +400,7 @@ fn parse_migrate_cli(argv : Array[String]) -> Result[GenCliAction, String] {
           let out_path = ctx.string("out").unwrap_or("")
           if schema_path.is_empty() || out_path.is_empty() {
             return Err(
-              "ciallo-gen migrate diff requires --schema <models.mbt> and -o <up.sql>",
+              "ciallo-gen migrate diff requires --schema <models.mbt|pkgDir> and -o <up.sql>",
             )
           }
           Ok(
@@ -575,43 +415,26 @@ fn parse_migrate_cli(argv : Array[String]) -> Result[GenCliAction, String] {
             ),
           )
         }
-        "status" | "apply" | "down" | "verify" | "seed" => {
-          let sub = ctx.command_name
+        "verify-offline" => {
           let dir_path = ctx.string("dir").unwrap_or("")
           if dir_path.is_empty() {
-            return Err("ciallo-gen migrate \{sub} requires --dir <directory>")
-          }
-          let steps : Int32 = if sub == "down" {
-            let raw_steps = ctx.string("steps").unwrap_or("1")
-            let parsed = @string.parse_int(raw_steps) catch {
-              _ =>
-                return Err(
-                  "ciallo-gen migrate down: invalid --steps value '\{raw_steps}'",
-                )
-            }
-            if parsed < 1 {
-              return Err("ciallo-gen migrate down: --steps must be >= 1")
-            }
-            parsed
-          } else {
-            1
+            return Err(
+              "ciallo-gen migrate verify-offline requires --dir <directory>",
+            )
           }
           Ok(
-            GenCliAction::MigrateLedger(
-              sub~,
+            GenCliAction::MigrateVerifyOffline(
               dir_path~,
               state_path=ctx
                 .string("state")
                 .unwrap_or(".ciallo-migrate-state.json"),
-              dialect_str=ctx.string("dialect").unwrap_or("pg"),
-              steps~,
             ),
           )
         }
         _ =>
           if ctx.args.is_empty() {
             Err(
-              "ciallo-gen migrate requires subcommand: diff | status | apply | down | verify | seed",
+              "ciallo-gen migrate requires subcommand: diff | verify-offline (for live DB execution use `ciallo-migrate status|apply|down|verify|seed --url ...`)",
             )
           } else {
             Err("unknown ciallo-gen migrate subcommand: \{ctx.args[0]}")
@@ -767,12 +590,16 @@ async fn main {
       println(content)
     }
     Schema(input_path~, out_path~, check_only~) => {
-      let src = @fs.read_text(input_path)
-      let generated = @ciallo_gen.generate_schema_source(
-        src,
-        file_name=input_path,
-      ) catch {
-        err => abort("ciallo-gen schema error: \{Repr(err)}")
+      let generated = if input_path.has_suffix(".mbt") {
+        let src = @fs.read_text(input_path)
+        @ciallo_gen.generate_schema_source(src, file_name=input_path) catch {
+          err => abort("ciallo-gen schema error: \{Repr(err)}")
+        }
+      } else {
+        let files = read_mbt_input_files(input_path)
+        @ciallo_gen.generate_schema_sources(files) catch {
+          err => abort("ciallo-gen schema error: \{Repr(err)}")
+        }
       }
       write_or_check(out_path, generated, check_only)
     }
@@ -797,9 +624,16 @@ async fn main {
       write_or_check(out_path, generated, check_only)
     }
     Orm(input_path~, out_path~, check_only~) => {
-      let src = @fs.read_text(input_path)
-      let generated = @ciallo_gen.generate_orm_source(src, file_name=input_path) catch {
-        err => abort("ciallo-gen orm error: \{Repr(err)}")
+      let generated = if input_path.has_suffix(".mbt") {
+        let src = @fs.read_text(input_path)
+        @ciallo_gen.generate_orm_source(src, file_name=input_path) catch {
+          err => abort("ciallo-gen orm error: \{Repr(err)}")
+        }
+      } else {
+        let files = read_mbt_input_files(input_path)
+        @ciallo_gen.generate_orm_sources(files) catch {
+          err => abort("ciallo-gen orm error: \{Repr(err)}")
+        }
       }
       write_or_check(out_path, generated, check_only)
     }
@@ -832,12 +666,16 @@ async fn main {
       } else {
         @json.from_json(@json.parse(@fs.read_text(prev_path)))
       }
-      let model_src = @fs.read_text(schema_path)
-      let next_snap = @ciallo_gen.extract_orm_snapshot(
-        model_src,
-        file_name=schema_path,
-      ) catch {
-        err => abort("ciallo-gen migrate diff error: \{Repr(err)}")
+      let next_snap = if schema_path.has_suffix(".mbt") {
+        let model_src = @fs.read_text(schema_path)
+        @ciallo_gen.extract_orm_snapshot(model_src, file_name=schema_path) catch {
+          err => abort("ciallo-gen migrate diff error: \{Repr(err)}")
+        }
+      } else {
+        let files = read_mbt_input_files(schema_path)
+        @ciallo_gen.extract_orm_snapshot_from_files(files) catch {
+          err => abort("ciallo-gen migrate diff error: \{Repr(err)}")
+        }
       }
       let diff = @migrate.diff_schemas(
         prev_snap,
@@ -856,55 +694,9 @@ async fn main {
         )
       }
     }
-    MigrateLedger(sub~, dir_path~, state_path~, dialect_str~, steps~) => {
-      let dialect = parse_dialect_arg(dialect_str)
-      let mock = load_state_driver(state_path, dialect)
-      if sub == "seed" {
-        let seeds = load_seeds_from_dir(dir_path)
-        let ran = @migrate.run_seeds(mock, seeds)
-        save_state_driver(state_path, mock)
-        println("ciallo-gen migrate seed: executed \{ran.length()} seed(s)")
-      } else {
-        let migrations = load_migrations_from_dir(dir_path)
-        if sub == "status" {
-          let entries = @migrate.migration_status(mock, migrations)
-          for e in entries {
-            let st = if e.applied {
-              if e.checksum_matches {
-                "APPLIED"
-              } else {
-                "DRIFT"
-              }
-            } else {
-              "PENDING"
-            }
-            println("[\{st}] \{e.version}_\{e.name}")
-          }
-        } else if sub == "verify" {
-          @migrate.verify_migrations(mock, migrations) catch {
-            err => abort("ciallo-gen migrate verify failed: \{Repr(err)}")
-          }
-          println(
-            "ciallo-gen migrate verify: OK (\{migrations.length()} migration(s))",
-          )
-        } else if sub == "apply" {
-          let applied = @migrate.apply_migrations(mock, migrations) catch {
-            err => abort("ciallo-gen migrate apply failed: \{Repr(err)}")
-          }
-          save_state_driver(state_path, mock)
-          println(
-            "ciallo-gen migrate apply: applied \{applied.length()} migration(s)",
-          )
-        } else if sub == "down" {
-          let reverted = @migrate.rollback_migrations(mock, migrations, steps~) catch {
-            err => abort("ciallo-gen migrate down failed: \{Repr(err)}")
-          }
-          save_state_driver(state_path, mock)
-          println(
-            "ciallo-gen migrate down: rolled back \{reverted.length()} migration(s)",
-          )
-        }
-      }
+    MigrateVerifyOffline(dir_path~, state_path~) => {
+      let count = verify_offline_ledger(dir_path, state_path)
+      println("ciallo-gen migrate verify-offline: OK (\{count} migration(s))")
     }
   }
 }

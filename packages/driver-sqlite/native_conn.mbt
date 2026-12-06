@@ -57,6 +57,10 @@ extern "c" fn c_sqlite_stmt_is_null(stmt : RawSqliteStmt) -> Int32 = "ciallo_sql
 
 ///|
 #borrow(stmt)
+extern "c" fn c_sqlite_stmt_readonly(stmt : RawSqliteStmt) -> Int32 = "ciallo_sqlite_stmt_readonly"
+
+///|
+#borrow(stmt)
 extern "c" fn c_sqlite_finalize(stmt : RawSqliteStmt) -> Unit = "ciallo_sqlite_finalize"
 
 ///|
@@ -325,6 +329,7 @@ fn is_schema_mutating_ddl(sql : String) -> Bool {
 ///|
 priv struct SqliteConn {
   raw : RawSqliteDb
+  read_only : Bool
   busy_timeout_ms : Int32
   stmt_cache : SqliteStmtCache
   mut closed : Bool
@@ -437,6 +442,7 @@ async fn open_sqlite_conn(
   }
   {
     raw,
+    read_only: read_only && !config.is_memory(),
     busy_timeout_ms: config.busy_timeout_ms,
     stmt_cache: SqliteStmtCache::new(),
     closed: false,
@@ -527,6 +533,12 @@ async fn SqliteConn::query_rows(
   })
   if c_sqlite_stmt_is_null(stmt) != 0 {
     return []
+  }
+  if self.read_only && c_sqlite_stmt_readonly(stmt) == 0 {
+    raise @codec.DataError::BackendError(
+      code="SQLITE_READONLY",
+      message="cannot execute write statement on read-only SQLite connection",
+    )
   }
   bind_sqlite_params(self.raw, stmt, params)
   // Lazily inspect column metadata on the first SQLITE_ROW so any automatic

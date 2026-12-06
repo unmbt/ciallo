@@ -115,39 +115,30 @@ test "ciallo-gen migrate subcommands via unmbt/cac and error validation" {
 
   match
     parse_gen_cli([
-      "migrate", "verify", "--dir", "migrations", "--state", "ledger.json", "--dialect",
-      "pg",
+      "migrate", "verify-offline", "--dir", "migrations", "--state", "ledger.json",
     ]) {
     Ok(
-      GenCliAction::MigrateLedger(
-        sub="verify",
+      GenCliAction::MigrateVerifyOffline(
         dir_path="migrations",
         state_path="ledger.json",
-        dialect_str="pg",
-        steps=1,
       ),
     ) => ()
-    _ => abort("expected MigrateLedger verify")
+    _ => abort("expected MigrateVerifyOffline")
   }
 
-  match
-    parse_gen_cli(["migrate", "down", "--dir", "migrations", "--steps", "3"]) {
-    Ok(
-      GenCliAction::MigrateLedger(
-        sub="down",
-        dir_path="migrations",
-        state_path=".ciallo-migrate-state.json",
-        dialect_str="pg",
-        steps=3,
-      ),
-    ) => ()
-    _ => abort("expected MigrateLedger down")
+  // Live DB execution commands must fail closed and direct users to native ciallo-migrate
+  for live_sub in ["status", "apply", "down", "verify", "seed"] {
+    match parse_gen_cli(["migrate", live_sub, "--dir", "migrations"]) {
+      Err(msg) => assert_true(msg.contains("ciallo-migrate"))
+      Ok(_) => abort("expected Err for offline ciallo-gen migrate \{live_sub}")
+    }
   }
 
   match parse_gen_cli(["migrate", "--help"]) {
     Ok(GenCliAction::PrintText(txt)) => {
       assert_true(txt.contains("ciallo-gen migrate"))
       assert_true(txt.contains("diff"))
+      assert_true(txt.contains("verify-offline"))
     }
     _ => abort("expected migrate help")
   }
@@ -167,10 +158,4 @@ test "ciallo-gen migrate subcommands via unmbt/cac and error validation" {
   )
   assert_true(parse_gen_cli(["migrate"]) is Err(_))
   assert_true(parse_gen_cli(["migrate", "bogus"]) is Err(_))
-  assert_true(
-    parse_gen_cli(["migrate", "down", "--dir", "m", "--steps", "0"]) is Err(_),
-  )
-  assert_true(
-    parse_gen_cli(["migrate", "down", "--dir", "m", "--steps", "abc"]) is Err(_),
-  )
 }

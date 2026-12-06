@@ -4,6 +4,8 @@
 pub struct SqliteDriver {
   priv writer_pool : @pool.Pool[SqliteConn]
   priv reader_pool : @pool.Pool[SqliteConn]?
+  priv acquire_timeout_ms : Int32
+  priv mut closed : Bool
   priv mut tx_lock_held : Bool
   priv tx_cond : @async.Cond
   priv mut shared_mem_conn : SqliteConn?
@@ -59,6 +61,8 @@ pub async fn SqliteDriver::open(
   {
     writer_pool,
     reader_pool,
+    acquire_timeout_ms: config.acquire_timeout_ms,
+    closed: false,
     tx_lock_held: false,
     tx_cond: @async.Cond::Cond(),
     shared_mem_conn: shared_mem,
@@ -86,6 +90,8 @@ pub fn SqliteDriver::reader_stats(self : SqliteDriver) -> @pool.PoolStats? {
 
 ///|
 pub async fn SqliteDriver::close(self : SqliteDriver) -> Unit {
+  self.closed = true
+  self.tx_cond.broadcast()
   match self.shared_mem_conn {
     Some(c) => {
       c.close()
@@ -101,11 +107,61 @@ pub async fn SqliteDriver::close(self : SqliteDriver) -> Unit {
 }
 
 ///|
-async fn SqliteDriver::acquire_tx_lock(self : SqliteDriver) -> Unit noraise {
-  while self.tx_lock_held {
-    self.tx_cond.wait()
+async fn SqliteDriver::acquire_tx_lock(
+  self : SqliteDriver,
+) -> Unit raise @codec.DataError {
+  if self.closed {
+    raise @codec.DataError::ConnectionFailed("SQLite driver is closed")
+  }
+  if !self.tx_lock_held {
+    self.tx_lock_held = true
+    return
+  }
+  let acquired = Ref(false)
+  defer (if !acquired.val && !self.tx_lock_held { self.tx_cond.signal() })
+  let start_ms = @async.now()
+  let deadline_ms = if self.acquire_timeout_ms > 0 {
+    start_ms + self.acquire_timeout_ms.to_int64()
+  } else {
+    0L
+  }
+  while self.tx_lock_held && !self.closed {
+    if self.acquire_timeout_ms > 0 {
+      let remaining_i64 = deadline_ms - @async.now()
+      if remaining_i64 <= 0L {
+        let elapsed = @async.now() - start_ms
+        raise @codec.DataError::Timeout(
+          op="sqlite_tx_lock",
+          elapsed_ms=if elapsed < 0L { 0L } else { elapsed },
+        )
+      }
+      let wait_ms : Int32 = if remaining_i64 > 2_147_483_647L {
+        2_147_483_647
+      } else {
+        remaining_i64.to_int()
+      }
+      let waited = @async.with_timeout_opt(wait_ms, () => self.tx_cond.wait()) catch {
+        err => raise coerce_data_error(err)
+      }
+      match waited {
+        None => {
+          let elapsed = @async.now() - start_ms
+          raise @codec.DataError::Timeout(
+            op="sqlite_tx_lock",
+            elapsed_ms=if elapsed < 0L { 0L } else { elapsed },
+          )
+        }
+        Some(_) => ()
+      }
+    } else {
+      self.tx_cond.wait()
+    }
+  }
+  if self.closed {
+    raise @codec.DataError::ConnectionFailed("SQLite driver is closed")
   }
   self.tx_lock_held = true
+  acquired.val = true
 }
 
 ///|

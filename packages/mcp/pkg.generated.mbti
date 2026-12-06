@@ -147,6 +147,7 @@ pub fn wrap_output_schema_for_legacy(@json.Json) -> @json.Json
 pub struct McpDispatchResult {
   response : @json.Json?
   http_status : Int32
+  http_headers : Array[(String, String)]
   protocol_version : String
   era : @protocol.McpEra
 }

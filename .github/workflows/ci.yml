@@ -33,11 +33,12 @@ jobs:
       - run: moon update
       - name: Lint GitHub workflows & gitattributes
         run: moon run scripts/lint-workflows.mbtx
-      - name: Build ciallo-gen Wasm CLI and ciallo-qjs-pack Native CLI
+      - name: Build ciallo-gen Wasm CLI, ciallo-migrate Native CLI, and ciallo-qjs-pack Native CLI
         shell: bash
         run: |
           set -euo pipefail
           moon build packages/gen/cmd/ciallo-gen --target wasm
+          moon build packages/migrate/cmd/ciallo-migrate --target native
           moon build packages/ssr-qjs/cmd/ciallo-qjs-pack --target native
       - name: Check all 4 targets (--deny-warn)
         shell: bash
@@ -66,7 +67,17 @@ jobs:
           moonrun "$GEN_WASM" orm examples/shared-api/persistence/models.mbt -o examples/shared-api/persistence/models.orm_gen.mbt --check
           moonrun "$GEN_WASM" wire examples/shared-api/persistence -o examples/shared-api/persistence/providers.wire_gen.mbt --check
           moonrun "$GEN_WASM" migrate diff --schema examples/shared-api/persistence/models.mbt --dialect pg -o examples/shared-api/persistence/migrations/0001_init.up.sql --down examples/shared-api/persistence/migrations/0001_init.down.sql --snapshot-out examples/shared-api/persistence/migrations/schema.snapshot.json --check
-          moonrun "$GEN_WASM" migrate verify --dir examples/shared-api/persistence/migrations --state examples/shared-api/persistence/migrations/ledger.json --dialect pg
+          moonrun "$GEN_WASM" migrate verify-offline --dir examples/shared-api/persistence/migrations --state examples/shared-api/persistence/migrations/ledger.json
+          MIG_BIN="_build/native/debug/build/unmbt/ciallo-migrate/cmd/ciallo-migrate/ciallo-migrate.exe"
+          if [ ! -f "$MIG_BIN" ]; then
+            MIG_BIN="_build/native/debug/build/unmbt/ciallo-migrate/cmd/ciallo-migrate/ciallo-migrate"
+          fi
+          tmp_db="_build/_ci_migrate_smoke.sqlite"
+          rm -f "$tmp_db"
+          "$MIG_BIN" apply --url "sqlite://$tmp_db" --dir examples/shared-api/persistence/migrations
+          "$MIG_BIN" verify --url "sqlite://$tmp_db" --dir examples/shared-api/persistence/migrations
+          "$MIG_BIN" down --url "sqlite://$tmp_db" --dir examples/shared-api/persistence/migrations --steps 1
+          rm -f "$tmp_db"
           moonrun "$GEN_WASM" schema examples/fullstack-rabbita/dto.mbt -o examples/fullstack-rabbita/dto.schema.gen.mbt --check
           moonrun "$GEN_WASM" schema examples/fullstack-ssr/dto.mbt -o examples/fullstack-ssr/dto.schema.gen.mbt --check
           moonrun "$GEN_WASM" eden --from examples/fullstack-ssr/openapi.json --target ts -o examples/fullstack-ssr/frontend/api.client.ts --check

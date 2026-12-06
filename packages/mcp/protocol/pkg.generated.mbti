@@ -381,8 +381,9 @@ pub(all) struct McpHttpOptions {
   keep_alive_ms : Int32
   allowed_origins : Array[String]?
   allowed_hosts : Array[String]?
+  allow_any_origin : Bool
 }
-pub fn McpHttpOptions::McpHttpOptions(legacy_mode? : LegacyHttpMode, response_mode? : HttpResponseMode, max_request_body_size? : Int64, keep_alive_ms? : Int32, allowed_origins? : Array[String], allowed_hosts? : Array[String]) -> Self
+pub fn McpHttpOptions::McpHttpOptions(legacy_mode? : LegacyHttpMode, response_mode? : HttpResponseMode, max_request_body_size? : Int64, keep_alive_ms? : Int32, allowed_origins? : Array[String], allowed_hosts? : Array[String], allow_any_origin? : Bool) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct McpIcon {

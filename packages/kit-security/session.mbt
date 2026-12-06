@@ -16,9 +16,12 @@ pub struct SessionOptions {
   max_age_secs : Int64
   cookie_options : @http.CookieOptions
   clock : &@runtime.Clock
-  /// Optional custom 12-byte CSPRNG nonce generator (required on `--target wasm`;
-  /// defaults to OS / Web Crypto CSPRNG on Native & JS and fails closed if unavailable).
+  /// Optional custom 12-byte CSPRNG nonce generator for AEAD cookie encryption
+  /// (required on `--target wasm`; defaults to OS / Web Crypto CSPRNG on Native & JS).
   nonce_generator : (() -> Bytes)?
+  /// Optional custom CSPRNG generator for internal session IDs (`_sid`), kept separate from
+  /// `nonce_generator` so deterministic counter nonces never produce predictable session IDs.
+  id_generator : (() -> Bytes)?
 }
 
 ///|
@@ -34,6 +37,7 @@ pub fn SessionOptions::SessionOptions(
   ),
   clock~ : &@runtime.Clock = @runtime.SystemClock::SystemClock(),
   nonce_generator? : () -> Bytes,
+  id_generator? : () -> Bytes,
 ) -> SessionOptions {
   {
     keys: keys.copy(),
@@ -42,22 +46,94 @@ pub fn SessionOptions::SessionOptions(
     cookie_options,
     clock,
     nonce_generator,
+    id_generator,
+  }
+}
+
+///|
+const SESSION_ID_FIELD : String = "_sid"
+
+///|
+fn generate_session_id(nonce_gen : (() -> Bytes)?) -> String {
+  let raw : Bytes = match nonce_gen {
+    Some(gen) => gen()
+    None => security_random_bytes(16) catch { _ => b"" }
+  }
+  if raw.is_empty() {
+    ""
+  } else {
+    @crypto.base64url_encode(raw[:])
   }
 }
 
 ///|
 /// Request-scoped mutable session bag stored on `Context` under `session_key`.
+/// Maintains a stable internal `_sid` identifier across normal `set()` updates so CSRF tokens
+/// bound to the session do not break when AEAD cookie ciphertexts rotate; call `regenerate()`
+/// on login / privilege changes to rotate `_sid` and defeat session fixation.
 pub struct Session {
   priv data : Map[String, Json]
   priv mut dirty : Bool
   priv mut destroyed : Bool
+  priv id_gen : (() -> Bytes)?
 }
 
 ///|
-pub fn Session::Session(data~ : Map[String, Json] = Map([])) -> Session {
+pub fn Session::Session(
+  data~ : Map[String, Json] = Map([]),
+  id_generator? : () -> Bytes,
+) -> Session {
   let copied : Map[String, Json] = Map([])
   data.each((k, v) => copied[k] = v)
-  { data: copied, dirty: false, destroyed: false, }
+  { data: copied, dirty: false, destroyed: false, id_gen: id_generator, }
+}
+
+///|
+/// Read-only inspection of the internal session identifier (`_sid`) without minting a new ID
+/// or marking the session dirty (safe to call from CSRF / auth guards on unauthenticated requests).
+pub fn Session::peek_id(self : Session) -> String? {
+  if self.destroyed {
+    return None
+  }
+  match self.data.get(SESSION_ID_FIELD) {
+    Some(String(s)) if !s.is_empty() => Some(s)
+    _ => None
+  }
+}
+
+///|
+/// Returns the stable internal session identifier (`_sid`), lazily minting one if absent.
+pub fn Session::id(self : Session) -> String {
+  if self.destroyed {
+    return ""
+  }
+  match self.data.get(SESSION_ID_FIELD) {
+    Some(String(s)) if !s.is_empty() => s
+    _ => {
+      let sid = generate_session_id(self.id_gen)
+      if !sid.is_empty() {
+        self.data[SESSION_ID_FIELD] = Json::string(sid)
+        self.dirty = true
+      }
+      sid
+    }
+  }
+}
+
+///|
+/// Rotates the internal session identifier (`_sid`) to defeat session fixation on login
+/// or privilege elevation, marking the session dirty so the updated cookie is emitted.
+pub fn Session::regenerate(self : Session, new_id? : String) -> String {
+  self.destroyed = false
+  let sid = match new_id {
+    Some(s) if !s.is_empty() => s
+    _ => generate_session_id(self.id_gen)
+  }
+  if !sid.is_empty() {
+    self.data[SESSION_ID_FIELD] = Json::string(sid)
+  }
+  self.dirty = true
+  sid
 }
 
 ///|
@@ -80,6 +156,12 @@ pub fn Session::get_string(self : Session, key : String) -> String? {
 ///|
 pub fn Session::set(self : Session, key : String, value : Json) -> Unit {
   self.destroyed = false
+  if !self.data.contains(SESSION_ID_FIELD) && key != SESSION_ID_FIELD {
+    let sid = generate_session_id(self.id_gen)
+    if !sid.is_empty() {
+      self.data[SESSION_ID_FIELD] = Json::string(sid)
+    }
+  }
   self.data[key] = value
   self.dirty = true
 }
@@ -312,9 +394,9 @@ pub impl @core.CapabilityBundle for SessionBundle with fn install(self, app) -> 
           ) catch {
             _ => Map([])
           }
-          Session::Session(data~)
+          Session::Session(data~, id_generator?=opts.id_generator)
         }
-        None => Session::Session()
+        None => Session::Session(id_generator?=opts.id_generator)
       }
       ctx.set(session_key, sess)
       None

@@ -123,21 +123,6 @@ fn cache_control_has_directive(cc : String, target : String) -> Bool {
 }
 
 ///|
-fn has_vary_star(resp : @http.Response) -> Bool {
-  match resp.headers.get("vary") {
-    Some(v) => {
-      for part in v.split(",") {
-        if part.trim() == "*" {
-          return true
-        }
-      }
-      false
-    }
-    None => false
-  }
-}
-
-///|
 fn vary_headers_contains(vary_headers : Array[String], name : String) -> Bool {
   let target = name.to_lower()
   for h in vary_headers {
@@ -171,13 +156,108 @@ fn is_request_cache_eligible(
 }
 
 ///|
-/// Checks whether a response contains private/per-user or unshareable (`Vary: *`) state
-/// that must never be cached in shared KvStore or shared across coalesced SingleFlight waiters.
-fn is_response_unshareable(resp : @http.Response) -> Bool {
+
+///|
+fn has_unlisted_vary_header(
+  resp : @http.Response,
+  vary_headers : Array[String],
+) -> Bool {
+  for val in resp.headers.get_all("vary") {
+    for part in val.split(",") {
+      let tok = part.trim().to_lower().to_owned()
+      if tok.is_empty() {
+        continue
+      }
+      if tok == "*" || !vary_headers_contains(vary_headers, tok) {
+        return true
+      }
+    }
+  }
+  false
+}
+
+///|
+fn merge_vary_headers(
+  headers : @http.Headers,
+  vary_headers : Array[String],
+) -> Unit {
+  if vary_headers.is_empty() {
+    return
+  }
+  let existing : Array[String] = []
+  let seen : Map[String, Bool] = Map([])
+  for val in headers.get_all("vary") {
+    for part in val.split(",") {
+      let t = part.trim().to_owned()
+      let low = t.to_lower()
+      if !t.is_empty() && !seen.contains(low) {
+        seen[low] = true
+        existing.push(t)
+      }
+    }
+  }
+  for h in vary_headers {
+    let t = h.trim().to_owned()
+    let low = t.to_lower()
+    if !t.is_empty() && !seen.contains(low) {
+      seen[low] = true
+      existing.push(t)
+    }
+  }
+  if !existing.is_empty() {
+    headers.set("vary", existing.join(", "))
+  }
+}
+
+///|
+fn query_param_key(pair : String) -> String {
+  match pair.find("=") {
+    Some(eq_idx) => pair[:eq_idx].to_owned()
+    None => pair
+  }
+}
+
+///|
+fn canonicalize_raw_query(raw_query : String) -> String {
+  if raw_query.is_empty() {
+    return ""
+  }
+  let parts : Array[(String, Int32, String)] = []
+  let mut idx : Int32 = 0
+  for seg in raw_query.split("&") {
+    let s = seg.to_owned()
+    if !s.is_empty() {
+      parts.push((query_param_key(s), idx, s))
+      idx = idx + 1
+    }
+  }
+  // Stable sort by parameter key only so duplicate-key ordering (e.g. `?sort=price&sort=date`) is preserved
+  parts.sort_by((a, b) => {
+    let cmp = a.0.compare(b.0)
+    if cmp != 0 {
+      cmp
+    } else {
+      a.1.compare(b.1)
+    }
+  })
+  let out : Array[String] = []
+  for p in parts {
+    out.push(p.2)
+  }
+  out.join("&")
+}
+
+///|
+/// Checks whether a response contains private/per-user or unshareable (`Vary: *` or unlisted `Vary` headers)
+/// state that must never be cached in shared KvStore or shared across coalesced SingleFlight waiters.
+fn is_response_unshareable(
+  resp : @http.Response,
+  vary_headers : Array[String],
+) -> Bool {
   if !resp.cookies.is_empty() || resp.headers.has("set-cookie") {
     return true
   }
-  if has_vary_star(resp) {
+  if has_unlisted_vary_header(resp, vary_headers) {
     return true
   }
   match resp.headers.get("cache-control") {
@@ -190,12 +270,15 @@ fn is_response_unshareable(resp : @http.Response) -> Bool {
 
 ///|
 /// Response-side anti-cache-poisoning guard:
-/// Only status 200, non-private, non-no-cache, non-Vary-* responses may enter KvStore.
-fn is_response_cacheable_headers(resp : @http.Response) -> Bool {
+/// Only status 200, non-private, non-no-cache, Vary-aligned responses may enter KvStore.
+fn is_response_cacheable_headers(
+  resp : @http.Response,
+  vary_headers : Array[String],
+) -> Bool {
   if resp.status != 200 {
     return false
   }
-  if is_response_unshareable(resp) {
+  if is_response_unshareable(resp, vary_headers) {
     return false
   }
   match resp.headers.get("cache-control") {
@@ -213,10 +296,11 @@ fn build_cache_key(
   headers : @http.Headers,
   vary_headers : Array[String],
 ) -> String {
-  let path_and_query = if raw_query.is_empty() {
+  let canon_query = canonicalize_raw_query(raw_query)
+  let path_and_query = if canon_query.is_empty() {
     norm_path
   } else {
-    "\{norm_path}?\{raw_query}"
+    "\{norm_path}?\{canon_query}"
   }
   let base = "\{prefix}GET:\{path_and_query}"
   if vary_headers.is_empty() {
@@ -313,11 +397,13 @@ fn response_with_cache_header(
 fn CachedPage::to_response(
   self : CachedPage,
   cache_status : String,
+  vary_headers~ : Array[String] = [],
 ) -> @http.Response {
   let headers = @http.Headers::Headers()
   for pair in self.headers {
     headers.append(pair.0, pair.1)
   }
+  merge_vary_headers(headers, vary_headers)
   headers.set(SSR_CACHE_HEADER, cache_status)
   let body : @http.Body = if self.body.is_empty() {
     @http.Body::Empty
@@ -443,6 +529,7 @@ async fn SsrBundle::render_and_maybe_store_inner(
   cache_key : String,
   store_kv : (&@runtime.KvStore, Int32?)?,
   store_mem : Bool,
+  vary_headers : Array[String],
   reset_depth : Bool,
 ) -> SwrOutcome raise SsrError {
   let (ssr_ctx, loopback_cookies) = build_render_context(
@@ -453,12 +540,12 @@ async fn SsrBundle::render_and_maybe_store_inner(
   )
   let raw_resp = self.engine.render(req, ssr_ctx)
   let resp = merge_loopback_cookies(raw_resp, loopback_cookies)
-  if is_response_unshareable(resp) {
+  if is_response_unshareable(resp, vary_headers) {
     return SwrOutcome::SingleCallerOnly({
       val: Some(response_with_cache_header(resp, "BYPASS")),
     })
   }
-  if !is_response_cacheable_headers(resp) {
+  if !is_response_cacheable_headers(resp, vary_headers) {
     match resp.body {
       @http.Body::Empty =>
         return SwrOutcome::SharedBuffered({
@@ -492,10 +579,12 @@ async fn SsrBundle::render_and_maybe_store_inner(
   }
   match try_buffer_for_cache(resp) {
     Ok(bytes) => {
+      let cached_headers = resp.headers.clone()
+      merge_vary_headers(cached_headers, vary_headers)
       let page : CachedPage = {
         status: resp.status,
         stored_at_ms: ctx.clock().now_ms(),
-        headers: resp.headers.entries(),
+        headers: cached_headers.entries(),
         body: bytes,
       }
       match store_kv {
@@ -535,17 +624,18 @@ async fn SsrBundle::render_and_maybe_store(
   cache_key : String,
   store_kv : (&@runtime.KvStore, Int32?)?,
   store_mem : Bool,
+  vary_headers : Array[String],
   timeout_ms : Int32,
   reset_depth~ : Bool = false,
 ) -> SwrOutcome raise SsrError {
   if timeout_ms <= 0 {
     return self.render_and_maybe_store_inner(
-      ctx, req, cache_key, store_kv, store_mem, reset_depth,
+      ctx, req, cache_key, store_kv, store_mem, vary_headers, reset_depth,
     )
   }
   let res = @async.with_timeout_opt(timeout_ms, () => {
     self.render_and_maybe_store_inner(
-      ctx, req, cache_key, store_kv, store_mem, reset_depth,
+      ctx, req, cache_key, store_kv, store_mem, vary_headers, reset_depth,
     )
   }) catch {
     err => raise as_ssr_error(err)
@@ -666,7 +756,7 @@ async fn SsrBundle::handle_prerender(
       match cached_raw {
         Some(raw) =>
           match decode_cached_page(raw) {
-            Some(page) => return page.to_response("HIT")
+            Some(page) => return page.to_response("HIT", vary_headers~)
             None => ()
           }
         None => ()
@@ -678,6 +768,7 @@ async fn SsrBundle::handle_prerender(
           cache_key,
           Some((kv, None)),
           false,
+          vary_headers,
           self.options.render_timeout_ms,
         )
       }) catch {
@@ -687,7 +778,7 @@ async fn SsrBundle::handle_prerender(
     }
     None => {
       match self.prerender_mem.get(cache_key) {
-        Some(page) => return page.to_response("HIT")
+        Some(page) => return page.to_response("HIT", vary_headers~)
         None => ()
       }
       let outcome = self.single_flight.do_once(cache_key[:], () => {
@@ -697,6 +788,7 @@ async fn SsrBundle::handle_prerender(
           cache_key,
           None,
           true,
+          vary_headers,
           self.options.render_timeout_ms,
         )
       }) catch {
@@ -792,7 +884,7 @@ async fn SsrBundle::handle_swr(
           let fresh_ms = eff_ttl.to_int64() * 1000L
           let max_stale_ms = total_ttl_secs_i64 * 1000L
           if age_ms < fresh_ms {
-            return page.to_response("HIT")
+            return page.to_response("HIT", vary_headers~)
           }
           if age_ms < max_stale_ms {
             let reval_key = "reval:\{cache_key}"
@@ -800,18 +892,21 @@ async fn SsrBundle::handle_swr(
               req,
               strip_depth_header=true,
             )
+            let bg_ctx = ctx.detach_for_background(reval_req)
             let reval_timeout = self.options.swr_revalidate_timeout_ms
             ctx
             .exec_ctx()
             .wait_until(() => {
+              defer bg_ctx.run_background_cleanups()
               let run_reval : async () -> Unit = () => {
                 let outcome = self.single_flight.do_once(reval_key[:], () => {
                   self.render_and_maybe_store(
-                    ctx,
+                    bg_ctx,
                     reval_req,
                     cache_key,
                     Some((kv, kv_ttl)),
                     false,
+                    vary_headers,
                     reval_timeout,
                     reset_depth=true,
                   )
@@ -830,7 +925,7 @@ async fn SsrBundle::handle_swr(
                 }
               }
             })
-            return page.to_response("STALE")
+            return page.to_response("STALE", vary_headers~)
           }
         }
         None => ()
@@ -850,6 +945,7 @@ async fn SsrBundle::handle_swr(
       cache_key,
       Some((kv, kv_ttl)),
       false,
+      vary_headers,
       self.options.render_timeout_ms,
     )
   }) catch {

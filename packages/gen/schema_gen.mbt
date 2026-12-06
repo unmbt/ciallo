@@ -73,7 +73,7 @@ priv struct ParsedVariant {
 ///|
 priv enum ParsedKind {
   RecordStruct(Array[ParsedField])
-  NewtypeStruct(String, Int32)
+  NewtypeStruct(@syntax.Type, String, FieldAttr, Int32)
   UnitEnum(variants~ : Array[(String, String)], has_custom_serde~ : Bool)
   TaggedEnum(
     tag_field~ : String,
@@ -128,6 +128,113 @@ fn unquote_string_literal(raw : String) -> String {
 }
 
 ///|
+fn strip_trailing_line_comment(raw : String) -> String {
+  let len = raw.length()
+  let mut in_str = false
+  let mut escaped = false
+  for i in 0..<len {
+    let cu = raw.code_unit_at(i).to_int()
+    if in_str {
+      if escaped {
+        escaped = false
+      } else if cu == 92 {
+        escaped = true
+      } else if cu == 34 {
+        in_str = false
+      }
+    } else if cu == 34 {
+      in_str = true
+    } else if cu == 47 && i + 1 < len && raw.code_unit_at(i + 1).to_int() == 47 {
+      return raw[:i].trim().to_owned()
+    }
+  }
+  raw.trim().to_owned()
+}
+
+///|
+fn has_unterminated_string_literal(raw : String) -> Bool {
+  let len = raw.length()
+  let mut in_str = false
+  let mut escaped = false
+  for i in 0..<len {
+    let cu = raw.code_unit_at(i).to_int()
+    if in_str {
+      if escaped {
+        escaped = false
+      } else if cu == 92 {
+        escaped = true
+      } else if cu == 34 {
+        in_str = false
+      }
+    } else if cu == 34 {
+      in_str = true
+    }
+  }
+  in_str
+}
+
+///|
+fn split_directive_name_and_args(rest_raw : String) -> (String, String) {
+  let rest = strip_trailing_line_comment(rest_raw)
+  let len = rest.length()
+  let mut lp : Int32 = -1
+  let mut in_str = false
+  let mut escaped = false
+  for i in 0..<len {
+    let cu = rest.code_unit_at(i).to_int()
+    if in_str {
+      if escaped {
+        escaped = false
+      } else if cu == 92 {
+        escaped = true
+      } else if cu == 34 {
+        in_str = false
+      }
+    } else if cu == 34 {
+      in_str = true
+    } else if cu == 40 {
+      lp = i
+      break
+    }
+  }
+  if lp < 0 {
+    return (rest.trim().to_owned(), "")
+  }
+  let mut depth : Int32 = 0
+  let mut rp : Int32 = -1
+  in_str = false
+  escaped = false
+  for i in lp..<len {
+    let cu = rest.code_unit_at(i).to_int()
+    if in_str {
+      if escaped {
+        escaped = false
+      } else if cu == 92 {
+        escaped = true
+      } else if cu == 34 {
+        in_str = false
+      }
+    } else if cu == 34 {
+      in_str = true
+    } else if cu == 40 {
+      depth = depth + 1
+    } else if cu == 41 {
+      depth = depth - 1
+      if depth == 0 {
+        rp = i
+        break
+      }
+    }
+  }
+  if rp > lp {
+    (rest[:lp].trim().to_owned(), rest[lp + 1:rp].to_owned())
+  } else {
+    // Preserve unclosed args so strict unterminated-string checks can report errors
+    (rest[:lp].trim().to_owned(), rest[lp + 1:].to_owned())
+  }
+}
+
+///|
 fn parse_attr_args(inner : String) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
   let mut in_str = false
@@ -138,35 +245,57 @@ fn parse_attr_args(inner : String) -> Array[(String, String)] {
     let is_sep = if i == len {
       true
     } else {
-      let ch = inner.code_unit_at(i).unsafe_to_char()
+      // Compare raw UTF-16 code units directly so non-BMP surrogate pairs never trigger unsafe_to_char
+      let cu = inner.code_unit_at(i).to_int()
       if in_str {
         if escaped {
           escaped = false
-        } else if ch == '\\' {
+        } else if cu == 92 {
           escaped = true
-        } else if ch == '"' {
+        } else if cu == 34 {
           in_str = false
         }
         false
-      } else if ch == '"' {
+      } else if cu == 34 {
         in_str = true
         false
       } else {
-        ch == ','
+        cu == 44
       }
     }
     if is_sep {
       let piece = inner[start:i].trim().to_owned()
       if !piece.is_empty() {
-        match piece.find("=") {
-          Some(eq_idx) =>
-            out.push(
-              (
-                piece[:eq_idx].trim().to_owned(),
-                piece[eq_idx + 1:].trim().to_owned(),
-              ),
-            )
-          None => out.push(("", piece))
+        // Only treat `=` as a key=value separator if it appears outside string literals
+        let mut eq_idx : Int32 = -1
+        let mut p_in_str = false
+        let mut p_esc = false
+        for pi in 0..<piece.length() {
+          let pcu = piece.code_unit_at(pi).to_int()
+          if p_in_str {
+            if p_esc {
+              p_esc = false
+            } else if pcu == 92 {
+              p_esc = true
+            } else if pcu == 34 {
+              p_in_str = false
+            }
+          } else if pcu == 34 {
+            p_in_str = true
+          } else if pcu == 61 {
+            eq_idx = pi
+            break
+          }
+        }
+        if eq_idx >= 0 {
+          out.push(
+            (
+              piece[:eq_idx].trim().to_owned(),
+              piece[eq_idx + 1:].trim().to_owned(),
+            ),
+          )
+        } else {
+          out.push(("", piece))
         }
       }
       start = i + 1
@@ -176,19 +305,82 @@ fn parse_attr_args(inner : String) -> Array[(String, String)] {
 }
 
 ///|
-fn apply_field_attr(line_trimmed : String, attr : FieldAttr) -> Bool {
+fn split_ciallo_directive(line_trimmed : String) -> (String, String)? {
   if !line_trimmed.has_prefix("#ciallo.") {
-    return false
+    return None
   }
   let rest = line_trimmed[8:].to_owned()
-  let (kind, args_str) = match rest.find("(") {
-    Some(lp) =>
-      match rest.rev_find(")") {
-        Some(rp) if rp > lp =>
-          (rest[:lp].trim().to_owned(), rest[lp + 1:rp].to_owned())
-        _ => (rest.trim().to_owned(), "")
-      }
-    None => (rest.trim().to_owned(), "")
+  Some(split_directive_name_and_args(rest))
+}
+
+///|
+fn parse_int_param(
+  raw : String,
+  key : String,
+  file : String,
+  line : Int32,
+) -> Int32 raise GenError {
+  @string.parse_int(raw) catch {
+    _ =>
+      raise GenError::InvalidSource(
+        file~,
+        line~,
+        message="invalid Int32 value '\{raw}' for parameter '\{key}'",
+      )
+  }
+}
+
+///|
+fn parse_int64_param(
+  raw : String,
+  key : String,
+  file : String,
+  line : Int32,
+) -> Int64 raise GenError {
+  @string.parse_int64(raw) catch {
+    _ =>
+      raise GenError::InvalidSource(
+        file~,
+        line~,
+        message="invalid Int64 value '\{raw}' for parameter '\{key}'",
+      )
+  }
+}
+
+///|
+fn parse_double_param(
+  raw : String,
+  key : String,
+  file : String,
+  line : Int32,
+) -> Double raise GenError {
+  @string.parse_double(raw) catch {
+    _ =>
+      raise GenError::InvalidSource(
+        file~,
+        line~,
+        message="invalid Double value '\{raw}' for parameter '\{key}'",
+      )
+  }
+}
+
+///|
+fn apply_field_attr(
+  line_trimmed : String,
+  attr : FieldAttr,
+  file : String,
+  line : Int32,
+) -> Bool raise GenError {
+  let (kind, args_str) = match split_ciallo_directive(line_trimmed) {
+    Some(pair) => pair
+    None => return false
+  }
+  if has_unterminated_string_literal(args_str) {
+    raise GenError::InvalidSource(
+      file~,
+      line~,
+      message="unterminated string literal in #ciallo.\{kind}(...)",
+    )
   }
   let args = parse_attr_args(args_str)
   match kind {
@@ -196,60 +388,107 @@ fn apply_field_attr(line_trimmed : String, attr : FieldAttr) -> Bool {
       for pair in args {
         match pair.0 {
           "min_len" =>
-            attr.min_len = Some(@string.parse_int(pair.1)) catch { _ => None }
+            attr.min_len = Some(parse_int_param(pair.1, pair.0, file, line))
           "max_len" =>
-            attr.max_len = Some(@string.parse_int(pair.1)) catch { _ => None }
+            attr.max_len = Some(parse_int_param(pair.1, pair.0, file, line))
           "format" => attr.format = Some(unquote_string_literal(pair.1))
           "pattern" => attr.pattern = Some(unquote_string_literal(pair.1))
           "desc" | "description" =>
             attr.description = Some(unquote_string_literal(pair.1))
-          _ => ()
+          other =>
+            raise GenError::InvalidSource(
+              file~,
+              line~,
+              message="unknown parameter '\{other}' in #ciallo.string(...); allowed: min_len, max_len, format, pattern, desc, description",
+            )
         }
       }
     "int" =>
       for pair in args {
         match pair.0 {
           "min" =>
-            attr.min_int = Some(@string.parse_int64(pair.1)) catch { _ => None }
+            attr.min_int = Some(parse_int64_param(pair.1, pair.0, file, line))
           "max" =>
-            attr.max_int = Some(@string.parse_int64(pair.1)) catch { _ => None }
+            attr.max_int = Some(parse_int64_param(pair.1, pair.0, file, line))
           "desc" | "description" =>
             attr.description = Some(unquote_string_literal(pair.1))
-          _ => ()
+          other =>
+            raise GenError::InvalidSource(
+              file~,
+              line~,
+              message="unknown parameter '\{other}' in #ciallo.int(...); allowed: min, max, desc, description",
+            )
         }
       }
     "number" =>
       for pair in args {
         match pair.0 {
           "min" =>
-            attr.min_num = Some(@string.parse_double(pair.1)) catch {
-              _ => None
-            }
+            attr.min_num = Some(parse_double_param(pair.1, pair.0, file, line))
           "max" =>
-            attr.max_num = Some(@string.parse_double(pair.1)) catch {
-              _ => None
-            }
+            attr.max_num = Some(parse_double_param(pair.1, pair.0, file, line))
           "desc" | "description" =>
             attr.description = Some(unquote_string_literal(pair.1))
-          _ => ()
+          other =>
+            raise GenError::InvalidSource(
+              file~,
+              line~,
+              message="unknown parameter '\{other}' in #ciallo.number(...); allowed: min, max, desc, description",
+            )
         }
       }
     "array" =>
       for pair in args {
         match pair.0 {
           "min_items" =>
-            attr.min_items = Some(@string.parse_int(pair.1)) catch { _ => None }
+            attr.min_items = Some(parse_int_param(pair.1, pair.0, file, line))
           "max_items" =>
-            attr.max_items = Some(@string.parse_int(pair.1)) catch { _ => None }
-          _ => ()
+            attr.max_items = Some(parse_int_param(pair.1, pair.0, file, line))
+          "desc" | "description" =>
+            attr.description = Some(unquote_string_literal(pair.1))
+          other =>
+            raise GenError::InvalidSource(
+              file~,
+              line~,
+              message="unknown parameter '\{other}' in #ciallo.array(...); allowed: min_items, max_items, desc, description",
+            )
         }
       }
-    "sensitive" => attr.sensitive = true
-    "desc" | "description" =>
+    "sensitive" => {
       if !args.is_empty() {
-        attr.description = Some(unquote_string_literal(args[0].1))
+        raise GenError::InvalidSource(
+          file~,
+          line~,
+          message="#ciallo.sensitive takes no parameters",
+        )
       }
-    _ => return false
+      attr.sensitive = true
+    }
+    "desc" | "description" => {
+      if args.is_empty() {
+        raise GenError::InvalidSource(
+          file~,
+          line~,
+          message="#ciallo.\{kind} requires a description string",
+        )
+      }
+      for pair in args {
+        if pair.0 != "" && pair.0 != "desc" && pair.0 != "description" {
+          raise GenError::InvalidSource(
+            file~,
+            line~,
+            message="unknown parameter '\{pair.0}' in #ciallo.\{kind}(...)",
+          )
+        }
+      }
+      attr.description = Some(unquote_string_literal(args[0].1))
+    }
+    other =>
+      raise GenError::InvalidSource(
+        file~,
+        line~,
+        message="unknown #ciallo.\{other} field directive; allowed: string, int, number, array, sensitive, desc, description",
+      )
   }
   true
 }
@@ -491,81 +730,174 @@ fn is_known_non_dynamic_primitive(ty_str : String) -> Bool {
 }
 
 ///|
-fn find_ciallo_serde_tag(attrs : Array[String]) -> String? {
+fn find_ciallo_serde_tag(
+  attrs : Array[String],
+  file : String,
+  line : Int32,
+) -> String? raise GenError {
   for a in attrs {
-    if a.has_prefix("#ciallo.serde(") {
-      match a.find("(") {
-        Some(lp) =>
-          match a.rev_find(")") {
-            Some(rp) if rp > lp => {
-              let args = parse_attr_args(a[lp + 1:rp].to_owned())
-              for pair in args {
-                if pair.0 == "tag" {
-                  let val = unquote_string_literal(pair.1)
-                  if !val.is_empty() {
-                    return Some(val)
-                  }
-                }
+    match split_ciallo_directive(a) {
+      Some(("serde", args_str)) => {
+        if has_unterminated_string_literal(args_str) {
+          raise GenError::InvalidSource(
+            file~,
+            line~,
+            message="unterminated string literal in #ciallo.serde(...)",
+          )
+        }
+        let args = parse_attr_args(args_str)
+        let mut found : String? = None
+        for pair in args {
+          match pair.0 {
+            "tag" => {
+              let val = unquote_string_literal(pair.1)
+              if val.is_empty() {
+                raise GenError::InvalidSource(
+                  file~,
+                  line~,
+                  message="#ciallo.serde(tag=...) requires a non-empty tag string",
+                )
               }
+              found = Some(val)
             }
-            _ => ()
+            other =>
+              raise GenError::InvalidSource(
+                file~,
+                line~,
+                message="unknown parameter '\{other}' in #ciallo.serde(...); allowed: tag",
+              )
           }
-        None => ()
+        }
+        if found is Some(_) {
+          return found
+        }
+        raise GenError::InvalidSource(
+          file~,
+          line~,
+          message="#ciallo.serde(...) requires tag=\"...\"",
+        )
       }
+      _ => ()
     }
   }
   None
 }
 
 ///|
-fn find_ciallo_rename(attrs : Array[String]) -> String? {
+fn find_ciallo_rename(
+  attrs : Array[String],
+  file : String,
+  line : Int32,
+) -> String? raise GenError {
   for a in attrs {
-    if a.has_prefix("#ciallo.rename(") {
-      match a.find("(") {
-        Some(lp) =>
-          match a.rev_find(")") {
-            Some(rp) if rp > lp => {
-              let args = parse_attr_args(a[lp + 1:rp].to_owned())
-              if !args.is_empty() {
-                let val = unquote_string_literal(args[0].1)
-                if !val.is_empty() {
-                  return Some(val)
-                }
-              }
-            }
-            _ => ()
+    match split_ciallo_directive(a) {
+      Some(("rename", args_str)) => {
+        if has_unterminated_string_literal(args_str) {
+          raise GenError::InvalidSource(
+            file~,
+            line~,
+            message="unterminated string literal in #ciallo.rename(...)",
+          )
+        }
+        let args = parse_attr_args(args_str)
+        if args.is_empty() {
+          raise GenError::InvalidSource(
+            file~,
+            line~,
+            message="#ciallo.rename(...) requires a non-empty string value",
+          )
+        }
+        for pair in args {
+          if pair.0 != "" && pair.0 != "name" {
+            raise GenError::InvalidSource(
+              file~,
+              line~,
+              message="unknown parameter '\{pair.0}' in #ciallo.rename(...); allowed: positional string or name=\"...\"",
+            )
           }
-        None => ()
+        }
+        let val = unquote_string_literal(args[0].1)
+        if val.is_empty() {
+          raise GenError::InvalidSource(
+            file~,
+            line~,
+            message="#ciallo.rename(...) requires a non-empty string value",
+          )
+        }
+        return Some(val)
       }
+      _ => ()
     }
   }
   None
 }
 
 ///|
-fn find_ciallo_schema_attr(attrs : Array[String]) -> (Bool, String?) {
+fn validate_top_level_schema_attrs(
+  attrs : Array[String],
+  is_newtype : Bool,
+  file : String,
+  line : Int32,
+) -> Unit raise GenError {
   for a in attrs {
-    if a == "#ciallo.schema" {
-      return (true, None)
-    }
-    if a.has_prefix("#ciallo.schema(") {
-      let mut custom_id : String? = None
-      match a.find("(") {
-        Some(lp) =>
-          match a.rev_find(")") {
-            Some(rp) if rp > lp => {
-              let args = parse_attr_args(a[lp + 1:rp].to_owned())
-              for pair in args {
-                if pair.0 == "id" || pair.0 == "" {
-                  custom_id = Some(unquote_string_literal(pair.1))
-                }
-              }
+    match split_ciallo_directive(a) {
+      Some((kind, _)) =>
+        match kind {
+          "schema" | "serde" | "provider" | "desc" | "description" => ()
+          "string" | "int" | "number" | "array" | "sensitive" =>
+            if !is_newtype {
+              raise GenError::InvalidSource(
+                file~,
+                line~,
+                message="#ciallo.\{kind} is a field directive and cannot be placed on a non-newtype declaration",
+              )
             }
-            _ => ()
+          other =>
+            raise GenError::InvalidSource(
+              file~,
+              line~,
+              message="unknown top-level directive #ciallo.\{other}",
+            )
+        }
+      None => ()
+    }
+  }
+}
+
+///|
+fn find_ciallo_schema_attr(
+  attrs : Array[String],
+  file : String,
+  line : Int32,
+) -> (Bool, String?) raise GenError {
+  for a in attrs {
+    match split_ciallo_directive(a) {
+      Some(("schema", args_str)) => {
+        if has_unterminated_string_literal(args_str) {
+          raise GenError::InvalidSource(
+            file~,
+            line~,
+            message="unterminated string literal in #ciallo.schema(...)",
+          )
+        }
+        let mut custom_id : String? = None
+        if !args_str.trim().is_empty() {
+          let args = parse_attr_args(args_str)
+          for pair in args {
+            match pair.0 {
+              "id" | "" => custom_id = Some(unquote_string_literal(pair.1))
+              other =>
+                raise GenError::InvalidSource(
+                  file~,
+                  line~,
+                  message="unknown parameter '\{other}' in #ciallo.schema(...); allowed: id",
+                )
+            }
           }
-        None => ()
+        }
+        return (true, custom_id)
       }
-      return (true, custom_id)
+      _ => ()
     }
   }
   (false, None)
@@ -707,12 +1039,32 @@ fn parse_schema_defs(
   for item in impls {
     match item {
       @syntax.Impl::TopTypeDef(td) => {
+        let decl_line = td.loc.start.lnum
         let top_attrs = collect_attr_strings(td.attrs, td.doc)
-        let (has_schema, custom_id) = find_ciallo_schema_attr(top_attrs)
+        let (has_schema, custom_id) = find_ciallo_schema_attr(
+          top_attrs, file, decl_line,
+        )
         if !has_schema {
+          // Catch misspelled #ciallo.* schema directives even if `#ciallo.schema` itself had a typo
+          for a in top_attrs {
+            match split_ciallo_directive(a) {
+              Some(("provider", _)) => ()
+              Some((other, _)) =>
+                raise GenError::InvalidSource(
+                  file~,
+                  line=decl_line,
+                  message="unknown or misplaced top-level directive #ciallo.\{other} on type '\{td.tycon}'",
+                )
+              None => ()
+            }
+          }
           continue
         }
-        let decl_line = td.loc.start.lnum
+        let is_newtype = match td.components {
+          @syntax.TypeDesc::TupleStruct(_) => true
+          _ => false
+        }
+        validate_top_level_schema_attrs(top_attrs, is_newtype, file, decl_line)
         let type_params : Array[String] = []
         let mut pcur = td.params
         for ;; {
@@ -747,13 +1099,13 @@ fn parse_schema_defs(
                   }
                   // Apply AST & doc-embedded attributes
                   for a in collect_attr_strings(fd.attrs, fd.doc) {
-                    ignore(apply_field_attr(a, attr))
+                    ignore(apply_field_attr(a, attr, file, fline))
                   }
                   // Apply line-anchored `#ciallo.*` attributes directly above the field
                   match inline_attrs.get(fline) {
                     Some(list) =>
                       for a in list {
-                        ignore(apply_field_attr(a, attr))
+                        ignore(apply_field_attr(a, attr, file, fline))
                       }
                     None => ()
                   }
@@ -787,12 +1139,32 @@ fn parse_schema_defs(
             match tys {
               @list.List::More(inner, tail=@list.List::Empty) => {
                 check_syntax_type_canonical(inner, file, decl_line)
+                let nt_attr = FieldAttr::new()
+                match description {
+                  Some(d) => nt_attr.description = Some(d)
+                  None => ()
+                }
+                for a in top_attrs {
+                  match split_ciallo_directive(a) {
+                    Some(("schema", _))
+                    | Some(("serde", _))
+                    | Some(("provider", _)) => ()
+                    Some(_) =>
+                      ignore(apply_field_attr(a, nt_attr, file, decl_line))
+                    None => ()
+                  }
+                }
                 defs.push({
                   name: td.tycon,
                   type_params,
-                  kind: NewtypeStruct(render_syntax_type(inner), decl_line),
+                  kind: NewtypeStruct(
+                    inner,
+                    render_syntax_type(inner),
+                    nt_attr,
+                    decl_line,
+                  ),
                   schema_id,
-                  description,
+                  description: nt_attr.description,
                 })
               }
               _ =>
@@ -803,7 +1175,7 @@ fn parse_schema_defs(
                 )
             }
           @syntax.TypeDesc::Variant(constrs) => {
-            let explicit_tag = find_ciallo_serde_tag(top_attrs)
+            let explicit_tag = find_ciallo_serde_tag(top_attrs, file, decl_line)
             let unit_variants : Array[(String, String)] = []
             let tagged_variants : Array[ParsedVariant] = []
             let mut has_payload = false
@@ -824,12 +1196,20 @@ fn parse_schema_defs(
                       }
                     None => ()
                   }
-                  let renamed = find_ciallo_rename(c_attrs)
+                  let renamed = find_ciallo_rename(c_attrs, file, cline)
                   if renamed is Some(_) {
                     has_rename = true
                   }
+                  let variant_field_attrs : Array[String] = []
+                  for a in c_attrs {
+                    match split_ciallo_directive(a) {
+                      Some(("rename", _)) => ()
+                      Some(_) => variant_field_attrs.push(a)
+                      None => ()
+                    }
+                  }
                   let tag_value = renamed.unwrap_or(c.name.name)
-                  let v_desc = extract_doc_description(c.doc)
+                  let mut v_desc = extract_doc_description(c.doc)
                   let v_fields : Array[ParsedField] = []
                   match c.args {
                     Some(arg_list) => {
@@ -852,21 +1232,80 @@ fn parse_schema_defs(
                                 (true, inner, render_syntax_type(inner))
                               other => (false, other, ty_str)
                             }
+                            let p_attr = FieldAttr::new()
+                            let pline = param.ty.loc().start.lnum
+                            if pline != cline {
+                              match inline_attrs.get(pline) {
+                                Some(list) =>
+                                  for a in list {
+                                    ignore(
+                                      apply_field_attr(a, p_attr, file, pline),
+                                    )
+                                  }
+                                None => ()
+                              }
+                            }
                             v_fields.push({
                               name: fname,
                               is_optional,
                               is_labelled,
                               inner_ty,
                               inner_ty_str,
-                              attr: FieldAttr::new(),
+                              attr: p_attr,
                             })
                             pos_idx += 1
                             acur = atail
                           }
                         }
                       }
+                      if !variant_field_attrs.is_empty() {
+                        if v_fields.length() == 1 {
+                          for a in variant_field_attrs {
+                            ignore(
+                              apply_field_attr(a, v_fields[0].attr, file, cline),
+                            )
+                          }
+                        } else {
+                          for a in variant_field_attrs {
+                            match split_ciallo_directive(a) {
+                              Some((k, _)) if k == "desc" || k == "description" => {
+                                let tmp = FieldAttr::new()
+                                ignore(apply_field_attr(a, tmp, file, cline))
+                                if tmp.description is Some(_) {
+                                  v_desc = tmp.description
+                                }
+                              }
+                              _ =>
+                                raise GenError::InvalidSource(
+                                  file~,
+                                  line=cline,
+                                  message="field-level directive '\{a}' cannot be applied to multi-field enum variant '\{c.name.name}'; attach it to a single-payload variant or individual field",
+                                )
+                            }
+                          }
+                        }
+                      }
                     }
-                    None => unit_variants.push((c.name.name, tag_value))
+                    None => {
+                      for a in variant_field_attrs {
+                        match split_ciallo_directive(a) {
+                          Some((k, _)) if k == "desc" || k == "description" => {
+                            let tmp = FieldAttr::new()
+                            ignore(apply_field_attr(a, tmp, file, cline))
+                            if tmp.description is Some(_) {
+                              v_desc = tmp.description
+                            }
+                          }
+                          _ =>
+                            raise GenError::InvalidSource(
+                              file~,
+                              line=cline,
+                              message="field-level directive '\{a}' cannot be applied to unit enum variant '\{c.name.name}'",
+                            )
+                        }
+                      }
+                      unit_variants.push((c.name.name, tag_value))
+                    }
                   }
                   tagged_variants.push({
                     name: c.name.name,
@@ -958,16 +1397,72 @@ fn format_impl_header(
 }
 
 ///|
+fn is_schema_ignored_file(path : String) -> Bool {
+  path.has_suffix("_test.mbt") ||
+  path.has_suffix("_wbtest.mbt") ||
+  path.has_suffix(".gen.mbt") ||
+  path.has_suffix(".schema.gen.mbt") ||
+  path.has_suffix(".orm_gen.mbt") ||
+  path.has_suffix(".wire_gen.mbt")
+}
+
+///|
+pub fn generate_schema_sources(
+  files : Array[(String, String)],
+) -> String raise GenError {
+  let sorted = files.copy()
+  sorted.sort_by((a, b) => a.0.compare(b.0))
+  let all_defs : Array[ParsedTypeDef] = []
+  let seen_ids : Map[String, String] = Map([])
+  for pair in sorted {
+    let (file, src) = pair
+    if is_schema_ignored_file(file) {
+      continue
+    }
+    let defs = parse_schema_defs(src, file)
+    for d in defs {
+      match seen_ids.get(d.schema_id) {
+        Some(prev_file) =>
+          raise GenError::InvalidSource(
+            file~,
+            line=1,
+            message="duplicate #ciallo.schema id '\{d.schema_id}' (already defined in '\{prev_file}')",
+          )
+        None => seen_ids[d.schema_id] = file
+      }
+      all_defs.push(d)
+    }
+  }
+  emit_schema_defs(all_defs)
+}
+
+///|
 pub fn generate_schema_source(
   source : String,
   file_name~ : String = "<input>.mbt",
 ) -> String raise GenError {
   let defs = parse_schema_defs(source, file_name)
+  let seen_ids : Map[String, Bool] = Map([])
+  for d in defs {
+    if seen_ids.contains(d.schema_id) {
+      raise GenError::InvalidSource(
+        file=file_name,
+        line=1,
+        message="duplicate #ciallo.schema id '\{d.schema_id}'",
+      )
+    }
+    seen_ids[d.schema_id] = true
+  }
+  emit_schema_defs(defs)
+}
+
+///|
+fn emit_schema_defs(defs : Array[ParsedTypeDef]) -> String {
   let sb = StringBuilder()
   sb.write_string("// Generated by unmbt/ciallo-gen; DO NOT EDIT.\n")
   for def in defs {
     let (impl_hdr, full_ty) = format_impl_header(def.type_params, def.name)
-    // schema_id
+    // schema_id (OpenAPI 3.1 component-name safe: [A-Za-z0-9._-])
     sb.write_string("\n///|\n")
     sb.write_string("\{impl_hdr} with fn schema_id(_proxy) -> String? {\n")
     if def.type_params.is_empty() {
@@ -979,9 +1474,9 @@ pub fn generate_schema_source(
           "  parts.push(@schema.Schema::schema_id((None : \{tp}?)).unwrap_or(\"_\"))\n",
         )
       }
-      sb.write_string("  let suffix = parts.join(\",\")\n")
+      sb.write_string("  let suffix = parts.join(\"_\")\n")
       sb.write_string(
-        "  Some(\"\{escape_mbt_string(def.schema_id)}<\\{suffix}>\")\n",
+        "  Some(\"\{escape_mbt_string(def.schema_id)}__\\{suffix}\")\n",
       )
     }
     sb.write_string("}\n")
@@ -1031,8 +1526,10 @@ pub fn generate_schema_source(
           "    ],\n    schema_id?=@schema.Schema::schema_id((None : \{full_ty}?))\{meta_arg},\n  )\n",
         )
       }
-      NewtypeStruct(inner_ty, _line) =>
-        sb.write_string("  @schema.schema_ref_of((None : \{inner_ty}?))\n")
+      NewtypeStruct(inner_ast, inner_ty, nt_attr, _line) => {
+        let expr = emit_field_schema_expr(inner_ast, inner_ty, nt_attr)
+        sb.write_string("  \{expr}\n")
+      }
       UnitEnum(variants~, ..) => {
         let vlist = variants
           .map(v => "\"\{escape_mbt_string(v.1)}\"")
@@ -1040,6 +1537,11 @@ pub fn generate_schema_source(
         sb.write_string("  @schema.SchemaNode::str_enum([\{vlist}])\n")
       }
       TaggedEnum(tag_field~, variants~, ..) => {
+        if !def.type_params.is_empty() {
+          sb.write_string(
+            "  let base_id = @schema.Schema::schema_id((None : \{full_ty}?)).unwrap_or(\"\{escape_mbt_string(def.schema_id)}\")\n",
+          )
+        }
         sb.write_string("  @schema.SchemaNode::union(\n    [\n")
         for v in variants {
           sb.write_string("      @schema.SchemaNode::object(\n        [\n")
@@ -1047,18 +1549,31 @@ pub fn generate_schema_source(
             "          @schema.ObjectField::ObjectField(\"\{escape_mbt_string(tag_field)}\", @schema.SchemaNode::str_enum([\"\{escape_mbt_string(v.tag_value)}\"])),\n",
           )
           for f in v.fields {
+            if f.attr.sensitive {
+              continue
+            }
             let schema_expr = emit_field_schema_expr(
               f.inner_ty,
               f.inner_ty_str,
               f.attr,
             )
+            let opt_args : Array[String] = []
             if f.is_optional {
-              sb.write_string(
-                "          @schema.ObjectField::ObjectField(\"\{escape_mbt_string(f.name)}\", \{schema_expr}, required=false),\n",
-              )
-            } else {
+              opt_args.push("required=false")
+            }
+            match f.attr.description {
+              Some(d) =>
+                opt_args.push("description=\"\{escape_mbt_string(d)}\"")
+              None => ()
+            }
+            if opt_args.is_empty() {
               sb.write_string(
                 "          @schema.ObjectField::ObjectField(\"\{escape_mbt_string(f.name)}\", \{schema_expr}),\n",
+              )
+            } else {
+              let joined = opt_args.join(", ")
+              sb.write_string(
+                "          @schema.ObjectField::ObjectField(\"\{escape_mbt_string(f.name)}\", \{schema_expr}, \{joined}),\n",
               )
             }
           }
@@ -1067,8 +1582,13 @@ pub fn generate_schema_source(
               ",\n        meta=@schema.SchemaMeta::SchemaMeta(description=\"\{escape_mbt_string(d)}\")"
             None => ""
           }
+          let v_schema_id_expr = if def.type_params.is_empty() {
+            "\"\{escape_mbt_string(def.schema_id)}.\{escape_mbt_string(v.name)}\""
+          } else {
+            "\"\\{base_id}.\{escape_mbt_string(v.name)}\""
+          }
           sb.write_string(
-            "        ],\n        schema_id=\"\{escape_mbt_string(def.schema_id)}.\{escape_mbt_string(v.name)}\"\{v_meta},\n      ),\n",
+            "        ],\n        schema_id=\{v_schema_id_expr}\{v_meta},\n      ),\n",
           )
         }
         let u_meta = match def.description {
@@ -1162,8 +1682,14 @@ pub fn generate_schema_source(
           emit_cycle_guarded_checks(checks)
         }
       }
-      NewtypeStruct(inner_ty, _) =>
-        if inner_ty == full_ty || is_known_non_dynamic_primitive(inner_ty) {
+      NewtypeStruct(_inner_ast, inner_ty, nt_attr, _) =>
+        if nt_attr.sensitive {
+          sb.write_string("\n///|\n")
+          sb.write_string(
+            "\{impl_hdr} with fn contains_dynamic_or_sensitive(_proxy) -> Bool {\n  true\n}\n",
+          )
+        } else if inner_ty == full_ty ||
+          is_known_non_dynamic_primitive(inner_ty) {
           emit_cycle_guarded_checks([])
         } else {
           emit_cycle_guarded_checks([
@@ -1172,10 +1698,13 @@ pub fn generate_schema_source(
         }
       UnitEnum(..) => emit_cycle_guarded_checks([])
       TaggedEnum(variants~, ..) => {
+        let mut has_sensitive = false
         let checks : Array[String] = []
         for v in variants {
           for f in v.fields {
-            if f.inner_ty_str != full_ty &&
+            if f.attr.sensitive {
+              has_sensitive = true
+            } else if f.inner_ty_str != full_ty &&
               !is_known_non_dynamic_primitive(f.inner_ty_str) {
               let expr = "@schema.Schema::contains_dynamic_or_sensitive((None : \{f.inner_ty_str}?))"
               if !checks.contains(expr) {
@@ -1184,7 +1713,14 @@ pub fn generate_schema_source(
             }
           }
         }
-        emit_cycle_guarded_checks(checks)
+        if has_sensitive {
+          sb.write_string("\n///|\n")
+          sb.write_string(
+            "\{impl_hdr} with fn contains_dynamic_or_sensitive(_proxy) -> Bool {\n  true\n}\n",
+          )
+        } else {
+          emit_cycle_guarded_checks(checks)
+        }
       }
     }
 

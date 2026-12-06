@@ -906,6 +906,9 @@ async fn dispatch_with_live_sse_or_json(
         let resp_headers = @whttp.Headers::Headers(entries=[
           ("mcp-protocol-version", out_ver),
         ])
+        for h in res.http_headers {
+          resp_headers.append(h.0, h.1)
+        }
         match res.response {
           None => @whttp.Response::empty(status=202, headers=resp_headers)
           Some(rj) =>
@@ -1013,6 +1016,9 @@ async fn dispatch_with_live_sse_or_json(
     let resp_headers = @whttp.Headers::Headers(entries=[
       ("mcp-protocol-version", out_ver),
     ])
+    for h in detailed.http_headers {
+      resp_headers.append(h.0, h.1)
+    }
     match detailed.response {
       None => @whttp.Response::empty(status=202, headers=resp_headers)
       Some(resp_json) =>
@@ -1035,6 +1041,22 @@ async fn dispatch_with_live_sse_or_json(
 }
 
 ///|
+fn extract_host_hostname(raw_host : String) -> String {
+  let trimmed = raw_host.trim().to_lower().to_owned()
+  if trimmed.has_prefix("[") {
+    match trimmed.find("]") {
+      Some(end) => trimmed[:end + 1].to_owned()
+      None => trimmed
+    }
+  } else {
+    match trimmed.find(":") {
+      Some(colon) => trimmed[:colon].to_owned()
+      None => trimmed
+    }
+  }
+}
+
+///|
 fn check_origin_and_host(
   req_headers : @whttp.Headers,
   options : McpHttpOptions,
@@ -1052,14 +1074,68 @@ fn check_origin_and_host(
   }
   match options.allowed_origins {
     Some(origins) =>
-      match validate_origin_header(req_headers.get("origin"), origins) {
-        Some(msg) =>
+      match req_headers.get("origin") {
+        Some(raw_origin) if raw_origin.trim().is_empty() =>
           return Some(
-            jsonrpc_http_error_response(403, err_server_overloaded, msg),
+            jsonrpc_http_error_response(
+              403, err_server_overloaded, "Invalid Origin header: empty",
+            ),
           )
-        None => ()
+        origin_opt =>
+          match validate_origin_header(origin_opt, origins) {
+            Some(msg) =>
+              return Some(
+                jsonrpc_http_error_response(403, err_server_overloaded, msg),
+              )
+            None => ()
+          }
       }
-    None => ()
+    None =>
+      if !options.allow_any_origin {
+        match req_headers.get("origin") {
+          Some(raw_origin) => {
+            if raw_origin.trim().is_empty() {
+              return Some(
+                jsonrpc_http_error_response(
+                  403, err_server_overloaded, "Invalid Origin header: empty",
+                ),
+              )
+            }
+            // Default fail-closed DNS-rebinding defense:
+            // When `allowed_origins` is omitted and `allow_any_origin=false`:
+            // - If `allowed_hosts` is also omitted, ONLY loopback origins are permitted
+            //   (never trust an unvalidated attacker-controlled `Host` header!).
+            // - If `allowed_hosts` was explicitly configured (and `Host` already passed
+            //   `validate_host_header` above), allow origins matching that validated `Host`
+            //   (or loopback when `Host` is loopback).
+            let default_allowed : Array[String] = match options.allowed_hosts {
+              Some(configured_hosts) =>
+                match req_headers.get("host") {
+                  Some(h) if !h.trim().is_empty() => {
+                    let host_name = extract_host_hostname(h)
+                    if host_name == "localhost" ||
+                      host_name == "127.0.0.1" ||
+                      host_name == "[::1]" {
+                      @mcp_protocol.localhost_allowed_origins()
+                    } else {
+                      [host_name]
+                    }
+                  }
+                  _ => configured_hosts
+                }
+              None => @mcp_protocol.localhost_allowed_origins()
+            }
+            match validate_origin_header(Some(raw_origin), default_allowed) {
+              Some(msg) =>
+                return Some(
+                  jsonrpc_http_error_response(403, err_server_overloaded, msg),
+                )
+              None => ()
+            }
+          }
+          None => ()
+        }
+      }
   }
   None
 }
@@ -1396,6 +1472,8 @@ pub fn mount_http(
               )
             }
             let responses : Array[Json] = []
+            let extra_headers : Array[(String, String)] = []
+            let mut batch_http_status : Int32 = 200
             if items.length() <= 1 {
               if items.length() == 1 {
                 let item = items[0]
@@ -1409,6 +1487,12 @@ pub fn mount_http(
                     era_override=(McpEra::Legacy, header_leg_ver),
                     session=server.new_session(),
                   )
+                  for h in res.http_headers {
+                    extra_headers.push(h)
+                  }
+                  if res.http_status == 401 || res.http_status == 403 {
+                    batch_http_status = res.http_status
+                  }
                   match res.response {
                     Some(rj) => responses.push(rj)
                     None => ()
@@ -1421,6 +1505,14 @@ pub fn mount_http(
               let slots : FixedArray[Json?] = FixedArray::make(
                 items.length(),
                 None,
+              )
+              let statuses : FixedArray[Int32] = FixedArray::make(
+                items.length(),
+                200,
+              )
+              let hdr_slots : FixedArray[Array[(String, String)]] = FixedArray::make(
+                items.length(),
+                [],
               )
               let batch_sem = @async.Semaphore::Semaphore(16)
               @async.with_task_group(batch_group => {
@@ -1443,25 +1535,46 @@ pub fn mount_http(
                       session=server.new_session(),
                     )
                     slots[idx] = res.response
+                    statuses[idx] = res.http_status
+                    hdr_slots[idx] = res.http_headers
                   })
                 }
               })
+              let mut auth_count : Int32 = 0
+              let mut first_auth_status : Int32 = 200
               for i in 0..<slots.length() {
+                for h in hdr_slots[i] {
+                  extra_headers.push(h)
+                }
                 match slots[i] {
-                  Some(rj) => responses.push(rj)
+                  Some(rj) => {
+                    responses.push(rj)
+                    if statuses[i] == 401 || statuses[i] == 403 {
+                      auth_count = auth_count + 1
+                      if first_auth_status == 200 {
+                        first_auth_status = statuses[i]
+                      }
+                    }
+                  }
                   None => ()
                 }
+              }
+              if auth_count > 0 && auth_count == responses.length() {
+                batch_http_status = first_auth_status
               }
             }
             let resp_headers = @whttp.Headers::Headers(entries=[
               ("mcp-protocol-version", header_leg_ver),
             ])
+            for h in extra_headers {
+              resp_headers.set(h.0, h.1)
+            }
             if responses.is_empty() {
               @whttp.Response::empty(status=202, headers=resp_headers)
             } else {
               @whttp.Response::json(
                 Json::array(responses),
-                status=200,
+                status=batch_http_status,
                 headers=resp_headers,
               )
             }

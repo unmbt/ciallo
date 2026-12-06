@@ -132,9 +132,11 @@ pub(all) struct CsrfOptions {
   allowed_origins : Array[String]
   secret : Bytes?
   session_cookie_name : String?
+  bind_session : Bool
+  trust_proxy : Bool
   use_fetch_metadata : Bool
 }
-pub fn CsrfOptions::CsrfOptions(cookie_name? : String, header_name? : String, form_field_name? : String, allowed_origins? : Array[String], secret? : Bytes, session_cookie_name? : String, use_fetch_metadata? : Bool) -> Self
+pub fn CsrfOptions::CsrfOptions(cookie_name? : String, header_name? : String, form_field_name? : String, allowed_origins? : Array[String], secret? : Bytes, session_cookie_name? : String, bind_session? : Bool, trust_proxy? : Bool, use_fetch_metadata? : Bool) -> Self
 
 pub struct HelmetBundle {
   options : HelmetOptions
@@ -225,14 +227,17 @@ pub impl PasswordHasher for Pbkdf2Hasher
 pub struct Session {
   // private fields
 }
-pub fn Session::Session(data? : Map[String, @json.Json]) -> Self
+pub fn Session::Session(data? : Map[String, @json.Json], id_generator? : () -> Bytes) -> Self
 pub fn Session::clear(Self) -> Unit
 pub fn Session::destroy(Self) -> Unit
 pub fn Session::entries(Self) -> Map[String, @json.Json]
 pub fn Session::get(Self, String) -> @json.Json?
 pub fn Session::get_string(Self, String) -> String?
+pub fn Session::id(Self) -> String
 pub fn Session::is_destroyed(Self) -> Bool
 pub fn Session::is_dirty(Self) -> Bool
+pub fn Session::peek_id(Self) -> String?
+pub fn Session::regenerate(Self, new_id? : String) -> String
 pub fn Session::remove(Self, String) -> Unit
 pub fn Session::set(Self, String, @json.Json) -> Unit
 pub fn Session::set_string(Self, String, String) -> Unit
@@ -250,8 +255,9 @@ pub struct SessionOptions {
   cookie_options : @http.CookieOptions
   clock : &@runtime.Clock
   nonce_generator : (() -> Bytes)?
+  id_generator : (() -> Bytes)?
 }
-pub fn SessionOptions::SessionOptions(keys~ : Array[@ciallo-config.Secret[Bytes]], cookie_name? : String, max_age_secs? : Int64, cookie_options? : @http.CookieOptions, clock? : &@runtime.Clock, nonce_generator? : () -> Bytes) -> Self
+pub fn SessionOptions::SessionOptions(keys~ : Array[@ciallo-config.Secret[Bytes]], cookie_name? : String, max_age_secs? : Int64, cookie_options? : @http.CookieOptions, clock? : &@runtime.Clock, nonce_generator? : () -> Bytes, id_generator? : () -> Bytes) -> Self
 
 // Type aliases
 

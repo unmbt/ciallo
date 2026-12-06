@@ -98,6 +98,33 @@ fn Context::new(
 }
 
 ///|
+/// Creates a detached `Context` for background `wait_until` tasks (e.g. SSR SWR revalidation)
+/// that shares read-only app/env/providers/clock without referencing the completed request's
+/// cleaned-up locals, pending headers/cookies, or cleanup hooks.
+pub fn Context::detach_for_background(
+  self : Context,
+  req : @http.Request,
+) -> Context {
+  Context::new(
+    self.app,
+    req,
+    self.trace_clock,
+    self.env,
+    @runtime.ExecutionContext::ExecutionContext(),
+    self.providers,
+    self.default_max_body_bytes,
+    self.effective_sse_heartbeat_ms,
+  )
+}
+
+///|
+/// Runs and clears cleanup hooks registered on a detached background `Context`
+/// (created via `detach_for_background`) once the background task completes.
+pub fn Context::run_background_cleanups(self : Context) -> Unit {
+  self.run_cleanups()
+}
+
+///|
 /// Registers a synchronous request-end cleanup callback guaranteed to run via `defer`
 /// even when the request coroutine is cancelled mid-flight (prevents lock/resource deadlocks).
 pub fn Context::on_cleanup(self : Context, cleanup : () -> Unit) -> Unit {

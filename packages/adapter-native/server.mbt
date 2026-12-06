@@ -228,8 +228,11 @@ fn parse_forwarded_proto_host(
         if v.length() >= 2 && v.has_prefix("\"") && v.has_suffix("\"") {
           v = v[1:v.length() - 1].to_owned()
         }
-        if k == "proto" && (v == "http" || v == "https") {
-          proto = Some(v)
+        if k == "proto" {
+          let low_p = v.to_lower()
+          if low_p == "http" || low_p == "https" {
+            proto = Some(low_p)
+          }
         } else if k == "host" && is_valid_host_header(v) {
           host = Some(v)
         }
@@ -283,7 +286,20 @@ fn build_full_url(
                   let scheme = p.unwrap_or("http")
                   resolved = Some("\{scheme}://\{host}")
                 }
-                None => ()
+                None =>
+                  match p {
+                    Some(scheme) if scheme == "https" =>
+                      match headers.get("host") {
+                        Some(req_h) if is_valid_host_header(
+                            req_h.trim().to_owned(),
+                          ) =>
+                          resolved = Some(
+                            "\{scheme}://\{req_h.trim().to_owned()}",
+                          )
+                        _ => ()
+                      }
+                    _ => ()
+                  }
               }
             }
             None => ()
@@ -291,6 +307,25 @@ fn build_full_url(
         }
         let blocked_by_forwarded = allow_forwarded && headers.has("forwarded")
         if resolved is None && allow_x_forwarded && !blocked_by_forwarded {
+          let xfp = match headers.get("x-forwarded-proto") {
+            Some(p) => {
+              let proto_hops = split_proxy_hops(p)
+              if proto_hops.is_empty() {
+                "http"
+              } else {
+                let proto_idx = pick_trusted_hop_index(
+                  proto_hops.length(),
+                  options.trusted_proxy_hops,
+                )
+                if proto_hops[proto_idx].to_lower() == "https" {
+                  "https"
+                } else {
+                  "http"
+                }
+              }
+            }
+            None => "http"
+          }
           match headers.get("x-forwarded-host") {
             Some(xfh) => {
               let host_hops = split_proxy_hops(xfh)
@@ -301,30 +336,18 @@ fn build_full_url(
                 )
                 let host_candidate = host_hops[host_idx]
                 if is_valid_host_header(host_candidate) {
-                  let xfp = match headers.get("x-forwarded-proto") {
-                    Some(p) => {
-                      let proto_hops = split_proxy_hops(p)
-                      if proto_hops.is_empty() {
-                        "http"
-                      } else {
-                        let proto_idx = pick_trusted_hop_index(
-                          proto_hops.length(),
-                          options.trusted_proxy_hops,
-                        )
-                        if proto_hops[proto_idx].to_lower() == "https" {
-                          "https"
-                        } else {
-                          "http"
-                        }
-                      }
-                    }
-                    None => "http"
-                  }
                   resolved = Some("\{xfp}://\{host_candidate}")
                 }
               }
             }
-            None => ()
+            None =>
+              if xfp == "https" {
+                match headers.get("host") {
+                  Some(h) if is_valid_host_header(h.trim().to_owned()) =>
+                    resolved = Some("https://\{h.trim().to_owned()}")
+                  _ => ()
+                }
+              }
           }
         }
       }

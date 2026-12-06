@@ -48,8 +48,7 @@ extern "js" fn js_pg_query(
   #|       if (p.t === "bool") return !!p.v;
   #|       if (p.t === "i32" || p.t === "f64") return p.v;
   #|       if (p.t === "i64") return String(p.v);
-  #|       if (p.t === "text") return p.v;
-  #|       if (p.t === "json") return JSON.parse(p.v);
+  #|       if (p.t === "text" || p.t === "json") return p.v;
   #|       if (p.t === "bytes") {
   #|         const bin = atob(p.v);
   #|         const u8 = new Uint8Array(bin.length);
@@ -59,8 +58,24 @@ extern "js" fn js_pg_query(
   #|       return p.v;
   #|     });
   #|   };
-  #|   const normalizeCell = (v) => {
+  #|   const normalizeCell = (v, oid) => {
   #|     if (v === null || v === undefined) return { t: "null" };
+  #|     if (oid === 16) {
+  #|       if (typeof v === "string") {
+  #|         const s = v.toLowerCase();
+  #|         return { t: "bool", v: s === "t" || s === "true" || s === "1" };
+  #|       }
+  #|       return { t: "bool", v: !!v };
+  #|     }
+  #|     if (oid === 20) return { t: "i64", v: String(v) };
+  #|     if (oid === 21 || oid === 23) return { t: "i32", v: Number(v) | 0 };
+  #|     if (oid === 700 || oid === 701) return { t: "f64", v: Number(v) };
+  #|     if (oid === 114 || oid === 3802) {
+  #|       if (typeof v === "string") {
+  #|         try { return { t: "json", v: JSON.parse(v) }; } catch (_) { return { t: "text", v }; }
+  #|       }
+  #|       return { t: "json", v };
+  #|     }
   #|     if (typeof v === "boolean") return { t: "bool", v };
   #|     if (typeof v === "bigint") return { t: "i64", v: v.toString() };
   #|     if (typeof v === "number") {
@@ -84,15 +99,34 @@ extern "js" fn js_pg_query(
   #|   return (async () => {
   #|     try {
   #|       const args = decodeParams(paramsJson);
-  #|       const res = await client.query(sql, args);
-  #|       const fields = Array.isArray(res?.fields) ? res.fields.map((f) => String(f.name)) : null;
+  #|       let res;
+  #|       try {
+  #|         res = await client.query({ text: sql, values: args, rowMode: "array" });
+  #|       } catch (cfgErr) {
+  #|         if (cfgErr instanceof TypeError && !cfgErr.code) {
+  #|           res = await client.query(sql, args);
+  #|         } else {
+  #|           throw cfgErr;
+  #|         }
+  #|       }
+  #|       if (Array.isArray(res)) {
+  #|         res = res.length > 0 ? res[res.length - 1] : null;
+  #|       }
+  #|       const rawFields = Array.isArray(res?.fields) ? res.fields : null;
+  #|       const fieldNames = rawFields ? rawFields.map((f) => String(f.name)) : null;
+  #|       const fieldOids = rawFields ? rawFields.map((f) => (typeof f.dataTypeID === "number" ? f.dataTypeID : 0)) : null;
   #|       const rows = Array.isArray(res?.rows) ? res.rows.map((r) => {
-  #|         const cols = fields || Object.keys(r || {});
-  #|         const vals = cols.map((c) => normalizeCell(r[c]));
+  #|         if (Array.isArray(r)) {
+  #|           const vals = r.map((v, idx) => normalizeCell(v, fieldOids ? fieldOids[idx] : 0));
+  #|           return { cols: fieldNames || vals.map((_, i) => String(i)), vals };
+  #|         }
+  #|         const cols = fieldNames || Object.keys(r || {});
+  #|         const vals = cols.map((c, idx) => normalizeCell(r[c], fieldOids ? fieldOids[idx] : 0));
   #|         return { cols, vals };
   #|       }) : [];
   #|       return JSON.stringify({
   #|         ok: true,
+  #|         fields: fieldNames || [],
   #|         command: typeof res?.command === "string" ? res.command : "",
   #|         rowCount: typeof res?.rowCount === "number" ? res.rowCount : rows.length,
   #|         rows,
@@ -121,7 +155,7 @@ extern "js" fn js_pg_connect_tx_client(
   #|     typeof pool.totalCount !== "number" &&
   #|     (pool._connected === true ||
   #|       pool._connecting === true ||
-  #|       typeof pool.connection === "object");
+  #|       (pool.connection !== null && typeof pool.connection === "object"));
   #|   if (isStandaloneClient) return pool;
   #|   const c = await pool.connect();
   #|   return c && typeof c.query === "function" ? c : pool;

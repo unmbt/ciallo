@@ -126,21 +126,177 @@ fn strip_leading_sql_comments(sql : StringView) -> String {
 
 ///|
 /// Determines whether a SQL statement is safely read-only and eligible for the Reader pool.
+/// Uses quote/comment/identifier-aware tokenization to prevent false positives on multi-statement
+/// SQL or mutating PRAGMAs and false negatives on `WITH` CTEs referencing `updated_at`/`deleted_at`.
 pub fn is_read_only_sql(sql : StringView) -> Bool {
   let trimmed = strip_leading_sql_comments(sql)
-  let upper = trimmed.to_upper()
-  if upper.has_prefix("SELECT") || upper.has_prefix("EXPLAIN") {
-    return true
+  let len = trimmed.length()
+  if len == 0 {
+    return false
   }
-  if upper.has_prefix("PRAGMA") {
-    return !upper.contains("=")
+  let mut i = 0
+  while i < len {
+    let c = trimmed.code_unit_at(i)
+    if (c >= 'A' && c <= 'Z') ||
+      (c >= 'a' && c <= 'z') ||
+      (c >= '0' && c <= '9') ||
+      c == '_' {
+      i += 1
+    } else {
+      break
+    }
   }
-  if upper.has_prefix("WITH") {
-    return !upper.contains("INSERT") &&
-      !upper.contains("UPDATE") &&
-      !upper.contains("DELETE")
+  if i == 0 {
+    return false
   }
-  false
+  let kw = trimmed[:i].to_upper()
+  let is_pragma = kw == "PRAGMA"
+  let is_with = kw == "WITH"
+  if kw != "SELECT" &&
+    kw != "VALUES" &&
+    kw != "EXPLAIN" &&
+    !is_pragma &&
+    !is_with {
+    return false
+  }
+  let mut in_single = false
+  let mut in_double = false
+  let mut in_backtick = false
+  let mut in_bracket = false
+  let mut in_line_comment = false
+  let mut in_block_comment = false
+  let mut saw_semicolon = false
+  while i < len {
+    let cu = trimmed.code_unit_at(i)
+    let next_cu : UInt16? = if i + 1 < len {
+      Some(trimmed.code_unit_at(i + 1))
+    } else {
+      None
+    }
+    if in_line_comment {
+      if cu == '\n' {
+        in_line_comment = false
+      }
+      i += 1
+    } else if in_block_comment {
+      if cu == '*' && next_cu == Some('/') {
+        in_block_comment = false
+        i += 2
+      } else {
+        i += 1
+      }
+    } else if in_single {
+      if cu == '\'' {
+        if next_cu == Some('\'') {
+          i += 2
+        } else {
+          in_single = false
+          i += 1
+        }
+      } else {
+        i += 1
+      }
+    } else if in_double {
+      if cu == '"' {
+        if next_cu == Some('"') {
+          i += 2
+        } else {
+          in_double = false
+          i += 1
+        }
+      } else {
+        i += 1
+      }
+    } else if in_backtick {
+      if cu == '`' {
+        if next_cu == Some('`') {
+          i += 2
+        } else {
+          in_backtick = false
+          i += 1
+        }
+      } else {
+        i += 1
+      }
+    } else if in_bracket {
+      if cu == ']' {
+        in_bracket = false
+      }
+      i += 1
+    } else if cu == '-' && next_cu == Some('-') {
+      in_line_comment = true
+      i += 2
+    } else if cu == '/' && next_cu == Some('*') {
+      in_block_comment = true
+      i += 2
+    } else if saw_semicolon {
+      if cu == ' ' || cu == '\t' || cu == '\r' || cu == '\n' || cu == ';' {
+        i += 1
+      } else {
+        return false
+      }
+    } else if cu == '\'' {
+      in_single = true
+      i += 1
+    } else if cu == '"' {
+      in_double = true
+      i += 1
+    } else if cu == '`' {
+      in_backtick = true
+      i += 1
+    } else if cu == '[' {
+      in_bracket = true
+      i += 1
+    } else if cu == ';' {
+      saw_semicolon = true
+      i += 1
+    } else if is_pragma && (cu == '=' || cu == '(') {
+      return false
+    } else if (is_with || is_pragma) &&
+      ((cu >= 'A' && cu <= 'Z') || (cu >= 'a' && cu <= 'z') || cu == '_') {
+      let w_start = i
+      while i < len {
+        let wc = trimmed.code_unit_at(i)
+        if (wc >= 'A' && wc <= 'Z') ||
+          (wc >= 'a' && wc <= 'z') ||
+          (wc >= '0' && wc <= '9') ||
+          wc == '_' {
+          i += 1
+        } else {
+          break
+        }
+      }
+      let word = trimmed[w_start:i].to_upper()
+      if is_pragma {
+        match word {
+          "OPTIMIZE"
+          | "SHRINK_MEMORY"
+          | "INCREMENTAL_VACUUM"
+          | "WAL_CHECKPOINT" => return false
+          _ => ()
+        }
+      } else {
+        match word {
+          "INSERT"
+          | "UPDATE"
+          | "DELETE"
+          | "REPLACE"
+          | "CREATE"
+          | "DROP"
+          | "ALTER"
+          | "ATTACH"
+          | "DETACH"
+          | "VACUUM"
+          | "REINDEX"
+          | "PRAGMA" => return false
+          _ => ()
+        }
+      }
+    } else {
+      i += 1
+    }
+  }
+  true
 }
 
 ///|

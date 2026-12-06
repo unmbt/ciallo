@@ -1,0 +1,22 @@
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/env",
+  "moonbitlang/core/string",
+  "unmbt/cac",
+  "unmbt/ciallo-driver-pg" @driver_pg,
+  "unmbt/ciallo-driver-sqlite" @driver_sqlite,
+  "unmbt/ciallo-orm/driver",
+  "unmbt/ciallo-migrate" @migrate,
+}
+
+supported_targets = "-all+native"
+
+pkgtype(kind: "executable")
+
+options(
+  "allow-experimental-packages": [
+    "moonbitlang/core/async",
+    "moonbitlang/core/async/fs",
+  ],
+)

@@ -8,9 +8,13 @@ import {
 }
 
 // Values
+pub fn cabi_realloc(Int32, Int32, Int32, Int32) -> Int32
+
 pub async fn handle_incoming_request(@core.App, WasiIncomingRequest, env? : @runtime.Env) -> WasiOutgoingResponse raise WasiErrorCode
 
 pub async fn handle_wasi_component_request(@core.App, &WasiStreamHost, WasiHandle, WasiHandle, env? : @runtime.Env, read_chunk_bytes? : Int64) -> Unit
+
+pub fn install_wasi_wall_clock() -> Unit
 
 pub fn wasi_error_to_abi_tag(WasiErrorCode) -> Int32
 
@@ -24,6 +28,8 @@ pub fn wasi_status_is_valid(Int32) -> Bool
 
 pub fn wasi_stream_error_is_closed(Int32) -> Bool
 
+pub fn wasi_wall_clock_now_ms() -> Int64
+
 // Errors
 #non_exhaustive
 #derive(Eq, @debug.Debug)
@@ -34,6 +40,11 @@ pub(all) suberror WasiErrorCode {
 }
 
 // Types and methods
+pub struct WasiComponentAbiHost {
+}
+pub fn WasiComponentAbiHost::WasiComponentAbiHost() -> Self
+pub impl WasiStreamHost for WasiComponentAbiHost
+
 #derive(Eq, @debug.Debug)
 pub struct WasiFields {
   entries : Array[(String, Bytes)]
@@ -136,4 +147,8 @@ pub(open) trait WasiStreamHost {
   fn drop_pollable(Self, WasiHandle) -> Unit
   fn drop_output_stream(Self, WasiHandle) -> Unit
   fn outgoing_body_finish(Self, WasiHandle) -> Unit raise WasiErrorCode
+  fn drop_incoming_request(Self, WasiHandle) -> Unit = _
+  fn drop_incoming_body(Self, WasiHandle) -> Unit = _
+  fn drop_outgoing_response(Self, WasiHandle) -> Unit = _
+  fn drop_outgoing_body(Self, WasiHandle) -> Unit = _
 }

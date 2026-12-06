@@ -188,3 +188,65 @@ async test "D1Driver preserves 64-bit Snowflake Int64 precision and executes tra
   }
   tx.rollback()
 }
+
+///|
+extern "js" fn js_mock_raw_d1_db() -> @d1.D1Database =
+  #| () => ({
+  #|   prepare(sql) {
+  #|     let bound = [];
+  #|     return {
+  #|       bind(...args) { bound = args; return this; },
+  #|       async raw(opts) {
+  #|         if (!opts || !opts.columnNames) throw new Error("expected columnNames: true");
+  #|         return [
+  #|           ["id", "id", "blob_arr", "blob_u8"],
+  #|           [101, 202, [137, 80, 78, 71], new Uint8Array([1, 2, 3])],
+  #|         ];
+  #|       },
+  #|       async run() { return { success: true, meta: { changes: 1, last_row_id: 1 } }; },
+  #|       async all() { return { success: true, results: [] }; },
+  #|     };
+  #|   },
+  #|   async batch(stmts) {
+  #|     return stmts.map(() => ({ success: true, meta: { changes: 1 } }));
+  #|   },
+  #| })
+
+///|
+async test "D1 stmt.raw preserves duplicate JOIN columns, decodes BLOBs as Bytes, and keeps rolled-back savepoint active" {
+  let driver = @d1.D1Driver::D1Driver(js_mock_raw_d1_db())
+  let rows = @driver.SqlDriver::query_rows(
+    driver,
+    "SELECT u.id, p.id, p.blob_arr, p.blob_u8 FROM users u JOIN posts p ON u.id = p.user_id",
+    [],
+  )
+  assert_eq(rows.length(), 1)
+  debug_inspect(rows[0].get_at(0), content="Int64(101)")
+  debug_inspect(rows[0].get_at(1), content="Int64(202)")
+  assert_eq(rows[0].get_at(2), @orm_schema.SqlValue::Bytes(b"\x89PNG"))
+  assert_eq(rows[0].get_at(3), @orm_schema.SqlValue::Bytes(b"\x01\x02\x03"))
+
+  // Savepoint reuse after rollback_to_savepoint + unknown savepoint error + read-only WITH CTE in D1Tx
+  let tx = @driver.SqlDriver::begin_tx(driver)
+  let cte_rows = tx.query_rows(
+    "WITH active AS (SELECT id FROM users) SELECT * FROM active",
+    [],
+  )
+  assert_eq(cte_rows.length(), 1)
+  tx.savepoint("sp1")
+  ignore(tx.execute("INSERT INTO t VALUES (1)", []))
+  tx.rollback_to_savepoint("sp1")
+  // sp1 must remain active so a second rollback_to_savepoint + release_savepoint succeed
+  ignore(tx.execute("INSERT INTO t VALUES (2)", []))
+  tx.rollback_to_savepoint("sp1")
+  tx.release_savepoint("sp1")
+  let missing_err = try {
+    tx.release_savepoint("nonexistent")
+    false
+  } catch {
+    @codec.DataError::BackendError(code="D1_NO_SUCH_SAVEPOINT", ..) => true
+    _ => false
+  }
+  assert_true(missing_err)
+  tx.commit()
+}

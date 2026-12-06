@@ -91,7 +91,7 @@ pub fn PgConnection::backend_key(Self) -> (Int32, Int32)
 pub fn PgConnection::cached_statement_count(Self) -> Int32
 pub async fn PgConnection::close(Self) -> Unit
 pub async fn PgConnection::handshake(&PgTransport, PgConfig, scram_nonce? : String) -> Self raise @codec.DataError
-pub async fn PgConnection::run_extended(Self, String, Array[@schema.SqlValue]) -> (Array[@schema.SqlRow], Int64) raise @codec.DataError
+pub async fn PgConnection::run_extended(Self, String, Array[@schema.SqlValue], retry_allowed? : Bool) -> (Array[@schema.SqlRow], Int64) raise @codec.DataError
 pub async fn PgConnection::run_simple(Self, String) -> Unit raise @codec.DataError
 
 pub struct PgConnector {

@@ -378,27 +378,34 @@ pub fn compile_insert(
     c.buf.write_string("INSERT INTO ")
   }
   c.write_ident(ast.table)
-  c.buf.write_string(" (")
-  for i in 0..<ast.columns.length() {
-    if i > 0 {
-      c.buf.write_string(", ")
+  if ast.columns.is_empty() {
+    match dialect {
+      MySql => c.buf.write_string(" () VALUES ()")
+      _ => c.buf.write_string(" DEFAULT VALUES")
     }
-    c.write_ident(ast.columns[i])
-  }
-  c.buf.write_string(") VALUES ")
-  for r in 0..<ast.values.length() {
-    if r > 0 {
-      c.buf.write_string(", ")
-    }
-    c.buf.write_char('(')
-    let row = ast.values[r]
-    for i in 0..<row.length() {
+  } else {
+    c.buf.write_string(" (")
+    for i in 0..<ast.columns.length() {
       if i > 0 {
         c.buf.write_string(", ")
       }
-      c.push_param(row[i])
+      c.write_ident(ast.columns[i])
     }
-    c.buf.write_char(')')
+    c.buf.write_string(") VALUES ")
+    for r in 0..<ast.values.length() {
+      if r > 0 {
+        c.buf.write_string(", ")
+      }
+      c.buf.write_char('(')
+      let row = ast.values[r]
+      for i in 0..<row.length() {
+        if i > 0 {
+          c.buf.write_string(", ")
+        }
+        c.push_param(row[i])
+      }
+      c.buf.write_char(')')
+    }
   }
   match ast.on_conflict {
     Some(oc) =>

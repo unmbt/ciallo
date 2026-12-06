@@ -49,35 +49,98 @@ priv struct OrmSqlFnSpec {
 }
 
 ///|
-fn extract_attr_kv(raw : String, key : String) -> String? {
-  let needle = "\{key}="
-  match raw.find(needle) {
-    None => None
-    Some(idx) => {
-      let start = idx + needle.length()
-      let rest = raw[start:].trim_start().to_owned()
-      if rest.has_prefix("\"") {
-        let mut end = 1
-        while end < rest.length() {
-          if rest.code_unit_at(end).to_int() == 34 &&
-            rest.code_unit_at(end - 1).to_int() != 92 {
-            return Some(rest[1:end].to_owned())
-          }
-          end = end + 1
-        }
-        None
-      } else {
-        let mut end = 0
-        while end < rest.length() {
-          let c = rest.code_unit_at(end).to_int()
-          if c == 44 || c == 41 || c == 32 || c == 9 {
-            break
-          }
-          end = end + 1
-        }
-        Some(rest[:end].to_owned())
-      }
+fn split_orm_directive(raw : String) -> (String, String)? {
+  let trimmed = raw.trim().to_owned()
+  if !trimmed.has_prefix("#orm.") {
+    return None
+  }
+  let rest = trimmed[5:].to_owned()
+  Some(split_directive_name_and_args(rest))
+}
+
+///|
+fn parse_orm_kv_pairs(
+  raw : String,
+  file : String,
+  line : Int32,
+) -> (String, Array[(String, String)])? raise GenError {
+  let (kind, args_str) = match split_orm_directive(raw) {
+    Some(p) => p
+    None => return None
+  }
+  if has_unterminated_string_literal(args_str) {
+    raise GenError::InvalidSource(
+      file~,
+      line~,
+      message="unterminated string literal in #orm.\{kind}(...)",
+    )
+  }
+  let raw_pairs = parse_attr_args(args_str)
+  let pairs : Array[(String, String)] = []
+  for pair in raw_pairs {
+    let k = pair.0.trim().to_owned()
+    let v_raw = pair.1.trim().to_owned()
+    if has_unterminated_string_literal(v_raw) {
+      raise GenError::InvalidSource(
+        file~,
+        line~,
+        message="unterminated string literal in #orm.\{kind}(...)",
+      )
     }
+    let v = unquote_string_literal(v_raw)
+    pairs.push((k, v))
+  }
+  Some((kind, pairs))
+}
+
+///|
+fn lookup_orm_kv(pairs : Array[(String, String)], key : String) -> String? {
+  for p in pairs {
+    if p.0 == key {
+      return Some(p.1)
+    }
+  }
+  None
+}
+
+///|
+fn validate_orm_keys(
+  directive : String,
+  pairs : Array[(String, String)],
+  allowed : Array[String],
+  file : String,
+  line : Int32,
+) -> Unit raise GenError {
+  for p in pairs {
+    if !allowed.contains(p.0) {
+      let allowed_str = allowed.filter(k => !k.is_empty()).join(", ")
+      raise GenError::InvalidSource(
+        file~,
+        line~,
+        message="unknown parameter '\{p.0}' in #orm.\{directive}(...); allowed: \{allowed_str}",
+      )
+    }
+  }
+}
+
+///|
+fn parse_orm_bool_param(
+  raw : String?,
+  key : String,
+  directive : String,
+  file : String,
+  line : Int32,
+) -> Bool raise GenError {
+  match raw {
+    None => false
+    Some("true") => true
+    Some("false") => false
+    Some(other) =>
+      raise GenError::InvalidSource(
+        file~,
+        line~,
+        message="invalid boolean '\{other}' for parameter '\{key}' in #orm.\{directive}(...); expected true or false",
+      )
   }
 }
 
@@ -157,13 +220,18 @@ fn orm_type_to_sql_type(ty : String) -> String {
   } else {
     ty
   }
+  if base == "Json" || base.has_prefix("JsonCol[") || base.contains(".JsonCol[") {
+    return "JSONB"
+  }
+  if base == "Snowflake" || base.has_suffix(".Snowflake") {
+    return "BIGINT"
+  }
   match base {
     "Int32" | "UInt32" => "INTEGER"
-    "Int64" | "UInt64" | "Snowflake" => "BIGINT"
+    "Int64" | "UInt64" => "BIGINT"
     "Double" | "Float" => "DOUBLE PRECISION"
     "Bool" => "BOOLEAN"
     "Bytes" => "BYTEA"
-    "Json" => "JSONB"
     _ => "TEXT"
   }
 }
@@ -197,15 +265,25 @@ fn sql_type_to_orm_type(sql_type : String, nullable : Bool) -> String {
 }
 
 ///|
-fn parse_fk_action(raw : String?) -> @migrate.ForeignKeyAction {
+fn parse_fk_action(
+  raw : String?,
+  file : String,
+  line : Int32,
+) -> @migrate.ForeignKeyAction raise GenError {
   match raw {
     Some(s) =>
       match s.to_upper() {
+        "NO ACTION" | "NO_ACTION" => @migrate.ForeignKeyAction::NoAction
         "CASCADE" => @migrate.ForeignKeyAction::Cascade
         "RESTRICT" => @migrate.ForeignKeyAction::Restrict
         "SET NULL" | "SET_NULL" => @migrate.ForeignKeyAction::SetNull
         "SET DEFAULT" | "SET_DEFAULT" => @migrate.ForeignKeyAction::SetDefault
-        _ => @migrate.ForeignKeyAction::NoAction
+        other =>
+          raise GenError::InvalidSource(
+            file~,
+            line~,
+            message="invalid foreign key action '\{other}'; allowed: CASCADE, RESTRICT, SET NULL, SET DEFAULT, NO ACTION",
+          )
       }
     None => @migrate.ForeignKeyAction::NoAction
   }
@@ -270,35 +348,59 @@ fn extract_sql_named_params(sql : String) -> Array[String] {
 }
 
 ///|
-fn parse_relation_attr(doc : String) -> OrmRelationMeta? {
-  if doc.has_prefix("#orm.has_many") {
-    let target = extract_attr_kv(doc, "target").unwrap_or("")
-    let fk = extract_attr_kv(doc, "fk").unwrap_or("")
-    let target_table = extract_attr_kv(doc, "table")
-    let key_type = extract_attr_kv(doc, "key_type")
-    let field_name = extract_attr_kv(doc, "field").unwrap_or(
-      to_snake_case(target) + "s",
-    )
-    if !target.is_empty() && !fk.is_empty() {
-      return Some({
-        kind: "has_many",
-        field_name,
-        target,
-        fk,
-        target_table,
-        key_type,
-      })
+fn parse_relation_attr(
+  doc : String,
+  file : String,
+  line : Int32,
+) -> OrmRelationMeta? raise GenError {
+  match parse_orm_kv_pairs(doc, file, line) {
+    Some(("has_many", pairs)) => {
+      validate_orm_keys(
+        "has_many",
+        pairs,
+        ["target", "fk", "table", "key_type", "field"],
+        file,
+        line,
+      )
+      let target = lookup_orm_kv(pairs, "target").unwrap_or("")
+      let fk = lookup_orm_kv(pairs, "fk").unwrap_or("")
+      if target.is_empty() || fk.is_empty() {
+        raise GenError::InvalidSource(
+          file~,
+          line~,
+          message="#orm.has_many requires non-empty target=... and fk=...",
+        )
+      }
+      let target_table = lookup_orm_kv(pairs, "table")
+      let key_type = lookup_orm_kv(pairs, "key_type")
+      let field_name = lookup_orm_kv(pairs, "field").unwrap_or(
+        to_snake_case(target) + "s",
+      )
+      Some({ kind: "has_many", field_name, target, fk, target_table, key_type, })
     }
-  } else if doc.has_prefix("#orm.belongs_to") {
-    let target = extract_attr_kv(doc, "target").unwrap_or("")
-    let fk = extract_attr_kv(doc, "fk").unwrap_or("")
-    let target_table = extract_attr_kv(doc, "table")
-    let key_type = extract_attr_kv(doc, "key_type")
-    let field_name = extract_attr_kv(doc, "field").unwrap_or(
-      to_snake_case(target),
-    )
-    if !target.is_empty() && !fk.is_empty() {
-      return Some({
+    Some(("belongs_to", pairs)) => {
+      validate_orm_keys(
+        "belongs_to",
+        pairs,
+        ["target", "fk", "table", "key_type", "field"],
+        file,
+        line,
+      )
+      let target = lookup_orm_kv(pairs, "target").unwrap_or("")
+      let fk = lookup_orm_kv(pairs, "fk").unwrap_or("")
+      if target.is_empty() || fk.is_empty() {
+        raise GenError::InvalidSource(
+          file~,
+          line~,
+          message="#orm.belongs_to requires non-empty target=... and fk=...",
+        )
+      }
+      let target_table = lookup_orm_kv(pairs, "table")
+      let key_type = lookup_orm_kv(pairs, "key_type")
+      let field_name = lookup_orm_kv(pairs, "field").unwrap_or(
+        to_snake_case(target),
+      )
+      Some({
         kind: "belongs_to",
         field_name,
         target,
@@ -307,8 +409,8 @@ fn parse_relation_attr(doc : String) -> OrmRelationMeta? {
         key_type,
       })
     }
+    _ => None
   }
-  None
 }
 
 ///|
@@ -316,27 +418,48 @@ fn parse_index_attr(
   table_name : String,
   raw : String,
   idx_num : Int32,
-) -> @migrate.IndexDef? {
-  if !raw.has_prefix("#orm.index") {
-    return None
-  }
-  let cols_raw = extract_attr_kv(raw, "columns").unwrap_or("")
-  let cols : Array[String] = []
-  for part in cols_raw.split(",") {
-    let c = part.trim().to_owned()
-    if !c.is_empty() {
-      cols.push(c)
+  file : String,
+  line : Int32,
+) -> @migrate.IndexDef? raise GenError {
+  match parse_orm_kv_pairs(raw, file, line) {
+    Some(("index", pairs)) => {
+      validate_orm_keys(
+        "index",
+        pairs,
+        ["columns", "unique", "name"],
+        file,
+        line,
+      )
+      let cols_raw = lookup_orm_kv(pairs, "columns").unwrap_or("")
+      let cols : Array[String] = []
+      for part in cols_raw.split(",") {
+        let c = part.trim().to_owned()
+        if !c.is_empty() {
+          cols.push(c)
+        }
+      }
+      if cols.is_empty() {
+        raise GenError::InvalidSource(
+          file~,
+          line~,
+          message="#orm.index requires non-empty columns=\"col1,col2\"",
+        )
+      }
+      let unique = parse_orm_bool_param(
+        lookup_orm_kv(pairs, "unique"),
+        "unique",
+        "index",
+        file,
+        line,
+      )
+      let joined_cols = cols.join("_")
+      let name = lookup_orm_kv(pairs, "name").unwrap_or(
+        "idx_\{table_name}_\{joined_cols}_\{idx_num}",
+      )
+      Some(@migrate.IndexDef::IndexDef(name~, columns=cols, unique~))
     }
+    _ => None
   }
-  if cols.is_empty() {
-    return None
-  }
-  let unique = extract_attr_kv(raw, "unique") == Some("true")
-  let joined_cols = cols.join("_")
-  let name = extract_attr_kv(raw, "name").unwrap_or(
-    "idx_\{table_name}_\{joined_cols}_\{idx_num}",
-  )
-  Some(@migrate.IndexDef::IndexDef(name~, columns=cols, unique~))
 }
 
 ///|
@@ -344,37 +467,94 @@ fn parse_fk_attr(
   table_name : String,
   col_name : String,
   raw : String,
-) -> @migrate.ForeignKeyDef? {
-  if !raw.has_prefix("#orm.fk") {
-    return None
+  file : String,
+  line : Int32,
+) -> @migrate.ForeignKeyDef? raise GenError {
+  match parse_orm_kv_pairs(raw, file, line) {
+    Some(("fk", pairs)) => {
+      validate_orm_keys(
+        "fk",
+        pairs,
+        ["ref_table", "table", "ref_col", "name", "on_delete", "on_update"],
+        file,
+        line,
+      )
+      let ref_table = lookup_orm_kv(pairs, "ref_table").unwrap_or(
+        lookup_orm_kv(pairs, "table").unwrap_or(""),
+      )
+      let ref_col = lookup_orm_kv(pairs, "ref_col").unwrap_or("id")
+      if ref_table.is_empty() {
+        raise GenError::InvalidSource(
+          file~,
+          line~,
+          message="#orm.fk requires ref_table=\"...\" (or table=\"...\")",
+        )
+      }
+      let name = lookup_orm_kv(pairs, "name").unwrap_or(
+        "fk_\{table_name}_\{col_name}",
+      )
+      let on_delete = parse_fk_action(
+        lookup_orm_kv(pairs, "on_delete"),
+        file,
+        line,
+      )
+      let on_update = parse_fk_action(
+        lookup_orm_kv(pairs, "on_update"),
+        file,
+        line,
+      )
+      Some(
+        @migrate.ForeignKeyDef::ForeignKeyDef(
+          name~,
+          columns=[col_name],
+          ref_table~,
+          ref_columns=[ref_col],
+          on_delete~,
+          on_update~,
+        ),
+      )
+    }
+    _ => None
   }
-  let ref_table = extract_attr_kv(raw, "ref_table").unwrap_or(
-    extract_attr_kv(raw, "table").unwrap_or(""),
-  )
-  let ref_col = extract_attr_kv(raw, "ref_col").unwrap_or("id")
-  if ref_table.is_empty() {
-    return None
+}
+
+///|
+fn read_multiline_directive(
+  lines : Array[String],
+  start : Int32,
+) -> (String, Int32) {
+  let first_raw = lines[start].trim().to_owned()
+  let first = if first_raw.has_prefix("///") {
+    first_raw[3:].trim().to_owned()
+  } else {
+    first_raw
   }
-  let name = extract_attr_kv(raw, "name").unwrap_or(
-    "fk_\{table_name}_\{col_name}",
-  )
-  let on_delete = parse_fk_action(extract_attr_kv(raw, "on_delete"))
-  let on_update = parse_fk_action(extract_attr_kv(raw, "on_update"))
-  Some(
-    @migrate.ForeignKeyDef::ForeignKeyDef(
-      name~,
-      columns=[col_name],
-      ref_table~,
-      ref_columns=[ref_col],
-      on_delete~,
-      on_update~,
-    ),
-  )
+  let sb = StringBuilder()
+  sb.write_string(first)
+  let (o0, c0) = count_parens_outside_strings(first)
+  let mut open_p = o0
+  let mut close_p = c0
+  let mut idx = start
+  while open_p > close_p && idx + 1 < lines.length() {
+    idx += 1
+    let nxt = lines[idx].trim().to_owned()
+    let nxt_clean = if nxt.has_prefix("///") {
+      nxt[3:].trim().to_owned()
+    } else {
+      nxt
+    }
+    sb.write_char(' ')
+    sb.write_string(nxt_clean)
+    let (on, cn) = count_parens_outside_strings(nxt_clean)
+    open_p += on
+    close_p += cn
+  }
+  (sb.to_string(), idx)
 }
 
 ///|
 /// Scans trailing doc directives inside struct bodies (e.g., `/// #orm.has_many(...)` before `}`)
-/// and standalone `#orm.sql(...)` + `#orm.query_fn(...)` blocks without a following `fn`.
+/// and standalone `#orm.sql(...)` + `#orm.query_fn(...)` blocks (including `/// #orm.sql(...)` and multi-line).
 fn extract_trailing_relations_and_standalone_sql(
   source : String,
   file : String,
@@ -396,46 +576,56 @@ fn extract_trailing_relations_and_standalone_sql(
   let mut i = 0
   while i < lines.length() {
     let t = lines[i].trim().to_owned()
-    if t.has_prefix("///") {
-      let body = t[3:].trim().to_owned()
-      match parse_relation_attr(body) {
+    let stripped = if t.has_prefix("///") { t[3:].trim().to_owned() } else { t }
+    if stripped.has_prefix("#orm.has_many") ||
+      stripped.has_prefix("#orm.belongs_to") {
+      let (full_dir, end_idx) = read_multiline_directive(lines, i)
+      match parse_relation_attr(full_dir, file, i + 1) {
         Some(r) => pending_rels.push(r)
         None => ()
       }
-    } else if t.has_prefix("#orm.has_many") || t.has_prefix("#orm.belongs_to") {
-      match parse_relation_attr(t) {
-        Some(r) => pending_rels.push(r)
-        None => ()
-      }
+      i = end_idx + 1
+      continue
     } else if t == "}" || t.has_prefix("}") {
       if !pending_rels.is_empty() {
         rels_by_end_line[i + 1] = pending_rels.copy()
         pending_rels = []
       }
-    } else if t.has_prefix("#orm.sql(") {
-      let sql = extract_attr_kv(t, "sql").unwrap_or(
-        match t.find("\"") {
-          Some(s0) => {
-            let tail = t[s0 + 1:].to_owned()
-            match tail.rev_find("\"") {
-              Some(s1) => tail[:s1].to_owned()
-              None => ""
-            }
-          }
-          None => ""
-        },
+    } else if stripped.has_prefix("#orm.sql(") {
+      let start_line = i + 1
+      let (sql_dir, sql_end) = read_multiline_directive(lines, i)
+      let sql_pairs = match parse_orm_kv_pairs(sql_dir, file, start_line) {
+        Some(("sql", p)) => p
+        _ => []
+      }
+      validate_orm_keys("sql", sql_pairs, ["", "sql", "name"], file, start_line)
+      let sql = lookup_orm_kv(sql_pairs, "sql").unwrap_or(
+        lookup_orm_kv(sql_pairs, "").unwrap_or(""),
       )
-      if i + 1 < lines.length() {
-        let next_line = lines[i + 1].trim().to_owned()
-        if next_line.has_prefix("#orm.query_fn(") {
-          let fn_name = extract_attr_kv(next_line, "name").unwrap_or(
-            "custom_query",
+      if sql_end + 1 < lines.length() {
+        let next_t = lines[sql_end + 1].trim().to_owned()
+        let next_stripped = if next_t.has_prefix("///") {
+          next_t[3:].trim().to_owned()
+        } else {
+          next_t
+        }
+        if next_stripped.has_prefix("#orm.query_fn(") {
+          let (qfn_dir, qfn_end) = read_multiline_directive(lines, sql_end + 1)
+          let q_pairs = match parse_orm_kv_pairs(qfn_dir, file, sql_end + 2) {
+            Some(("query_fn", p)) => p
+            _ => []
+          }
+          validate_orm_keys(
+            "query_fn",
+            q_pairs,
+            ["name", "params", "returns"],
+            file,
+            sql_end + 2,
           )
-          let returns = extract_attr_kv(next_line, "returns").unwrap_or(
-            "SqlRow",
-          )
+          let fn_name = lookup_orm_kv(q_pairs, "name").unwrap_or("custom_query")
+          let returns = lookup_orm_kv(q_pairs, "returns").unwrap_or("SqlRow")
           let params : Array[(String, String)] = []
-          match extract_attr_kv(next_line, "params") {
+          match lookup_orm_kv(q_pairs, "params") {
             Some(pstr) =>
               for entry in pstr.split(",") {
                 let e = entry.trim().to_owned()
@@ -446,17 +636,32 @@ fn extract_trailing_relations_and_standalone_sql(
                   Some(c) => {
                     let pname = e[:c].trim().to_owned()
                     let pty = e[c + 1:].trim().to_owned()
-                    check_canonical_orm_type(pty, file, i + 2)
+                    check_canonical_orm_type(pty, file, sql_end + 2)
                     params.push((pname, pty))
                   }
-                  None => ()
+                  None =>
+                    raise GenError::InvalidSource(
+                      file~,
+                      line=sql_end + 2,
+                      message="invalid parameter entry '\{e}' in #orm.query_fn(params=...); expected 'name:Type'",
+                    )
                 }
               }
             None => ()
           }
-          standalone_sql.push({ fn_name, sql, params, returns, line: i + 1, })
+          standalone_sql.push({
+            fn_name,
+            sql,
+            params,
+            returns,
+            line: start_line,
+          })
+          i = qfn_end + 1
+          continue
         }
       }
+      i = sql_end + 1
+      continue
     } else if !t.is_empty() && !t.has_prefix("//") {
       // Field encountered; reset trailing-only list (field-attached relations are read via AST)
       pending_rels = []
@@ -503,12 +708,14 @@ fn sanitize_orm_source_for_parser(source : String) -> String {
       continue
     }
     if brace_depth == 0 && t.has_prefix("#orm.sql(") {
-      // Check if followed by #orm.query_fn(...) without a real fn decl
-      if i + 1 < lines.length() &&
-        lines[i + 1].trim().to_owned().has_prefix("#orm.query_fn(") {
-        out.push("")
-        out.push("")
-        i += 2
+      let (_sql_dir, sql_end) = read_multiline_directive(lines, i)
+      if sql_end + 1 < lines.length() &&
+        lines[sql_end + 1].trim().to_owned().has_prefix("#orm.query_fn(") {
+        let (_q_dir, q_end) = read_multiline_directive(lines, sql_end + 1)
+        for _ in i..<=q_end {
+          out.push("")
+        }
+        i = q_end + 1
         continue
       }
     }
@@ -639,31 +846,69 @@ fn parse_orm_source(
   for item in impls {
     match item {
       @syntax.Impl::TopTypeDef(td) => {
+        let decl_line = td.loc.start.lnum
         let top_attrs = collect_attr_strings(td.attrs, td.doc)
         let table_attr = match find_orm_table_attr(top_attrs) {
           Some(a) => a
-          None => continue
+          None => {
+            for a in top_attrs {
+              match split_orm_directive(a) {
+                Some((other, _)) =>
+                  raise GenError::InvalidSource(
+                    file~,
+                    line=decl_line,
+                    message="unknown or misplaced #orm.\{other} directive on type '\{td.tycon}'",
+                  )
+                None => ()
+              }
+            }
+            continue
+          }
         }
-        let table_name = extract_attr_kv(table_attr, "name").unwrap_or(
+        let (table_dir_kind, table_pairs) = match
+          parse_orm_kv_pairs(table_attr, file, decl_line) {
+          Some(p) => p
+          None => ("table", [])
+        }
+        validate_orm_keys(
+          table_dir_kind,
+          table_pairs,
+          ["name", "soft_delete", "tenant", "version"],
+          file,
+          decl_line,
+        )
+        let table_name = lookup_orm_kv(table_pairs, "name").unwrap_or(
           to_snake_case(td.tycon),
         )
-        let soft_delete_col = extract_attr_kv(table_attr, "soft_delete")
-        let tenant_col = extract_attr_kv(table_attr, "tenant")
-        let version_col = extract_attr_kv(table_attr, "version")
+        let soft_delete_col = lookup_orm_kv(table_pairs, "soft_delete")
+        let tenant_col = lookup_orm_kv(table_pairs, "tenant")
+        let version_col = lookup_orm_kv(table_pairs, "version")
         let indexes : Array[@migrate.IndexDef] = []
         let relations : Array[OrmRelationMeta] = []
         let foreign_keys : Array[@migrate.ForeignKeyDef] = []
         let mut idx_seq = 1
         for a in top_attrs {
-          match parse_index_attr(table_name, a, idx_seq) {
-            Some(ix) => {
-              indexes.push(ix)
-              idx_seq += 1
-            }
-            None => ()
-          }
-          match parse_relation_attr(a) {
-            Some(r) => relations.push(r)
+          match split_orm_directive(a) {
+            Some(("table", _)) | Some(("entity", _)) => ()
+            Some(("index", _)) =>
+              match parse_index_attr(table_name, a, idx_seq, file, decl_line) {
+                Some(ix) => {
+                  indexes.push(ix)
+                  idx_seq += 1
+                }
+                None => ()
+              }
+            Some(("has_many", _)) | Some(("belongs_to", _)) =>
+              match parse_relation_attr(a, file, decl_line) {
+                Some(r) => relations.push(r)
+                None => ()
+              }
+            Some((other, _)) =>
+              raise GenError::InvalidSource(
+                file~,
+                line=decl_line,
+                message="unknown #orm.\{other} directive on table '\{td.tycon}'; allowed: table, entity, index, has_many, belongs_to",
+              )
             None => ()
           }
         }
@@ -699,33 +944,76 @@ fn parse_orm_source(
                   let mut unique = false
                   let mut default_expr : String? = None
                   for a in f_attrs {
-                    if a.has_prefix("#orm.pk") {
-                      is_pk = true
-                      auto_increment = extract_attr_kv(a, "auto_increment") ==
-                        Some("true") ||
-                        extract_attr_kv(a, "auto") == Some("true")
-                    } else if a.has_prefix("#orm.col") {
-                      match extract_attr_kv(a, "name") {
-                        Some(cn) => col_name = cn
-                        None => ()
+                    match parse_orm_kv_pairs(a, file, fline) {
+                      Some(("pk", pairs)) => {
+                        validate_orm_keys(
+                          "pk",
+                          pairs,
+                          ["auto_increment", "auto"],
+                          file,
+                          fline,
+                        )
+                        is_pk = true
+                        let ai1 = parse_orm_bool_param(
+                          lookup_orm_kv(pairs, "auto_increment"),
+                          "auto_increment",
+                          "pk",
+                          file,
+                          fline,
+                        )
+                        let ai2 = parse_orm_bool_param(
+                          lookup_orm_kv(pairs, "auto"),
+                          "auto",
+                          "pk",
+                          file,
+                          fline,
+                        )
+                        auto_increment = ai1 || ai2
                       }
-                      if extract_attr_kv(a, "unique") == Some("true") {
-                        unique = true
+                      Some(("col", pairs)) => {
+                        validate_orm_keys(
+                          "col",
+                          pairs,
+                          ["name", "unique", "default"],
+                          file,
+                          fline,
+                        )
+                        match lookup_orm_kv(pairs, "name") {
+                          Some(cn) => col_name = cn
+                          None => ()
+                        }
+                        if parse_orm_bool_param(
+                            lookup_orm_kv(pairs, "unique"),
+                            "unique",
+                            "col",
+                            file,
+                            fline,
+                          ) {
+                          unique = true
+                        }
+                        match lookup_orm_kv(pairs, "default") {
+                          Some(d) => default_expr = Some(d)
+                          None => ()
+                        }
                       }
-                      match extract_attr_kv(a, "default") {
-                        Some(d) => default_expr = Some(d)
-                        None => ()
-                      }
-                    } else if a.has_prefix("#orm.fk") {
-                      match parse_fk_attr(table_name, col_name, a) {
-                        Some(fk) => foreign_keys.push(fk)
-                        None => ()
-                      }
-                    } else {
-                      match parse_relation_attr(a) {
-                        Some(r) => relations.push(r)
-                        None => ()
-                      }
+                      Some(("fk", _)) =>
+                        match
+                          parse_fk_attr(table_name, col_name, a, file, fline) {
+                          Some(fk) => foreign_keys.push(fk)
+                          None => ()
+                        }
+                      Some(("has_many", _)) | Some(("belongs_to", _)) =>
+                        match parse_relation_attr(a, file, fline) {
+                          Some(r) => relations.push(r)
+                          None => ()
+                        }
+                      Some((other, _)) =>
+                        raise GenError::InvalidSource(
+                          file~,
+                          line=fline,
+                          message="unknown #orm.\{other} directive on field '\{fd.name.label}'; allowed: pk, col, fk, has_many, belongs_to",
+                        )
+                      None => ()
                     }
                   }
                   if is_pk {
@@ -772,21 +1060,32 @@ fn parse_orm_source(
       }
       @syntax.Impl::TopFuncDef(fun_decl~, ..) => {
         // Real `#orm.sql("SELECT ...")` attached to a MoonBit function signature!
+        let line = fun_decl.loc.start.lnum
         let attrs = collect_attr_strings(fun_decl.attrs, fun_decl.doc)
+        for a in attrs {
+          match split_orm_directive(a) {
+            Some(("sql", _)) | Some(("query_fn", _)) => ()
+            Some((other, _)) =>
+              raise GenError::InvalidSource(
+                file~,
+                line~,
+                message="unknown #orm.\{other} directive on function '\{fun_decl.name.name}'; allowed: sql, query_fn",
+              )
+            None => ()
+          }
+        }
         match find_orm_sql_attr(attrs) {
           Some(sql_attr) => {
-            let line = fun_decl.loc.start.lnum
-            let sql = extract_attr_kv(sql_attr, "sql").unwrap_or(
-              match sql_attr.find("\"") {
-                Some(s0) => {
-                  let tail = sql_attr[s0 + 1:].to_owned()
-                  match tail.rev_find("\"") {
-                    Some(s1) => tail[:s1].to_owned()
-                    None => ""
-                  }
-                }
-                None => ""
-              },
+            let sql_pairs = match parse_orm_kv_pairs(sql_attr, file, line) {
+              Some(("sql", p)) => p
+              _ => []
+            }
+            validate_orm_keys("sql", sql_pairs, ["", "sql", "name"], file, line)
+            let sql = lookup_orm_kv(sql_pairs, "sql").unwrap_or(
+              lookup_orm_kv(sql_pairs, "").unwrap_or(""),
+            )
+            let target_fn_name = lookup_orm_kv(sql_pairs, "name").unwrap_or(
+              fun_decl.name.name,
             )
             let params : Array[(String, String)] = []
             match fun_decl.decl_params {
@@ -835,7 +1134,7 @@ fn parse_orm_source(
               None => "SqlRow"
             }
             sql_fns.push({
-              fn_name: fun_decl.name.name,
+              fn_name: target_fn_name,
               sql,
               params,
               returns,
@@ -852,12 +1151,17 @@ fn parse_orm_source(
 }
 
 ///|
-/// 从带 #orm.table / #orm.entity 注解的 MoonBit 源码提取 SchemaSnapshot（含索引、外键与复合主键）
-pub fn extract_orm_snapshot(
-  source : String,
-  file_name~ : String = "<input>",
-) -> @migrate.SchemaSnapshot raise GenError {
-  let (tables, _fns) = parse_orm_source(source, file_name)
+fn is_orm_ignored_file(path : String) -> Bool {
+  path.has_suffix("_test.mbt") ||
+  path.has_suffix("_wbtest.mbt") ||
+  path.has_suffix(".gen.mbt") ||
+  path.has_suffix(".schema.gen.mbt") ||
+  path.has_suffix(".orm_gen.mbt") ||
+  path.has_suffix(".wire_gen.mbt")
+}
+
+///|
+fn tables_to_snapshot(tables : Array[OrmTableSpec]) -> @migrate.SchemaSnapshot {
   let out : Array[@migrate.TableDef] = []
   for t in tables {
     let cols : Array[@migrate.ColumnDef] = []
@@ -885,6 +1189,47 @@ pub fn extract_orm_snapshot(
     )
   }
   { tables: out, }
+}
+
+///|
+/// 包目录级多文件提取 SchemaSnapshot（合并同一包内所有 #orm.table / #orm.entity 定义，防止漏表误生成 DROP TABLE）
+pub fn extract_orm_snapshot_from_files(
+  files : Array[(String, String)],
+) -> @migrate.SchemaSnapshot raise GenError {
+  let sorted = files.copy()
+  sorted.sort_by((a, b) => a.0.compare(b.0))
+  let all_tables : Array[OrmTableSpec] = []
+  let seen_tables : Map[String, String] = Map([])
+  for pair in sorted {
+    let (file, src) = pair
+    if is_orm_ignored_file(file) {
+      continue
+    }
+    let (tables, _fns) = parse_orm_source(src, file)
+    for t in tables {
+      match seen_tables.get(t.table_name) {
+        Some(prev) =>
+          raise GenError::InvalidSource(
+            file~,
+            line=1,
+            message="duplicate #orm.table name '\{t.table_name}' (already defined in '\{prev}')",
+          )
+        None => seen_tables[t.table_name] = file
+      }
+      all_tables.push(t)
+    }
+  }
+  tables_to_snapshot(all_tables)
+}
+
+///|
+/// 从带 #orm.table / #orm.entity 注解的 MoonBit 源码提取 SchemaSnapshot（含索引、外键与复合主键）
+pub fn extract_orm_snapshot(
+  source : String,
+  file_name~ : String = "<input>",
+) -> @migrate.SchemaSnapshot raise GenError {
+  let (tables, _fns) = parse_orm_source(source, file_name)
+  tables_to_snapshot(tables)
 }
 
 ///|
@@ -944,6 +1289,42 @@ fn find_pk_field(t : OrmTableSpec) -> OrmFieldMeta? {
 }
 
 ///|
+/// 包目录级多文件编译期生成 #orm.table / #orm.entity 与 #orm.sql 对应的零反射 ORM 绑定代码
+/// （跨文件关联预加载自动继承目标表 tenant_col / soft_delete_col / 主键元数据）
+pub fn generate_orm_sources(
+  files : Array[(String, String)],
+) -> String raise GenError {
+  let sorted = files.copy()
+  sorted.sort_by((a, b) => a.0.compare(b.0))
+  let all_tables : Array[OrmTableSpec] = []
+  let all_sql_fns : Array[(String, OrmSqlFnSpec)] = []
+  let seen_tables : Map[String, String] = Map([])
+  for pair in sorted {
+    let (file, src) = pair
+    if is_orm_ignored_file(file) {
+      continue
+    }
+    let (tables, sql_fns) = parse_orm_source(src, file)
+    for t in tables {
+      match seen_tables.get(t.table_name) {
+        Some(prev) =>
+          raise GenError::InvalidSource(
+            file~,
+            line=1,
+            message="duplicate #orm.table name '\{t.table_name}' (already defined in '\{prev}')",
+          )
+        None => seen_tables[t.table_name] = file
+      }
+      all_tables.push(t)
+    }
+    for q in sql_fns {
+      all_sql_fns.push((file, q))
+    }
+  }
+  emit_orm_sources(all_tables, all_sql_fns)
+}
+
+///|
 /// 编译期生成 #orm.table / #orm.entity 与 #orm.sql 对应的零反射 ORM 绑定代码
 /// （TableRef / Col / FromRow / UserQueries[E] 全套 CRUD+分页 / 自定义外键预加载 / 参数校验）
 pub fn generate_orm_source(
@@ -951,11 +1332,24 @@ pub fn generate_orm_source(
   file_name~ : String = "<input>",
 ) -> String raise GenError {
   let (tables, sql_fns) = parse_orm_source(source, file_name)
-  for qfn in sql_fns {
+  let tagged_fns : Array[(String, OrmSqlFnSpec)] = sql_fns.map(q => {
+    (file_name, q)
+  })
+  emit_orm_sources(tables, tagged_fns)
+}
+
+///|
+fn emit_orm_sources(
+  tables : Array[OrmTableSpec],
+  tagged_sql_fns : Array[(String, OrmSqlFnSpec)],
+) -> String raise GenError {
+  let sql_fns : Array[OrmSqlFnSpec] = []
+  for pair in tagged_sql_fns {
+    let (file_name, qfn) = pair
     let sql_params = extract_sql_named_params(qfn.sql)
     let declared : Map[String, Bool] = Map([])
-    for pair in qfn.params {
-      declared[pair.0] = true
+    for p in qfn.params {
+      declared[p.0] = true
     }
     for sp in sql_params {
       if !declared.contains(sp) {
@@ -966,15 +1360,16 @@ pub fn generate_orm_source(
         )
       }
     }
-    for pair in qfn.params {
-      if !sql_params.contains(pair.0) {
+    for p in qfn.params {
+      if !sql_params.contains(p.0) {
         raise GenError::InvalidSource(
           file=file_name,
           line=qfn.line,
-          message="declared #orm.query_fn param '\{pair.0}' is never referenced in #orm.sql",
+          message="declared #orm.query_fn param '\{p.0}' is never referenced in #orm.sql",
         )
       }
     }
+    sql_fns.push(qfn)
   }
 
   let sb = StringBuilder()
@@ -1037,12 +1432,23 @@ pub fn generate_orm_source(
     let ins_params : Array[String] = []
     let ins_cols : Array[String] = []
     let ins_vals : Array[String] = []
+    let mut has_default_ins_field = false
     for f in t.fields {
       if f.auto_increment {
         continue
       }
       ins_fields.push(f)
-      if f.ty.has_suffix("?") {
+      if f.default_expr is Some(_) {
+        has_default_ins_field = true
+        let inner = if f.ty.has_suffix("?") {
+          f.ty[:f.ty.length() - 1].to_owned()
+        } else {
+          f.ty
+        }
+        ins_params.push("\{f.field_name}? : \{inner}")
+        ins_cols.push("\"\{f.col_name}\"")
+        ins_vals.push("@orm_schema.ToSqlValue::to_sql_value(\{f.field_name})")
+      } else if f.ty.has_suffix("?") {
         let inner = f.ty[:f.ty.length() - 1].to_owned()
         ins_params.push("\{f.field_name}? : \{inner}")
         ins_cols.push("\"\{f.col_name}\"")
@@ -1080,9 +1486,29 @@ pub fn generate_orm_source(
       Some(tc) => "\n    tenant_col=\"\{tc}\","
       None => ""
     }
-    sb.write_string(
-      "  let ast = @ast.InsertAst::InsertAst(\n    table=\"\{t.table_name}\",\{tenant_line}\n    columns=[\{cols_lit}],\n    values=[\n      [\{vals_block}],\n    ],\n  )\n",
-    )
+    if has_default_ins_field {
+      sb.write_string("  let cols : Array[String] = []\n")
+      sb.write_string("  let vals : Array[@orm_schema.SqlValue] = []\n")
+      for f in ins_fields {
+        if f.default_expr is Some(_) {
+          sb.write_string(
+            "  match \{f.field_name} {\n    Some(v) => {\n      cols.push(\"\{f.col_name}\")\n      vals.push(@orm_schema.ToSqlValue::to_sql_value(v))\n    }\n    None => ()\n  }\n",
+          )
+        } else {
+          sb.write_string("  cols.push(\"\{f.col_name}\")\n")
+          sb.write_string(
+            "  vals.push(@orm_schema.ToSqlValue::to_sql_value(\{f.field_name}))\n",
+          )
+        }
+      }
+      sb.write_string(
+        "  let ast = @ast.InsertAst::InsertAst(\n    table=\"\{t.table_name}\",\{tenant_line}\n    columns=cols,\n    values=[vals],\n  )\n",
+      )
+    } else {
+      sb.write_string(
+        "  let ast = @ast.InsertAst::InsertAst(\n    table=\"\{t.table_name}\",\{tenant_line}\n    columns=[\{cols_lit}],\n    values=[\n      [\{vals_block}],\n    ],\n  )\n",
+      )
+    }
     sb.write_string("  self.exec.exec_insert_ast(ast, loc)\n}\n\n")
 
     if !ins_fields.is_empty() {
@@ -1188,8 +1614,16 @@ pub fn generate_orm_source(
       } else {
         "  " + patch_params.join(",\n  ") + ",\n"
       }
+      let ver_param_line = match t.version_col {
+        Some(_) => "  expected_version? : Int64,\n"
+        None => ""
+      }
+      let ver_ast_lines = match t.version_col {
+        Some(vc) => "\n    version_col=\"\{vc}\",\n    expected_version?,"
+        None => ""
+      }
       sb.write_string(
-        "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::update_\{snake}_\{method_suffix}(\n  self : \{sname}Queries[E],\n\{pk_params_block}\{patch_block}  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
+        "///|\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::update_\{snake}_\{method_suffix}(\n  self : \{sname}Queries[E],\n\{pk_params_block}\{patch_block}\{ver_param_line}  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
       )
       sb.write_string("  let sets : Array[(String, @ast.Expr)] = []\n")
       for f in t.fields {
@@ -1204,20 +1638,19 @@ pub fn generate_orm_source(
         "  if sets.is_empty() {\n    return @driver.ExecResult::ExecResult(rows_affected=0L)\n  }\n",
       )
       sb.write_string(
-        "  let ast = @ast.UpdateAst::UpdateAst(\n    table=\"\{t.table_name}\",\{sel_tenant_line}\n    assignments=sets,\n    where_clause=\{pk_where_expr},\n  )\n",
+        "  let ast = @ast.UpdateAst::UpdateAst(\n    table=\"\{t.table_name}\",\{sel_tenant_line}\{ver_ast_lines}\n    assignments=sets,\n    where_clause=\{pk_where_expr},\n  )\n",
       )
       sb.write_string("  self.exec.exec_update_ast(ast, loc)\n}\n\n")
 
-      // delete_*_by_id / delete_*_by_pk (soft delete UPDATE when soft_delete_col configured, plus hard_delete_*)
+      // delete_*_by_id / delete_*_by_pk (delegates to SoftDeleteHook via DeleteAst when deleted_at is omitted, plus hard_delete_*)
       match t.soft_delete_col {
         Some(sd_col) => {
           sb.write_string(
-            "///|\n/// Soft-deletes \{sname} by setting `\{sd_col}` (hook-safe; use `hard_delete_\{snake}_\{method_suffix}` to physically remove).\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::delete_\{snake}_\{method_suffix}(\n  self : \{sname}Queries[E],\n\{pk_params_block}  deleted_at~ : @orm_schema.SqlValue = @orm_schema.SqlValue::Int64(1L),\n  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
+            "///|\n/// Soft-deletes \{sname} (delegates to `SoftDeleteHook` via `DeleteAst(soft_delete_col=\"\{sd_col}\")` when `deleted_at` is omitted; use `hard_delete_\{snake}_\{method_suffix}` to physically remove).\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::delete_\{snake}_\{method_suffix}(\n  self : \{sname}Queries[E],\n\{pk_params_block}  deleted_at? : @orm_schema.SqlValue,\n  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
           )
           sb.write_string(
-            "  let ast = @ast.UpdateAst::UpdateAst(\n    table=\"\{t.table_name}\",\{sel_tenant_line}\n    assignments=[(\"\{sd_col}\", @ast.Expr::Param(deleted_at))],\n    where_clause=\{pk_where_expr},\n  )\n",
+            "  match deleted_at {\n    Some(ts) => {\n      let ast = @ast.UpdateAst::UpdateAst(\n        table=\"\{t.table_name}\",\{sel_tenant_line}\n        assignments=[(\"\{sd_col}\", @ast.Expr::Param(ts))],\n        where_clause=\{pk_where_expr},\n      )\n      self.exec.exec_update_ast(ast, loc)\n    }\n    None => {\n      let ast = @ast.DeleteAst::DeleteAst(\n        table=\"\{t.table_name}\",\{sel_tenant_line}\n        soft_delete_col=\"\{sd_col}\",\n        where_clause=\{pk_where_expr},\n      )\n      self.exec.exec_delete_ast(ast, loc)\n    }\n  }\n}\n\n",
           )
-          sb.write_string("  self.exec.exec_update_ast(ast, loc)\n}\n\n")
           sb.write_string(
             "///|\n/// Physically deletes \{sname} by primary key (still respects tenant isolation hooks).\n#callsite(autofill(loc))\npub async fn[E : @driver.SqlExecutor] \{sname}Queries::hard_delete_\{snake}_\{method_suffix}(\n  self : \{sname}Queries[E],\n\{pk_params_block}  loc~ : SourceLoc,\n) -> @driver.ExecResult raise @codec.DataError {\n",
           )
