@@ -179,6 +179,10 @@ fn wasi_wall_clock_now_ffi(retptr : Int32) -> Unit = "wasi:clocks/wall-clock@0.2
 
 ///|
 #unsafe_skip_stub_check
+fn wasi_random_get_bytes_ffi(len : Int64, retptr : Int32) -> Unit = "wasi:random/random@0.2.0" "get-random-bytes"
+
+///|
+#unsafe_skip_stub_check
 fn wasi_pollable_block_ffi(handle : Int32) -> Unit = "wasi:io/poll@0.2.0" "[method]pollable.block"
 
 ///|
@@ -327,6 +331,140 @@ fn wasi_outgoing_body_finish_ffi(
 ///|
 #unsafe_skip_stub_check
 fn wasi_drop_outgoing_body_ffi(handle : Int32) -> Unit = "wasi:http/types@0.2.0" "[resource-drop]outgoing-body"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_new_outgoing_request_ffi(fields_handle : Int32) -> Int32 = "wasi:http/types@0.2.0" "[constructor]outgoing-request"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_outgoing_request_set_method_ffi(
+  handle : Int32,
+  tag : Int32,
+  ptr : Int32,
+  len : Int32,
+) -> Int32 = "wasi:http/types@0.2.0" "[method]outgoing-request.set-method"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_outgoing_request_set_scheme_ffi(
+  handle : Int32,
+  has_scheme : Int32,
+  tag : Int32,
+  ptr : Int32,
+  len : Int32,
+) -> Int32 = "wasi:http/types@0.2.0" "[method]outgoing-request.set-scheme"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_outgoing_request_set_authority_ffi(
+  handle : Int32,
+  has_authority : Int32,
+  ptr : Int32,
+  len : Int32,
+) -> Int32 = "wasi:http/types@0.2.0" "[method]outgoing-request.set-authority"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_outgoing_request_set_path_with_query_ffi(
+  handle : Int32,
+  has_path : Int32,
+  ptr : Int32,
+  len : Int32,
+) -> Int32 = "wasi:http/types@0.2.0" "[method]outgoing-request.set-path-with-query"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_outgoing_request_body_ffi(handle : Int32, retptr : Int32) -> Unit = "wasi:http/types@0.2.0" "[method]outgoing-request.body"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_drop_outgoing_request_ffi(handle : Int32) -> Unit = "wasi:http/types@0.2.0" "[resource-drop]outgoing-request"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_new_request_options_ffi() -> Int32 = "wasi:http/types@0.2.0" "[constructor]request-options"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_request_options_set_connect_timeout_ffi(
+  handle : Int32,
+  has_dur : Int32,
+  dur_ns : Int64,
+) -> Int32 = "wasi:http/types@0.2.0" "[method]request-options.set-connect-timeout"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_request_options_set_first_byte_timeout_ffi(
+  handle : Int32,
+  has_dur : Int32,
+  dur_ns : Int64,
+) -> Int32 = "wasi:http/types@0.2.0" "[method]request-options.set-first-byte-timeout"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_request_options_set_between_bytes_timeout_ffi(
+  handle : Int32,
+  has_dur : Int32,
+  dur_ns : Int64,
+) -> Int32 = "wasi:http/types@0.2.0" "[method]request-options.set-between-bytes-timeout"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_drop_request_options_ffi(handle : Int32) -> Unit = "wasi:http/types@0.2.0" "[resource-drop]request-options"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_outgoing_handler_handle_ffi(
+  req_handle : Int32,
+  has_opts : Int32,
+  opts_handle : Int32,
+  retptr : Int32,
+) -> Unit = "wasi:http/outgoing-handler@0.2.0" "handle"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_future_incoming_response_subscribe_ffi(handle : Int32) -> Int32 = "wasi:http/types@0.2.0" "[method]future-incoming-response.subscribe"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_future_incoming_response_get_ffi(
+  handle : Int32,
+  retptr : Int32,
+) -> Unit = "wasi:http/types@0.2.0" "[method]future-incoming-response.get"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_drop_future_incoming_response_ffi(handle : Int32) -> Unit = "wasi:http/types@0.2.0" "[resource-drop]future-incoming-response"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_incoming_response_status_ffi(handle : Int32) -> Int32 = "wasi:http/types@0.2.0" "[method]incoming-response.status"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_incoming_response_headers_ffi(handle : Int32) -> Int32 = "wasi:http/types@0.2.0" "[method]incoming-response.headers"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_incoming_response_consume_ffi(handle : Int32, retptr : Int32) -> Unit = "wasi:http/types@0.2.0" "[method]incoming-response.consume"
+
+///|
+#unsafe_skip_stub_check
+fn wasi_drop_incoming_response_ffi(handle : Int32) -> Unit = "wasi:http/types@0.2.0" "[resource-drop]incoming-response"
+
+///|
+/// Reads `len` cryptographically secure random bytes from `wasi:random/random@0.2.0#get-random-bytes`.
+pub fn wasi_get_random_bytes(len : Int32) -> Bytes {
+  if len <= 0 {
+    return Bytes::make(0, b'\x00')
+  }
+  let saved = cabi_scratch_save()
+  defer cabi_scratch_restore(saved)
+  let retptr = cabi_alloc(8, 4)
+  wasi_random_get_bytes_ffi(len.to_int64(), retptr)
+  cabi_read_bytes(wasm_load32(retptr), wasm_load32(retptr + 4))
+}
 
 ///|
 /// Reads current wall-clock time in milliseconds since Unix epoch from `wasi:clocks/wall-clock@0.2.0::now`.
@@ -756,7 +894,7 @@ pub impl WasiStreamHost for WasiComponentAbiHost with fn outgoing_body_finish(
   let retptr = cabi_alloc(40, 8)
   wasi_outgoing_body_finish_ffi(body.0, 0, 0, retptr)
   if wasm_load8_u(retptr) != 0 {
-    raise WasiErrorCode::HttpProtocolError
+    raise wasi_error_from_abi_tag(wasm_load8_u(retptr + 8))
   }
 }
 
@@ -766,4 +904,414 @@ pub impl WasiStreamHost for WasiComponentAbiHost with fn drop_outgoing_body(
   body,
 ) -> Unit {
   wasi_drop_outgoing_body_ffi(body.0)
+}
+
+///|
+fn cabi_fields_from_wasi(headers : WasiFields) -> Int32 raise WasiErrorCode {
+  let entries = wasi_fields_to_abi_entries(headers)
+  let count = entries.length()
+  let list_ptr = if count == 0 {
+    cabi_alloc(1, 4)
+  } else {
+    cabi_alloc(count * 16, 4)
+  }
+  for i = 0; i < count; i = i + 1 {
+    let (name, val) = entries[i]
+    let (nptr, nlen) = cabi_write_string(name)
+    let (vptr, vlen) = cabi_write_bytes(val[:])
+    let base = list_ptr + i * 16
+    wasm_store32(base, nptr)
+    wasm_store32(base + 4, nlen)
+    wasm_store32(base + 8, vptr)
+    wasm_store32(base + 12, vlen)
+  }
+  let retptr = cabi_alloc(16, 4)
+  wasi_fields_from_list_ffi(list_ptr, count, retptr)
+  if wasm_load8_u(retptr) != 0 {
+    raise WasiErrorCode::HttpProtocolError
+  }
+  wasm_load32(retptr + 4)
+}
+
+///|
+fn cabi_read_fields_handle(fields_handle : Int32) -> WasiFields {
+  defer wasi_drop_fields_ffi(fields_handle)
+  let retptr = cabi_alloc(8, 4)
+  wasi_fields_entries_ffi(fields_handle, retptr)
+  let list_ptr = wasm_load32(retptr)
+  let list_len = wasm_load32(retptr + 4)
+  let fields = WasiFields::WasiFields()
+  for i = 0; i < list_len; i = i + 1 {
+    let base = list_ptr + i * 16
+    let name = cabi_read_string(wasm_load32(base), wasm_load32(base + 4))
+    let val = cabi_read_bytes(wasm_load32(base + 8), wasm_load32(base + 12))
+    fields.append(name, val)
+  }
+  fields
+}
+
+///|
+/// Decodes `option<result<result<incoming-response, error-code>, _>>` from a 56-byte align-8 Canonical ABI buffer.
+fn cabi_decode_future_response_state(retptr : Int32) -> WasiFutureResponseState {
+  if wasm_load8_u(retptr) == 0 {
+    return WasiFutureResponseState::Pending
+  }
+  if wasm_load8_u(retptr + 8) != 0 {
+    return WasiFutureResponseState::AlreadyConsumed
+  }
+  if wasm_load8_u(retptr + 16) == 0 {
+    WasiFutureResponseState::ReadyOk(WasiHandle(wasm_load32(retptr + 24)))
+  } else {
+    let err_tag = wasm_load8_u(retptr + 24)
+    WasiFutureResponseState::ReadyErr(wasi_error_from_abi_tag(err_tag))
+  }
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn new_outgoing_request(
+  _self,
+  headers,
+) -> WasiHandle raise WasiErrorCode {
+  let saved = cabi_scratch_save()
+  defer cabi_scratch_restore(saved)
+  let fields_handle = cabi_fields_from_wasi(headers)
+  WasiHandle(wasi_new_outgoing_request_ffi(fields_handle))
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn outgoing_request_set_method(
+  _self,
+  req,
+  meth,
+) -> Unit raise WasiErrorCode {
+  let saved = cabi_scratch_save()
+  defer cabi_scratch_restore(saved)
+  let (tag, custom) = wasi_method_to_abi_tag(meth)
+  let (ptr, len) = if tag == 9 { cabi_write_string(custom) } else { (0, 0) }
+  if wasi_outgoing_request_set_method_ffi(req.0, tag, ptr, len) != 0 {
+    raise WasiErrorCode::HttpProtocolError
+  }
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn outgoing_request_set_scheme(
+  _self,
+  req,
+  scheme,
+) -> Unit raise WasiErrorCode {
+  let saved = cabi_scratch_save()
+  defer cabi_scratch_restore(saved)
+  let (tag, custom) = wasi_scheme_to_abi_tag(scheme)
+  let (ptr, len) = if tag == 2 { cabi_write_string(custom) } else { (0, 0) }
+  if wasi_outgoing_request_set_scheme_ffi(req.0, 1, tag, ptr, len) != 0 {
+    raise WasiErrorCode::HttpRequestUriInvalid
+  }
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn outgoing_request_set_authority(
+  _self,
+  req,
+  authority,
+) -> Unit raise WasiErrorCode {
+  let saved = cabi_scratch_save()
+  defer cabi_scratch_restore(saved)
+  let (ptr, len) = cabi_write_string(authority)
+  if wasi_outgoing_request_set_authority_ffi(req.0, 1, ptr, len) != 0 {
+    raise WasiErrorCode::HttpRequestUriInvalid
+  }
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn outgoing_request_set_path_with_query(
+  _self,
+  req,
+  path_with_query,
+) -> Unit raise WasiErrorCode {
+  let saved = cabi_scratch_save()
+  defer cabi_scratch_restore(saved)
+  let (ptr, len) = cabi_write_string(path_with_query)
+  if wasi_outgoing_request_set_path_with_query_ffi(req.0, 1, ptr, len) != 0 {
+    raise WasiErrorCode::HttpRequestUriInvalid
+  }
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn outgoing_request_body(
+  _self,
+  req,
+) -> WasiHandle raise WasiErrorCode {
+  let saved = cabi_scratch_save()
+  defer cabi_scratch_restore(saved)
+  let retptr = cabi_alloc(8, 4)
+  wasi_outgoing_request_body_ffi(req.0, retptr)
+  if wasm_load8_u(retptr) != 0 {
+    raise WasiErrorCode::HttpProtocolError
+  }
+  WasiHandle(wasm_load32(retptr + 4))
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn drop_outgoing_request(
+  _self,
+  req,
+) -> Unit {
+  wasi_drop_outgoing_request_ffi(req.0)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn new_request_options(
+  _self,
+  connect_timeout_ns,
+  first_byte_timeout_ns,
+  between_bytes_timeout_ns,
+) -> WasiHandle raise WasiErrorCode {
+  let handle = wasi_new_request_options_ffi()
+  let mut ok = true
+  match connect_timeout_ns {
+    Some(ns) =>
+      if wasi_request_options_set_connect_timeout_ffi(handle, 1, ns) != 0 {
+        ok = false
+      }
+    None => ()
+  }
+  if ok {
+    match first_byte_timeout_ns {
+      Some(ns) =>
+        if wasi_request_options_set_first_byte_timeout_ffi(handle, 1, ns) != 0 {
+          ok = false
+        }
+      None => ()
+    }
+  }
+  if ok {
+    match between_bytes_timeout_ns {
+      Some(ns) =>
+        if wasi_request_options_set_between_bytes_timeout_ffi(handle, 1, ns) !=
+          0 {
+          ok = false
+        }
+      None => ()
+    }
+  }
+  if !ok {
+    wasi_drop_request_options_ffi(handle)
+    raise WasiErrorCode::InternalError(
+      "failed to configure WASI request-options",
+    )
+  }
+  WasiHandle(handle)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn drop_request_options(
+  _self,
+  opts,
+) -> Unit {
+  wasi_drop_request_options_ffi(opts.0)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn outgoing_handler_handle(
+  _self,
+  req,
+  opts,
+) -> WasiHandle raise WasiErrorCode {
+  let saved = cabi_scratch_save()
+  defer cabi_scratch_restore(saved)
+  // `result<future-incoming-response, error-code>`: align=8, tag u8 at +0, payload at +8 (32B) -> 40 bytes
+  let retptr = cabi_alloc(40, 8)
+  let (has_opts, opts_h) = match opts {
+    Some(h) => (1, h.0)
+    None => (0, 0)
+  }
+  wasi_outgoing_handler_handle_ffi(req.0, has_opts, opts_h, retptr)
+  if wasm_load8_u(retptr) != 0 {
+    raise wasi_error_from_abi_tag(wasm_load8_u(retptr + 8))
+  }
+  WasiHandle(wasm_load32(retptr + 8))
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn future_incoming_response_subscribe(
+  _self,
+  future_resp,
+) -> WasiHandle {
+  WasiHandle(wasi_future_incoming_response_subscribe_ffi(future_resp.0))
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn future_incoming_response_get(
+  _self,
+  future_resp,
+) -> WasiFutureResponseState {
+  let saved = cabi_scratch_save()
+  defer cabi_scratch_restore(saved)
+  // `option<result<result<incoming-response, error-code>, _>>`: align=8, 56 bytes
+  let retptr = cabi_alloc(56, 8)
+  wasi_future_incoming_response_get_ffi(future_resp.0, retptr)
+  cabi_decode_future_response_state(retptr)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn drop_future_incoming_response(
+  _self,
+  future_resp,
+) -> Unit {
+  wasi_drop_future_incoming_response_ffi(future_resp.0)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn incoming_response_status(
+  _self,
+  resp,
+) -> Int32 {
+  wasi_incoming_response_status_ffi(resp.0)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn incoming_response_headers(
+  _self,
+  resp,
+) -> WasiFields raise WasiErrorCode {
+  let saved = cabi_scratch_save()
+  defer cabi_scratch_restore(saved)
+  cabi_read_fields_handle(wasi_incoming_response_headers_ffi(resp.0))
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn incoming_response_consume(
+  _self,
+  resp,
+) -> WasiHandle raise WasiErrorCode {
+  let saved = cabi_scratch_save()
+  defer cabi_scratch_restore(saved)
+  let retptr = cabi_alloc(8, 4)
+  wasi_incoming_response_consume_ffi(resp.0, retptr)
+  if wasm_load8_u(retptr) != 0 {
+    raise WasiErrorCode::HttpProtocolError
+  }
+  WasiHandle(wasm_load32(retptr + 4))
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn drop_incoming_response(
+  _self,
+  resp,
+) -> Unit {
+  wasi_drop_incoming_response_ffi(resp.0)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn outgoing_body_write(
+  self,
+  body,
+) -> WasiHandle raise WasiErrorCode {
+  WasiStreamHost::outgoing_body_write(self, body)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn output_stream_check_write(
+  self,
+  stream,
+) -> Int64 raise WasiErrorCode {
+  WasiStreamHost::output_stream_check_write(self, stream)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn output_stream_blocking_write_and_flush(
+  self,
+  stream,
+  chunk,
+) -> Unit raise WasiErrorCode {
+  WasiStreamHost::output_stream_blocking_write_and_flush(self, stream, chunk)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn output_stream_subscribe(
+  self,
+  stream,
+) -> WasiHandle {
+  WasiStreamHost::output_stream_subscribe(self, stream)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn pollable_block(
+  self,
+  pollable,
+) -> Unit {
+  WasiStreamHost::pollable_block(self, pollable)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn drop_pollable(
+  self,
+  pollable,
+) -> Unit {
+  WasiStreamHost::drop_pollable(self, pollable)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn drop_output_stream(
+  self,
+  stream,
+) -> Unit {
+  WasiStreamHost::drop_output_stream(self, stream)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn outgoing_body_finish(
+  self,
+  body,
+) -> Unit raise WasiErrorCode {
+  WasiStreamHost::outgoing_body_finish(self, body)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn drop_outgoing_body(
+  self,
+  body,
+) -> Unit {
+  WasiStreamHost::drop_outgoing_body(self, body)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn incoming_body_stream(
+  self,
+  body,
+) -> WasiHandle raise WasiErrorCode {
+  WasiStreamHost::incoming_body_stream(self, body)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn input_stream_blocking_read(
+  self,
+  stream,
+  max_len,
+) -> WasiStreamRead raise WasiErrorCode {
+  WasiStreamHost::input_stream_blocking_read(self, stream, max_len)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn drop_input_stream(
+  self,
+  stream,
+) -> Unit {
+  WasiStreamHost::drop_input_stream(self, stream)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn incoming_body_finish(
+  self,
+  body,
+) -> Unit {
+  WasiStreamHost::incoming_body_finish(self, body)
+}
+
+///|
+pub impl WasiOutgoingHost for WasiComponentAbiHost with fn drop_incoming_body(
+  self,
+  body,
+) -> Unit {
+  WasiStreamHost::drop_incoming_body(self, body)
 }

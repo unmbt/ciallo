@@ -562,3 +562,170 @@ pub impl @core.CapabilityBundle for CompressBundle with fn install(self, app) ->
     }),
   )
 }
+
+///|
+/// Inbound HTTP request body decompression policy options with Zip Bomb protection.
+#derive(Debug, Eq)
+pub(all) struct RequestDecompressOptions {
+  /// Maximum compressed inbound request bytes read before aborting with `413` (default `2 MiB`).
+  max_compressed_bytes : Int64
+  /// Maximum decompressed output bytes allowed before aborting with `413` (default `10 MiB`).
+  max_output_bytes : Int32
+  /// Maximum expansion ratio (`output_bytes / compressed_bytes`, default `100`; `0` disables ratio cap).
+  max_ratio : Int32
+  /// Accepted inbound `Content-Encoding` algorithms (default `[Gzip, Deflate]`).
+  encodings : Array[ContentEncoding]
+}
+
+///|
+pub fn RequestDecompressOptions::RequestDecompressOptions(
+  max_compressed_bytes~ : Int64 = 2_097_152L,
+  max_output_bytes~ : Int32 = 10_485_760,
+  max_ratio~ : Int32 = 100,
+  encodings~ : Array[ContentEncoding] = [Gzip, Deflate],
+) -> RequestDecompressOptions {
+  {
+    max_compressed_bytes: if max_compressed_bytes < 0L {
+      0L
+    } else {
+      max_compressed_bytes
+    },
+    max_output_bytes: if max_output_bytes < 0 {
+      0
+    } else {
+      max_output_bytes
+    },
+    max_ratio: if max_ratio < 0 {
+      0
+    } else {
+      max_ratio
+    },
+    encodings: encodings.copy(),
+  }
+}
+
+///|
+priv enum InboundEncodingDecision {
+  PassThrough
+  Decode(ContentEncoding)
+  Unsupported(String)
+}
+
+///|
+fn parse_inbound_content_encoding(
+  raw : String,
+  allowed : Array[ContentEncoding],
+) -> InboundEncodingDecision {
+  let low = raw.trim().to_lower().to_owned()
+  if low.is_empty() || low == "identity" {
+    return InboundEncodingDecision::PassThrough
+  }
+  let cand : ContentEncoding? = match low {
+    "gzip" | "x-gzip" => Some(ContentEncoding::Gzip)
+    "deflate" => Some(ContentEncoding::Deflate)
+    _ => None
+  }
+  match cand {
+    Some(enc) =>
+      if allowed.contains(enc) {
+        InboundEncodingDecision::Decode(enc)
+      } else {
+        InboundEncodingDecision::Unsupported(raw.trim().to_owned())
+      }
+    None => InboundEncodingDecision::Unsupported(raw.trim().to_owned())
+  }
+}
+
+///|
+/// Stage 1 (`Request`) `CapabilityBundle` that transparently decompresses `Content-Encoding: gzip | deflate`
+/// request bodies before routing & JSON/Schema extraction, enforcing `max_compressed_bytes`,
+/// `max_output_bytes`, and `max_ratio` (returning RFC 9457 `413` on zip bombs, `415` on unsupported/multi-layer
+/// `Content-Encoding`, and `400` on corrupt streams).
+pub struct RequestDecompressBundle {
+  options : RequestDecompressOptions
+}
+
+///|
+pub fn RequestDecompressBundle::RequestDecompressBundle(
+  options~ : RequestDecompressOptions = RequestDecompressOptions::RequestDecompressOptions(),
+) -> RequestDecompressBundle {
+  { options, }
+}
+
+///|
+pub impl @core.CapabilityBundle for RequestDecompressBundle with fn meta(_self) -> @core.PluginMeta {
+  @core.PluginMeta::PluginMeta(name="ciallo-request-decompress")
+}
+
+///|
+pub impl @core.CapabilityBundle for RequestDecompressBundle with fn install(
+  self,
+  app,
+) -> Unit raise @core.AppBuildError {
+  let options = self.options
+  ignore(
+    app.on_request(ctx => {
+      let raw_ce = match ctx.header("content-encoding") {
+        Some(v) => v
+        None => return None
+      }
+      let enc = match
+        parse_inbound_content_encoding(raw_ce, options.encodings) {
+        InboundEncodingDecision::PassThrough => return None
+        InboundEncodingDecision::Decode(e) => e
+        InboundEncodingDecision::Unsupported(coding) =>
+          raise @core.HttpError::unsupported_media_type(
+            "unsupported Content-Encoding: \{coding}",
+          )
+      }
+      let compressed = ctx.bytes(max_bytes=options.max_compressed_bytes)
+      if compressed.is_empty() {
+        ctx.replace_request_body(
+          @http.Body::Empty,
+          remove_content_encoding=true,
+        )
+        return None
+      }
+      let decompressed = try {
+        match enc {
+          ContentEncoding::Gzip =>
+            @codec.gzip_decompress(
+              compressed[:],
+              max_output_bytes=options.max_output_bytes,
+              max_ratio=options.max_ratio,
+            )
+          _ =>
+            @codec.zlib_decompress(
+              compressed[:],
+              max_output_bytes=options.max_output_bytes,
+              max_ratio=options.max_ratio,
+            )
+        }
+      } catch {
+        @codec.CompressError::OutputLimitExceeded(limit~) =>
+          raise @core.HttpError::payload_too_large(limit.to_int64())
+        @codec.CompressError::InvalidHeader(msg) =>
+          raise @core.HttpError::bad_request(
+            "invalid \{enc.as_header_value()} request header: \{msg}",
+          )
+        @codec.CompressError::CorruptStream(msg) =>
+          raise @core.HttpError::bad_request(
+            "corrupt \{enc.as_header_value()} request body: \{msg}",
+          )
+        @codec.CompressError::ChecksumMismatch(..) =>
+          raise @core.HttpError::bad_request(
+            "\{enc.as_header_value()} request body checksum mismatch",
+          )
+        @codec.CompressError::.. =>
+          raise @core.HttpError::bad_request(
+            "failed to decompress \{enc.as_header_value()} request body",
+          )
+      }
+      ctx.replace_request_body(
+        @http.Body::Bytes(decompressed),
+        remove_content_encoding=true,
+      )
+      None
+    }),
+  )
+}

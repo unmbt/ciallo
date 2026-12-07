@@ -18,13 +18,13 @@ pub fn deflate_raw(BytesView) -> Bytes
 
 pub fn gzip_compress(BytesView) -> Bytes
 
-pub fn gzip_decompress(BytesView, max_output_bytes? : Int32) -> Bytes raise CompressError
+pub fn gzip_decompress(BytesView, max_output_bytes? : Int32, max_ratio? : Int32) -> Bytes raise CompressError
 
-pub fn inflate_raw(BytesView, max_output_bytes? : Int32) -> Bytes raise CompressError
+pub fn inflate_raw(BytesView, max_output_bytes? : Int32, max_ratio? : Int32) -> Bytes raise CompressError
 
 pub fn zlib_compress(BytesView) -> Bytes
 
-pub fn zlib_decompress(BytesView, max_output_bytes? : Int32) -> Bytes raise CompressError
+pub fn zlib_decompress(BytesView, max_output_bytes? : Int32, max_ratio? : Int32) -> Bytes raise CompressError
 
 // Errors
 #non_exhaustive
@@ -33,6 +33,7 @@ pub(all) suberror CompressError {
   InvalidHeader(String)
   CorruptStream(String)
   ChecksumMismatch(expected~ : UInt32, actual~ : UInt32)
+  OutputLimitExceeded(limit~ : Int32)
 }
 
 // Types and methods

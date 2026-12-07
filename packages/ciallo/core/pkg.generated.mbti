@@ -116,6 +116,7 @@ pub async fn App::stop_lifecycles(Self) -> Unit
 pub fn App::use_bundle(Self, &CapabilityBundle) -> Self raise AppBuildError
 pub fn App::use_plugin(Self, meta? : PluginMeta, Self) -> Self raise AppBuildError
 pub fn App::ws(Self, StringView, options? : RouteOptions, async (Context, &@runtime.WsPeer) -> Unit) -> Self raise AppBuildError
+pub fn[InMsg : @schema.Schema + @json.FromJson, OutMsg : @schema.Schema + @json.ToJson] App::ws_typed(Self, StringView, options? : RouteOptions, max_message_bytes? : Int32, close_on_invalid? : Bool, async (Context, TypedWsPeer[InMsg, OutMsg]) -> Unit) -> Self raise AppBuildError
 
 #derive(Eq, @debug.Debug)
 pub(all) struct AppOptions {
@@ -160,6 +161,7 @@ pub fn Context::queries(Self) -> Map[String, Array[String]] raise HttpError
 pub fn Context::query(Self, StringView) -> String? raise HttpError
 pub fn[T : @json.FromJson + @schema.Schema] Context::query_as(Self) -> T raise
 pub fn Context::remove_header(Self, StringView) -> Unit
+pub fn Context::replace_request_body(Self, @http.Body, remove_content_encoding? : Bool) -> Unit
 pub fn Context::request(Self) -> @http.Request
 pub fn[T] Context::require(Self, @runtime.ContextKey[T]) -> T raise HttpError
 pub fn Context::route_pattern(Self) -> String?
@@ -264,6 +266,41 @@ pub(all) struct TraceSummary {
   total_micros : Int64
   events : Array[TraceEvent]
 }
+
+pub struct TypedWsPeer[InMsg, OutMsg] {
+  // private fields
+}
+pub async fn[InMsg, OutMsg] TypedWsPeer::close(Self[InMsg, OutMsg], code? : @http.WsCloseCode, reason? : String) -> Unit
+pub fn[InMsg, OutMsg] TypedWsPeer::raw(Self[InMsg, OutMsg]) -> &@runtime.WsPeer
+pub async fn[InMsg, OutMsg] TypedWsPeer::recv(Self[InMsg, OutMsg]) -> InMsg? raise @http.WsError
+pub async fn[InMsg, OutMsg] TypedWsPeer::send(Self[InMsg, OutMsg], OutMsg) -> Unit raise @http.WsError
+
+pub struct WsHub {
+  max_queue_size : Int32
+  send_timeout_ms : Int32
+  // private fields
+}
+pub fn WsHub::WsHub(max_queue_size? : Int32, send_timeout_ms? : Int32) -> Self
+pub fn WsHub::broadcast(Self, StringView, @http.WsMessage, exclude_id? : Int64) -> Int32
+pub fn WsHub::broadcast_text(Self, StringView, StringView, exclude_id? : Int64) -> Int32
+pub fn[T : @schema.Schema + @json.ToJson] WsHub::broadcast_typed(Self, StringView, T, exclude_id? : Int64) -> Int32
+pub fn WsHub::connection_count(Self) -> Int32
+pub fn WsHub::join(Self, WsHubConn, StringView) -> Unit
+pub fn WsHub::leave(Self, WsHubConn, StringView) -> Unit
+pub fn WsHub::register(Self, &@runtime.WsPeer) -> WsHubConn
+pub fn WsHub::room_size(Self, StringView) -> Int32
+pub fn WsHub::send_to(Self, Int64, @http.WsMessage) -> Bool
+pub fn WsHub::unregister(Self, WsHubConn) -> Unit
+
+pub struct WsHubConn {
+  id : Int64
+  // private fields
+}
+pub fn WsHubConn::is_closed(Self) -> Bool
+pub fn WsHubConn::join(Self, StringView) -> Unit
+pub fn WsHubConn::leave(Self, StringView) -> Unit
+pub async fn WsHubConn::run_writer(Self) -> Unit
+pub fn WsHubConn::unregister(Self) -> Unit
 
 // Type aliases
 pub type AroundHook = async (Context, async (Context) -> @http.Response) -> @http.Response

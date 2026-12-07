@@ -52,6 +52,8 @@ pub(all) struct ProviderSpec {
   labelled_params : Array[Bool]
   optional_params : Array[Bool]
   return_type : String
+  is_lifecycle : Bool
+  is_health_check : Bool
 }
 
 // Type aliases

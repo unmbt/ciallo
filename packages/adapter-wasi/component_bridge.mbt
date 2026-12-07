@@ -343,6 +343,10 @@ pub async fn handle_wasi_component_request(
       if !outparam_set.val {
         host.response_outparam_set_err(response_out, e)
       }
+    WasiErrorCode::ConnectionTimeout as e =>
+      if !outparam_set.val {
+        host.response_outparam_set_err(response_out, e)
+      }
     WasiErrorCode::InternalError(_) as e =>
       if !outparam_set.val {
         host.response_outparam_set_err(response_out, e)

@@ -40,7 +40,19 @@ pub fn WasiScheme::as_str(self : WasiScheme) -> String {
 pub(all) suberror WasiErrorCode {
   HttpRequestUriInvalid
   HttpProtocolError
+  ConnectionTimeout
   InternalError(String)
+}
+
+///|
+/// Polling state of a WASI Preview 2 `future-incoming-response`.
+#non_exhaustive
+#derive(Debug, Eq)
+pub(all) enum WasiFutureResponseState {
+  Pending
+  ReadyOk(WasiHandle)
+  ReadyErr(WasiErrorCode)
+  AlreadyConsumed
 }
 
 ///|

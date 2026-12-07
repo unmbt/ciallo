@@ -43,6 +43,8 @@ pub struct SsrBundle {
   // private fields
 }
 pub fn SsrBundle::SsrBundle(engine~ : &SsrEngine, assets? : &@ciallo-static.AssetSource, kv? : &@runtime.KvStore, options? : SsrOptions) -> Self
+pub async fn SsrBundle::revalidate_path(Self, StringView) -> Int32 noraise
+pub async fn SsrBundle::revalidate_tag(Self, StringView) -> Int32 noraise
 pub impl @core.CapabilityBundle for SsrBundle
 
 pub(all) struct SsrOptions {
@@ -54,8 +56,9 @@ pub(all) struct SsrOptions {
   render_timeout_ms : Int32
   swr_revalidate_timeout_ms : Int32
   cache_key_prefix : String
+  persist_isr_index : Bool
 }
-pub fn SsrOptions::SsrOptions(api_prefixes? : Array[String], static_options? : @ciallo-static.StaticOptions, route_rules? : Array[SsrRouteRule], default_mode? : SsrRenderMode, max_loopback_depth? : Int32, render_timeout_ms? : Int32, swr_revalidate_timeout_ms? : Int32, cache_key_prefix? : String) -> Self
+pub fn SsrOptions::SsrOptions(api_prefixes? : Array[String], static_options? : @ciallo-static.StaticOptions, route_rules? : Array[SsrRouteRule], default_mode? : SsrRenderMode, max_loopback_depth? : Int32, render_timeout_ms? : Int32, swr_revalidate_timeout_ms? : Int32, cache_key_prefix? : String, persist_isr_index? : Bool) -> Self
 
 pub struct SsrRenderContext {
   app_ctx : @core.Context

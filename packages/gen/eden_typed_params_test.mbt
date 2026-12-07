@@ -95,6 +95,10 @@ test "Eden MoonBit and TypeScript SDKs preserve typed path/query params, allOf, 
   // Internal locals use __ prefix so query param named `path` cannot shadow
   assert_true(mbt.contains("let mut __path ="))
   assert_true(mbt.contains("match path {"))
+  // allOf merged DTO struct & multipart FormData body
+  assert_true(mbt.contains("pub(all) struct Combined {"))
+  assert_true(mbt.contains("body~ : @http.FormData"))
+  assert_true(mbt.contains("body.encode_multipart()"))
 
   let ts = @ciallo_gen.generate_eden_ts(spec)
   assert_true(ts.contains("&"))

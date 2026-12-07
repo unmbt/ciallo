@@ -5,6 +5,7 @@ import {
   "moonbitlang/core/debug",
   "unmbt/ciallo/core",
   "unmbt/ciallo/runtime",
+  "unmbt/webstd/http",
 }
 
 // Values
@@ -14,15 +15,25 @@ pub async fn handle_incoming_request(@core.App, WasiIncomingRequest, env? : @run
 
 pub async fn handle_wasi_component_request(@core.App, &WasiStreamHost, WasiHandle, WasiHandle, env? : @runtime.Env, read_chunk_bytes? : Int64) -> Unit
 
+pub fn install_wasi_random() -> Unit
+
 pub fn install_wasi_wall_clock() -> Unit
+
+pub fn wasi_error_from_abi_tag(Int32) -> WasiErrorCode
 
 pub fn wasi_error_to_abi_tag(WasiErrorCode) -> Int32
 
 pub fn wasi_fields_to_abi_entries(WasiFields) -> Array[(String, Bytes)]
 
+pub fn wasi_get_random_bytes(Int32) -> Bytes
+
 pub fn wasi_method_from_abi_tag(Int32, String) -> WasiMethod
 
+pub fn wasi_method_to_abi_tag(WasiMethod) -> (Int32, String)
+
 pub fn wasi_scheme_from_abi_tag(Int32, String) -> WasiScheme
+
+pub fn wasi_scheme_to_abi_tag(WasiScheme) -> (Int32, String)
 
 pub fn wasi_status_is_valid(Int32) -> Bool
 
@@ -36,6 +47,7 @@ pub fn wasi_wall_clock_now_ms() -> Int64
 pub(all) suberror WasiErrorCode {
   HttpRequestUriInvalid
   HttpProtocolError
+  ConnectionTimeout
   InternalError(String)
 }
 
@@ -43,6 +55,7 @@ pub(all) suberror WasiErrorCode {
 pub struct WasiComponentAbiHost {
 }
 pub fn WasiComponentAbiHost::WasiComponentAbiHost() -> Self
+pub impl WasiOutgoingHost for WasiComponentAbiHost
 pub impl WasiStreamHost for WasiComponentAbiHost
 
 #derive(Eq, @debug.Debug)
@@ -55,8 +68,28 @@ pub fn WasiFields::append_str(Self, StringView, StringView) -> Unit
 pub fn WasiFields::entries(Self) -> Array[(String, Bytes)]
 pub fn WasiFields::get_all(Self, StringView) -> Array[Bytes]
 
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum WasiFutureResponseState {
+  Pending
+  ReadyOk(WasiHandle)
+  ReadyErr(WasiErrorCode)
+  AlreadyConsumed
+}
+
 #derive(Eq, Hash, @debug.Debug)
 pub(all) struct WasiHandle(Int32)
+
+pub struct WasiHttpClient {
+  host : &WasiOutgoingHost
+  connect_timeout_ms : Int32?
+  first_byte_timeout_ms : Int32?
+  between_bytes_timeout_ms : Int32?
+  read_chunk_bytes : Int64
+}
+pub fn WasiHttpClient::WasiHttpClient(host~ : &WasiOutgoingHost, connect_timeout_ms? : Int32, first_byte_timeout_ms? : Int32, between_bytes_timeout_ms? : Int32, read_chunk_bytes? : Int64) -> Self
+pub fn WasiHttpClient::component_default(connect_timeout_ms? : Int32, first_byte_timeout_ms? : Int32, between_bytes_timeout_ms? : Int32, read_chunk_bytes? : Int64) -> Self
+pub impl @runtime.HttpClient for WasiHttpClient
 
 pub struct WasiIncomingHandler {
   app : @core.App
@@ -124,6 +157,40 @@ pub(all) enum WasiStreamRead {
 // Type aliases
 
 // Traits
+pub(open) trait WasiOutgoingHost {
+  fn new_outgoing_request(Self, WasiFields) -> WasiHandle raise WasiErrorCode
+  fn outgoing_request_set_method(Self, WasiHandle, WasiMethod) -> Unit raise WasiErrorCode
+  fn outgoing_request_set_scheme(Self, WasiHandle, WasiScheme) -> Unit raise WasiErrorCode
+  fn outgoing_request_set_authority(Self, WasiHandle, String) -> Unit raise WasiErrorCode
+  fn outgoing_request_set_path_with_query(Self, WasiHandle, String) -> Unit raise WasiErrorCode
+  fn outgoing_request_body(Self, WasiHandle) -> WasiHandle raise WasiErrorCode
+  fn drop_outgoing_request(Self, WasiHandle) -> Unit
+  fn new_request_options(Self, Int64?, Int64?, Int64?) -> WasiHandle raise WasiErrorCode
+  fn drop_request_options(Self, WasiHandle) -> Unit
+  fn outgoing_handler_handle(Self, WasiHandle, WasiHandle?) -> WasiHandle raise WasiErrorCode
+  fn future_incoming_response_subscribe(Self, WasiHandle) -> WasiHandle
+  fn future_incoming_response_get(Self, WasiHandle) -> WasiFutureResponseState
+  fn drop_future_incoming_response(Self, WasiHandle) -> Unit
+  fn incoming_response_status(Self, WasiHandle) -> Int32
+  fn incoming_response_headers(Self, WasiHandle) -> WasiFields raise WasiErrorCode
+  fn incoming_response_consume(Self, WasiHandle) -> WasiHandle raise WasiErrorCode
+  fn drop_incoming_response(Self, WasiHandle) -> Unit
+  fn outgoing_body_write(Self, WasiHandle) -> WasiHandle raise WasiErrorCode
+  fn output_stream_check_write(Self, WasiHandle) -> Int64 raise WasiErrorCode
+  fn output_stream_blocking_write_and_flush(Self, WasiHandle, BytesView) -> Unit raise WasiErrorCode
+  fn output_stream_subscribe(Self, WasiHandle) -> WasiHandle
+  fn pollable_block(Self, WasiHandle) -> Unit
+  fn drop_pollable(Self, WasiHandle) -> Unit
+  fn drop_output_stream(Self, WasiHandle) -> Unit
+  fn outgoing_body_finish(Self, WasiHandle) -> Unit raise WasiErrorCode
+  fn drop_outgoing_body(Self, WasiHandle) -> Unit
+  fn incoming_body_stream(Self, WasiHandle) -> WasiHandle raise WasiErrorCode
+  fn input_stream_blocking_read(Self, WasiHandle, Int64) -> WasiStreamRead raise WasiErrorCode
+  fn drop_input_stream(Self, WasiHandle) -> Unit
+  fn incoming_body_finish(Self, WasiHandle) -> Unit
+  fn drop_incoming_body(Self, WasiHandle) -> Unit
+}
+
 pub(open) trait WasiStreamHost {
   fn request_method(Self, WasiHandle) -> WasiMethod raise WasiErrorCode
   fn request_scheme(Self, WasiHandle) -> WasiScheme raise WasiErrorCode

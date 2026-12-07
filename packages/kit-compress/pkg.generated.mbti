@@ -23,15 +23,15 @@ pub fn deflate_raw(BytesView) -> Bytes
 
 pub fn gzip_compress(BytesView) -> Bytes
 
-pub fn gzip_decompress(BytesView, max_output_bytes? : Int32) -> Bytes raise @codec.CompressError
+pub fn gzip_decompress(BytesView, max_output_bytes? : Int32, max_ratio? : Int32) -> Bytes raise @codec.CompressError
 
-pub fn inflate_raw(BytesView, max_output_bytes? : Int32) -> Bytes raise @codec.CompressError
+pub fn inflate_raw(BytesView, max_output_bytes? : Int32, max_ratio? : Int32) -> Bytes raise @codec.CompressError
 
 pub fn negotiate_encoding(StringView, supported? : Array[ContentEncoding]) -> ContentEncoding?
 
 pub fn zlib_compress(BytesView) -> Bytes
 
-pub fn zlib_decompress(BytesView, max_output_bytes? : Int32) -> Bytes raise @codec.CompressError
+pub fn zlib_decompress(BytesView, max_output_bytes? : Int32, max_ratio? : Int32) -> Bytes raise @codec.CompressError
 
 // Errors
 
@@ -60,6 +60,21 @@ pub(all) enum ContentEncoding {
   Identity
 }
 pub fn ContentEncoding::as_header_value(Self) -> String
+
+pub struct RequestDecompressBundle {
+  options : RequestDecompressOptions
+}
+pub fn RequestDecompressBundle::RequestDecompressBundle(options? : RequestDecompressOptions) -> Self
+pub impl @core.CapabilityBundle for RequestDecompressBundle
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RequestDecompressOptions {
+  max_compressed_bytes : Int64
+  max_output_bytes : Int32
+  max_ratio : Int32
+  encodings : Array[ContentEncoding]
+}
+pub fn RequestDecompressOptions::RequestDecompressOptions(max_compressed_bytes? : Int64, max_output_bytes? : Int32, max_ratio? : Int32, encodings? : Array[ContentEncoding]) -> Self
 
 // Type aliases
 pub using @codec {type CompressError}

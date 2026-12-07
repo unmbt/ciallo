@@ -55,6 +55,8 @@ pub fn rs256_verify(modulus_n~ : BytesView, exponent_e~ : BytesView, message~ : 
 
 pub let session_key : @runtime.ContextKey[Session]
 
+pub fn set_wasm_entropy_source((Int32) -> Bytes) -> Unit
+
 pub fn sign_jwt_eddsa(JwtClaims, seed~ : BytesView, kid? : String) -> String raise SecurityError
 
 pub fn sign_jwt_es256(JwtClaims, priv_d~ : BytesView, nonce_k~ : BytesView, kid? : String) -> String raise SecurityError

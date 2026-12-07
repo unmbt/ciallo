@@ -3,6 +3,8 @@ import {
   "unmbt/webstd/http",
   "unmbt/ciallo/core",
   "unmbt/ciallo/runtime",
+  "unmbt/ciallo-id" @ciallo_id,
+  "unmbt/ciallo-security" @security,
 }
 
 import {
@@ -18,5 +20,6 @@ options(
     "wasi_abi_wasm.mbt": [ "wasm" ],
     "wasi_abi_wasm_wbtest.mbt": [ "wasm" ],
     "wasi_abi_nonwasm.mbt": [ "native", "js" ],
+    "wasi_abi_nonwasm_test.mbt": [ "native", "js" ],
   },
 )

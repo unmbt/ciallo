@@ -102,6 +102,7 @@ pub(all) struct SsrOptions {
   render_timeout_ms : Int32
   swr_revalidate_timeout_ms : Int32
   cache_key_prefix : String
+  persist_isr_index : Bool
 }
 
 ///|
@@ -119,6 +120,7 @@ pub fn SsrOptions::SsrOptions(
   render_timeout_ms~ : Int32 = 5000,
   swr_revalidate_timeout_ms~ : Int32 = 3000,
   cache_key_prefix~ : String = "ciallo:ssr:v1:",
+  persist_isr_index~ : Bool = false,
 ) -> SsrOptions {
   {
     api_prefixes: api_prefixes.copy(),
@@ -141,6 +143,7 @@ pub fn SsrOptions::SsrOptions(
       swr_revalidate_timeout_ms
     },
     cache_key_prefix,
+    persist_isr_index,
   }
 }
 
@@ -152,6 +155,7 @@ pub struct SsrBundle {
   options : SsrOptions
   priv single_flight : @data.SingleFlight[SwrOutcome]
   priv prerender_mem : BoundedPrerenderCache
+  priv isr : IsrIndexState
 }
 
 ///|
@@ -168,6 +172,7 @@ pub fn SsrBundle::SsrBundle(
     options,
     single_flight: @data.SingleFlight::SingleFlight(),
     prerender_mem: BoundedPrerenderCache::new(),
+    isr: IsrIndexState::new(),
   }
 }
 

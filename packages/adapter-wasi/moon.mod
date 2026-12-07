@@ -26,4 +26,6 @@ supported_targets = "-all+native+js+wasm"
 import {
   "unmbt/webstd@0.2.0",
   "unmbt/ciallo@0.3.0",
+  "unmbt/ciallo-id@0.3.0",
+  "unmbt/ciallo-security@0.3.0",
 }

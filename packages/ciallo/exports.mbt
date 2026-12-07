@@ -122,4 +122,7 @@ pub using @core {
   type Next,
   type AroundHook,
   type WsHandler,
+  type TypedWsPeer,
+  type WsHub,
+  type WsHubConn,
 }

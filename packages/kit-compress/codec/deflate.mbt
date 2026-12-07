@@ -5,6 +5,7 @@ pub(all) suberror CompressError {
   InvalidHeader(String)
   CorruptStream(String)
   ChecksumMismatch(expected~ : UInt32, actual~ : UInt32)
+  OutputLimitExceeded(limit~ : Int32)
 }
 
 ///|

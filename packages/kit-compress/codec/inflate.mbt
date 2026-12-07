@@ -218,14 +218,43 @@ fn read_dynamic_tables(
 }
 
 ///|
-/// Decompresses raw RFC 1951 DEFLATE bytes (supports stored, fixed, and dynamic Huffman blocks).
-pub fn inflate_raw(
-  data : BytesView,
-  max_output_bytes~ : Int32 = 67_108_864,
-) -> Bytes raise CompressError {
+fn effective_inflate_limit(
+  input_len : Int32,
+  max_output_bytes : Int32,
+  max_ratio : Int32,
+) -> Int32 raise CompressError {
   if max_output_bytes < 0 {
     raise CompressError::CorruptStream("negative max_output_bytes")
   }
+  if max_ratio < 0 {
+    raise CompressError::CorruptStream("negative max_ratio")
+  }
+  if max_ratio == 0 {
+    return max_output_bytes
+  }
+  let base_in : Int64 = if input_len <= 0 { 1L } else { input_len.to_int64() }
+  let ratio_cap = base_in * max_ratio.to_int64()
+  let max_out_i64 = max_output_bytes.to_int64()
+  if ratio_cap < max_out_i64 {
+    ratio_cap.to_int()
+  } else {
+    max_output_bytes
+  }
+}
+
+///|
+/// Decompresses raw RFC 1951 DEFLATE bytes (supports stored, fixed, and dynamic Huffman blocks).
+/// Enforces both `max_output_bytes` and optional `max_ratio` (when > 0) to abort zip bombs early.
+pub fn inflate_raw(
+  data : BytesView,
+  max_output_bytes~ : Int32 = 67_108_864,
+  max_ratio~ : Int32 = 0,
+) -> Bytes raise CompressError {
+  let eff_limit = effective_inflate_limit(
+    data.length(),
+    max_output_bytes,
+    max_ratio,
+  )
   let br = BitReader::new(data)
   let out : Array[Byte] = []
   let mut is_final = false
@@ -243,8 +272,8 @@ pub fn inflate_raw(
       if (len ^ 0xFFFF) != nlen {
         raise CompressError::CorruptStream("stored block length mismatch")
       }
-      if len > max_output_bytes - out.length() {
-        raise CompressError::CorruptStream("decompressed output exceeds limit")
+      if len > eff_limit - out.length() {
+        raise CompressError::OutputLimitExceeded(limit=eff_limit)
       }
       for _i in 0..<len {
         out.push(br.read_byte_aligned())
@@ -258,10 +287,8 @@ pub fn inflate_raw(
       for ;; {
         let sym = decode_huff(br, lit_table)
         if sym < 256 {
-          if out.length() >= max_output_bytes {
-            raise CompressError::CorruptStream(
-              "decompressed output exceeds limit",
-            )
+          if out.length() >= eff_limit {
+            raise CompressError::OutputLimitExceeded(limit=eff_limit)
           }
           out.push(sym.to_byte())
         } else if sym == 256 {
@@ -287,10 +314,8 @@ pub fn inflate_raw(
           if dist <= 0 || dist > out.length() {
             raise CompressError::CorruptStream("invalid LZ77 back-reference")
           }
-          if length > max_output_bytes - out.length() {
-            raise CompressError::CorruptStream(
-              "decompressed output exceeds limit",
-            )
+          if length > eff_limit - out.length() {
+            raise CompressError::OutputLimitExceeded(limit=eff_limit)
           }
           for _k in 0..<length {
             let b = out[out.length() - dist]
@@ -325,10 +350,17 @@ fn read_be32(data : BytesView, off : Int32) -> UInt32 {
 
 ///|
 /// Decompresses RFC 1952 Gzip bytes and verifies CRC-32 and ISIZE trailers.
+/// Enforces both `max_output_bytes` and optional `max_ratio` (when > 0) against total input size.
 pub fn gzip_decompress(
   data : BytesView,
   max_output_bytes~ : Int32 = 67_108_864,
+  max_ratio~ : Int32 = 0,
 ) -> Bytes raise CompressError {
+  let eff_limit = effective_inflate_limit(
+    data.length(),
+    max_output_bytes,
+    max_ratio,
+  )
   if data.length() < 18 ||
     data[0] != b'\x1f' ||
     data[1] != b'\x8b' ||
@@ -386,7 +418,7 @@ pub fn gzip_decompress(
     raise CompressError::InvalidHeader("truncated gzip header")
   }
   let payload = data[pos:data.length() - 8]
-  let out = inflate_raw(payload, max_output_bytes~)
+  let out = inflate_raw(payload, max_output_bytes=eff_limit)
   let expected_crc = read_le32(data, data.length() - 8)
   let actual_crc = crc32(out[:])
   if actual_crc != expected_crc {
@@ -405,10 +437,17 @@ pub fn gzip_decompress(
 
 ///|
 /// Decompresses RFC 1950 Zlib (`deflate`) bytes and verifies Adler-32 trailer.
+/// Enforces both `max_output_bytes` and optional `max_ratio` (when > 0) against total input size.
 pub fn zlib_decompress(
   data : BytesView,
   max_output_bytes~ : Int32 = 67_108_864,
+  max_ratio~ : Int32 = 0,
 ) -> Bytes raise CompressError {
+  let eff_limit = effective_inflate_limit(
+    data.length(),
+    max_output_bytes,
+    max_ratio,
+  )
   if data.length() < 6 {
     raise CompressError::InvalidHeader("zlib stream too short")
   }
@@ -424,7 +463,7 @@ pub fn zlib_decompress(
   if pos > data.length() - 4 {
     raise CompressError::InvalidHeader("truncated zlib header")
   }
-  let out = inflate_raw(data[pos:data.length() - 4], max_output_bytes~)
+  let out = inflate_raw(data[pos:data.length() - 4], max_output_bytes=eff_limit)
   let expected_adler = read_be32(data, data.length() - 4)
   let actual_adler = adler32(out[:])
   if actual_adler != expected_adler {

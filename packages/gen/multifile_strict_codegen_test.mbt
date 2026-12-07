@@ -231,10 +231,13 @@ test "wire_gen distinct same-type params, raising constructors, optional params,
     ("di_wbtest.mbt", "#ciallo.provider\npub fn bad() -> MyApp { ... }"),
   ])
   // Both host and user String inputs must be preserved (NOT collapsed by type!)
-  assert_true(gen_w.contains("host~ : String, user~ : String"))
-  assert_true(gen_w.contains("make_cfg(host=host, user=user)"))
-  // Optional param timeout_ms is not forced onto wire_container
-  assert_false(gen_w.contains("timeout_ms"))
+  assert_true(
+    gen_w.contains("host~ : String, user~ : String, timeout_ms? : Int32"),
+  )
+  assert_true(gen_w.contains("make_cfg("))
+  assert_true(gen_w.contains("host=host"))
+  assert_true(gen_w.contains("user=user"))
+  assert_true(gen_w.contains("timeout_ms?=timeout_ms"))
   // Raising provider makes wire_container raising
   assert_true(gen_w.contains("-> WiredContainer raise {"))
 

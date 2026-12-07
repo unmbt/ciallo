@@ -16,6 +16,12 @@ extern "js" fn js_sec_fill_random(buf : FixedArray[Byte], len : Int32) -> Bool =
   #| }
 
 ///|
+/// Configures an explicit host CSPRNG entropy provider (used on Wasm targets; no-op on JS).
+pub fn set_wasm_entropy_source(_provider : (Int32) -> Bytes) -> Unit {
+  ()
+}
+
+///|
 fn security_random_bytes(len : Int32) -> Bytes raise SecurityError {
   if len < 0 {
     raise SecurityError::CryptoFailure("invalid random byte length")

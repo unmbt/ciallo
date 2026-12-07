@@ -321,7 +321,7 @@
 
 ## 5. Wave D：生态功能完备化
 
-### - [ ] `TASK-17` [P2] 补齐 `ciallo-gen` `eden_mbt` 联合/表单类型与 `wire_gen` 可选参数及冲突检测（`FEAT-01`）
+### - [x] `TASK-17` [P2] 补齐 `ciallo-gen` `eden_mbt` 联合/表单类型与 `wire_gen` 可选参数及冲突检测（`FEAT-01`）
 - **定位**：
   - `packages/gen/eden_mbt.mbt:133-194, 766-815`
   - `packages/gen/wire_gen.mbt:200-361`
@@ -338,7 +338,7 @@
 
 ---
 
-### - [ ] `TASK-18` [P2] 为 `SsrBundle` 实现按需增量静态再生 On-Demand ISR（`FEAT-02`）
+### - [x] `TASK-18` [P2] 为 `SsrBundle` 实现按需增量静态再生 On-Demand ISR（`FEAT-02`）
 - **定位**：
   - `packages/ssr/swr.mbt`
   - `packages/ssr/`（`SsrBundle` 公开 API）
@@ -353,7 +353,7 @@
 
 ---
 
-### - [ ] `TASK-19` [P3] 为 `adapter-wasi` 补齐出站 HTTP 客户端与 `install_wasi_random()` 熵源桥接（`FEAT-03`）
+### - [x] `TASK-19` [P3] 为 `adapter-wasi` 补齐出站 HTTP 客户端与 `install_wasi_random()` 熵源桥接（`FEAT-03`）
 - **定位**：
   - `packages/adapter-wasi/wit/world.wit`
   - `packages/adapter-wasi/wasi_abi_wasm.mbt` & `wasi_abi_nonwasm.mbt`
@@ -367,7 +367,7 @@
 
 ---
 
-### - [ ] `TASK-20` [P3] 实现类型化 WebSocket `App::ws_typed` / `WsHub` 与入站解压 `RequestDecompressBundle`（`FEAT-04`）
+### - [x] `TASK-20` [P3] 实现类型化 WebSocket `App::ws_typed` / `WsHub` 与入站解压 `RequestDecompressBundle`（`FEAT-04`）
 - **定位**：
   - `packages/ciallo/core/app.mbt:1453-1499`（及 `packages/ciallo/core/` 新增 `ws_hub.mbt`）
   - `packages/kit-compress/compress.mbt`（及 `packages/kit-compress/codec/inflate.mbt`）

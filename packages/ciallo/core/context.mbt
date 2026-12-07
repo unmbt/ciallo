@@ -67,7 +67,7 @@ fn ColdContext::new() -> ColdContext {
 /// 请求级上下文（热路径极简 12 字段 + 惰性冷字段容器 ColdContext?，95% 普通请求零冷分配）
 pub struct Context {
   priv app : App
-  priv req : @http.Request
+  priv mut req : @http.Request
   priv env : @runtime.Env
   priv exec_ctx : @runtime.ExecutionContext
   priv providers : @runtime.ContextStore
@@ -265,6 +265,39 @@ pub fn Context::route_pattern(self : Context) -> String? {
 ///|
 pub fn Context::request(self : Context) -> @http.Request {
   self.req
+}
+
+///|
+/// Replaces the inbound request body (e.g., after transparent `Content-Encoding` decompression)
+/// and resets body caching so downstream extractors (`bytes`, `text`, `json`, `multipart_reader`,
+/// typed routes) consume the new body seamlessly.
+pub fn Context::replace_request_body(
+  self : Context,
+  body : @http.Body,
+  remove_content_encoding~ : Bool = false,
+) -> Unit {
+  match self.body_state {
+    Unread(@http.Body::Stream(old_s)) => (old_s.cancel)("request_body_replaced")
+    _ => ()
+  }
+  let headers = self.req.headers.clone()
+  if remove_content_encoding {
+    headers.remove("content-encoding")
+  }
+  match body {
+    @http.Body::Empty => headers.set("content-length", "0")
+    @http.Body::Bytes(b) =>
+      headers.set("content-length", b.length().to_string())
+    @http.Body::Text(s) =>
+      headers.set("content-length", @utf8.encode(s).length().to_string())
+    @http.Body::Stream(_) => headers.remove("content-length")
+  }
+  self.req = { ..self.req, headers, body, }
+  self.body_state = BodyState::Unread(body)
+  match self.cold {
+    Some(c) => c.cached_coerced_body = None
+    None => ()
+  }
 }
 
 ///|
