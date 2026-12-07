@@ -243,7 +243,7 @@
 
 ## 4. Wave C：热路径与高并发性能优化
 
-### - [ ] `TASK-12` [P2] 抽离 `RedisClient` 独立后台刷出协程，解除单请求取消对并发批次的连坐断连（`PERF-01`）
+### - [x] `TASK-12` [P2] 抽离 `RedisClient` 独立后台刷出协程，解除单请求取消对并发批次的连坐断连（`PERF-01`）
 - **定位**：
   - `packages/redis/client/client.mbt:329-365, 459-484`
   - `packages/redis-plugin/plugin.mbt:131-150`
@@ -258,7 +258,7 @@
 
 ---
 
-### - [ ] `TASK-13` [P2] 优化 `RateLimiter::SlidingWindow` 为 $O(1)$ 双窗口计数器并升级 Redis Lua 为 `EVALSHA`（`PERF-02`）
+### - [x] `TASK-13` [P2] 优化 `RateLimiter::SlidingWindow` 为 $O(1)$ 双窗口计数器并升级 Redis Lua 为 `EVALSHA`（`PERF-02`）
 - **定位**：
   - `packages/kit-resilience/rate_limit.mbt:140-199`
   - `packages/redis-plugin/plugin.mbt`
@@ -277,7 +277,7 @@
 
 ---
 
-### - [ ] `TASK-14` [P2] 优化 `MetricsRegistry::record_trace` 热路径分配与查找开销（`PERF-04`）
+### - [x] `TASK-14` [P2] 优化 `MetricsRegistry::record_trace` 热路径分配与查找开销（`PERF-04`）
 - **定位**：
   - `packages/kit-actuator/metrics.mbt:46-105, 148-260`
 - **问题**：
@@ -290,7 +290,7 @@
 
 ---
 
-### - [ ] `TASK-15` [P2] 避免 `CsrfBundle` 与 `IdempotencyBundle` 全量缓冲 `multipart/form-data` 上传流（`PERF-05`）
+### - [x] `TASK-15` [P2] 避免 `CsrfBundle` 与 `IdempotencyBundle` 全量缓冲 `multipart/form-data` 上传流（`PERF-05`）
 - **定位**：
   - `packages/kit-security/http_guards.mbt:412-439, 538-555`
   - `packages/kit-resilience/idempotency.mbt:155-185`
@@ -304,7 +304,7 @@
 
 ---
 
-### - [ ] `TASK-16` [P2] `Context` 冷热字段拆分与 `Router` 标准方法位掩码固定槽位（`PERF-06`）
+### - [x] `TASK-16` [P2] `Context` 冷热字段拆分与 `Router` 标准方法位掩码固定槽位（`PERF-06`）
 - **定位**：
   - `packages/ciallo/core/context.mbt:24-100`
   - `packages/ciallo/router/router.mbt:375-400, 579-639`

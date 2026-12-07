@@ -580,7 +580,7 @@ pub fn App::freeze(self : App) -> App {
           url: sub_url,
           body: sub_body,
         }
-        let effective_providers = if ctx.is_mounted_child {
+        let effective_providers = if ctx.is_mounted_child() {
           let merged = ctx.providers.clone()
           ignore(merged.merge_from(child_app.providers, allow_override=true))
           merged
@@ -598,7 +598,7 @@ pub fn App::freeze(self : App) -> App {
           inherited_trace_ctx=child_trace,
         )
         if child_ws_upgraded {
-          ctx.defer_cleanups_to_ws = true
+          ctx.set_defer_cleanups_to_ws()
           // If parent fails after child returned 101, parent's defer will also reclaim child cleanups (idempotent).
           ctx.on_cleanup(child_cleanup_runner)
           match ctx.env.get_binding(@runtime.ws_upgrade_slot_key) {
@@ -1514,7 +1514,7 @@ pub fn App::ws(
     }
     match ctx.env.get_binding(@runtime.ws_upgrade_slot_key) {
       Some(slot) => {
-        ctx.defer_cleanups_to_ws = true
+        ctx.set_defer_cleanups_to_ws()
         slot.set(peer => {
           defer ctx.run_cleanups()
           handler(ctx, peer)

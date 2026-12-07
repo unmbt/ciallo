@@ -395,3 +395,198 @@ async test "DATA-01: Leader cancellation wakes followers, poisons & closes trans
     _ => fail("expected ConnectionFailed on poisoned client")
   }
 }
+
+///|
+priv struct DelayedReplyTransport {
+  kv : Map[String, String]
+  outbox : Array[@resp.RespValue]
+  cond : @async.Cond
+  delay_ms : Int32
+  mut write_calls : Int32
+  mut close_calls : Int32
+  mut closed : Bool
+}
+
+///|
+impl @client.RedisTransport for DelayedReplyTransport with fn send_raw(
+  self,
+  payload,
+) -> Unit raise @codec.DataError {
+  if self.closed {
+    raise @codec.DataError::ConnectionFailed("closed")
+  }
+  self.write_calls += 1
+  let dec = @resp.RespDecoder::RespDecoder()
+  dec.feed(payload[:])
+  let pending_replies : Array[@resp.RespValue] = []
+  while true {
+    match dec.next_frame() {
+      None => break
+      Some(@resp.RespValue::Array(items)) => {
+        let parts : Array[String] = []
+        for it in items {
+          match it {
+            @resp.RespValue::BulkString(b) =>
+              parts.push(@utf8.decode(b) catch { _ => "" })
+            @resp.RespValue::SimpleString(s) => parts.push(s)
+            _ => ()
+          }
+        }
+        if !parts.is_empty() && parts[0] == "GET" && parts.length() >= 2 {
+          match self.kv.get(parts[1]) {
+            Some(v) =>
+              pending_replies.push(@resp.RespValue::BulkString(@utf8.encode(v)))
+            None => pending_replies.push(@resp.RespValue::Null)
+          }
+        } else {
+          pending_replies.push(@resp.RespValue::SimpleString("OK"))
+        }
+      }
+      Some(_) => ()
+    }
+  }
+  // Simulate server RTT before replies become readable
+  @async.sleep(self.delay_ms)
+  if self.closed {
+    raise @codec.DataError::ConnectionFailed("closed during send")
+  }
+  for r in pending_replies {
+    self.outbox.push(r)
+  }
+  self.cond.broadcast()
+}
+
+///|
+impl @client.RedisTransport for DelayedReplyTransport with fn recv_resp(self) -> @resp.RespValue raise @codec.DataError {
+  while self.outbox.is_empty() && !self.closed {
+    self.cond.wait()
+  }
+  if self.outbox.is_empty() {
+    raise @codec.DataError::ConnectionFailed("closed")
+  }
+  let first = self.outbox[0]
+  let rest : Array[@resp.RespValue] = []
+  for i in 1..<self.outbox.length() {
+    rest.push(self.outbox[i])
+  }
+  self.outbox.clear()
+  for x in rest {
+    self.outbox.push(x)
+  }
+  first
+}
+
+///|
+impl @client.RedisTransport for DelayedReplyTransport with fn close(self) -> Unit {
+  self.closed = true
+  self.close_calls += 1
+  self.cond.broadcast()
+}
+
+///|
+async test "PERF-01: background flusher isolates cancelled first caller from 9 healthy pipelined peers" {
+  let kv : Map[String, String] = Map([])
+  for i in 0..<10 {
+    kv["k\{i}"] = "val-\{i}"
+  }
+  let transport : DelayedReplyTransport = {
+    kv,
+    outbox: [],
+    cond: @async.Cond::Cond(),
+    delay_ms: 45,
+    write_calls: 0,
+    close_calls: 0,
+    closed: false,
+  }
+  let redis = @client.RedisClient::from_transport(
+    transport as &@client.RedisTransport,
+  )
+  let results : Array[String?] = Array::make(10, None)
+  let first_timed_out = Ref(false)
+  @async.with_task_group(group => {
+    redis.attach_flusher(group)
+    assert_true(redis.is_background_flusher_active())
+    // Spawn 10 concurrent commands in the same tick; caller #0 times out mid-flight
+    group.spawn_bg(() => {
+      let r = @async.with_timeout_opt(10, () => redis.get("k0"))
+      if r is None {
+        first_timed_out.val = true
+      }
+    })
+    for i in 1..<10 {
+      let idx = i
+      group.spawn_bg(() => results[idx] = redis.get("k\{idx}"))
+    }
+  })
+  assert_true(first_timed_out.val)
+  for i in 1..<10 {
+    assert_eq(results[i], Some("val-\{i}"))
+  }
+  // Socket MUST remain healthy, unclosed, and un-reconnected!
+  assert_false(transport.closed)
+  assert_eq(transport.close_calls, 0)
+  assert_true(transport.write_calls >= 1 && transport.write_calls <= 2)
+  // Follow-up command on the same socket works seamlessly
+  let followup_ok = Ref(false)
+  @async.with_task_group(group => {
+    group.spawn_bg(no_wait=true, () => redis.run_flusher())
+    @async.pause()
+    assert_true(redis.is_background_flusher_active())
+    assert_eq(redis.get("k0"), Some("val-0"))
+    followup_ok.val = true
+    redis.close()
+  })
+  assert_true(followup_ok.val)
+  assert_true(transport.closed)
+  assert_eq(transport.close_calls, 1)
+}
+
+///|
+priv struct NoscriptEdgeTransport {
+  mut evalsha_calls : Int32
+  mut eval_calls : Int32
+  reply_msg : String
+}
+
+///|
+impl @client.RedisTransport for NoscriptEdgeTransport with fn send_raw(
+  self,
+  payload,
+) -> Unit raise @codec.DataError {
+  let s = @utf8.decode(payload[:]) catch { _ => "" }
+  if s.contains("EVALSHA") {
+    self.evalsha_calls += 1
+  } else if s.contains("\r\nEVAL\r\n") {
+    self.eval_calls += 1
+  }
+}
+
+///|
+impl @client.RedisTransport for NoscriptEdgeTransport with fn recv_resp(self) -> @resp.RespValue raise @codec.DataError {
+  @resp.RespValue::SimpleError(self.reply_msg)
+}
+
+///|
+impl @client.RedisTransport for NoscriptEdgeTransport with fn close(_self) -> Unit {
+
+}
+
+///|
+async test "PERF-02: evalsha_cached only falls back on NOSCRIPT prefix, never on user ERR containing NOSCRIPT" {
+  let t : NoscriptEdgeTransport = {
+    evalsha_calls: 0,
+    eval_calls: 0,
+    reply_msg: "ERR user script failed: NOSCRIPT in payload",
+  }
+  let client = @client.RedisClient::from_transport(t as &@client.RedisTransport)
+  let sha = @client.sha1_str_hex("return 1")
+  let mut got_err = false
+  ignore(client.evalsha_cached("return 1", sha)) catch {
+    @codec.DataError::BackendError(message~, ..) =>
+      got_err = message.contains("user script failed")
+    _ => ()
+  }
+  assert_true(got_err)
+  assert_eq(t.evalsha_calls, 1)
+  assert_eq(t.eval_calls, 0)
+}

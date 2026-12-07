@@ -84,3 +84,68 @@ async test "enterprise fullstack integrates SQLite ORM, with_rollback_db, sensit
   assert_eq(after.length(), 0)
   drv.close()
 }
+
+///|
+async test "PERF-05: CsrfBundle + IdempotencyBundle combined preserve zero-buffer streaming multipart_reader" {
+  let kv = @runtime.MemoryKv::MemoryKv()
+  let csrf_secret = b"combined-csrf-idem-stream-secret"
+  let tok = @security.issue_csrf_token(secret=csrf_secret[:], nonce="combo1")
+  let stream_reads = Ref(0)
+  let reads_on_enter = Ref(-1)
+  let app = @core.App::App()
+    .use_bundle(
+      @security.CsrfBundle::CsrfBundle(
+        options=@security.CsrfOptions::CsrfOptions(
+          cookie_name="__Host-csrf",
+          secret=csrf_secret,
+        ),
+      ),
+    )
+    .use_bundle(@resilience.IdempotencyBundle::IdempotencyBundle(kv~))
+    .post("/upload", ctx => {
+      reads_on_enter.val = stream_reads.val
+      let reader = ctx.multipart_reader()
+      let mut total = 0
+      while true {
+        match reader.next_part() {
+          None => break
+          Some(part) => total += part.read_all_bytes().length()
+        }
+      }
+      ctx.text_response("streamed:\{total}", status=201)
+    })
+  let chunks : Array[Bytes] = [
+    b"--combo\r\nContent-Disposition: form-data; name=\"asset\"; filename=\"vid.bin\"\r\n\r\n",
+    b"chunk-1-", b"chunk-2!", b"\r\n--combo--\r\n",
+  ]
+  let idx = Ref(0)
+  let body = @http.Body::Stream(
+    @http.ByteStream::ByteStream(next_chunk=() => {
+      if idx.val >= chunks.length() {
+        None
+      } else {
+        let c = chunks[idx.val]
+        idx.val += 1
+        stream_reads.val += 1
+        Some(c)
+      }
+    }),
+  )
+  let r1 = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="https://app.ciallo.dev/upload",
+      headers=@http.Headers::Headers(entries=[
+        ("content-type", "multipart/form-data; boundary=combo"),
+        ("cookie", "__Host-csrf=\{tok}"),
+        ("x-csrf-token", tok),
+        ("idempotency-key", "combo-upload-1"),
+      ]),
+      body~,
+    ),
+  )
+  assert_eq(r1.status, 201)
+  assert_eq(reads_on_enter.val, 0)
+  assert_eq(stream_reads.val, 4)
+  assert_eq(r1.body.read_all_text(), "streamed:16")
+}

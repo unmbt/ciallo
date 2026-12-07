@@ -609,3 +609,214 @@ async test "IdempotencyBundle fences distributed lock release with owner token a
   })
   assert_eq(status_c3.val, 409)
 }
+
+///|
+async test "PERF-02: SlidingWindow O(1) dual-window counter keeps KV payload < 128B at limit=5000 and enforces boundary weights" {
+  let clock = @runtime.FixedClock::FixedClock(
+    start_micros=100_000_000L, // 100_000 ms (exact multiple of 10_000 ms)
+    step_micros=0L,
+  )
+  let kv = @runtime.MemoryKv::MemoryKv(clock~)
+
+  // 1. High-limit O(1) payload check (limit = 5000)
+  let big_limiter = @ciallo_resilience.RateLimiter::RateLimiter(
+    kv~,
+    clock~,
+    config=@ciallo_resilience.RateLimitConfig::RateLimitConfig(
+      algorithm=@ciallo_resilience.RateLimitAlgorithm::SlidingWindow,
+      limit=5000,
+      window_ms=10_000L,
+      key_prefix="rl:big:",
+    ),
+  )
+  for _ in 0..<5000 {
+    let d = big_limiter.check("hot-ip")
+    assert_true(d.allowed)
+  }
+  let over = big_limiter.check("hot-ip")
+  assert_false(over.allowed)
+  assert_eq(over.remaining, 0)
+  guard @runtime.KvStore::get(kv, "rl:big:hot-ip") is Some(raw_payload) else {
+    fail("expected sliding window KV state")
+  }
+  assert_true(raw_payload.length() < 128)
+
+  // 2. Boundary weighting accuracy across window transitions (limit = 10, window = 10_000ms)
+  let win_limiter = @ciallo_resilience.RateLimiter::RateLimiter(
+    kv~,
+    clock~,
+    config=@ciallo_resilience.RateLimitConfig::RateLimitConfig(
+      algorithm=@ciallo_resilience.RateLimitAlgorithm::SlidingWindow,
+      limit=10,
+      window_ms=10_000L,
+      key_prefix="rl:win:",
+    ),
+  )
+  // Fill window [100s, 110s) with 10 requests
+  for _ in 0..<10 {
+    assert_true(win_limiter.check("u1").allowed)
+  }
+  assert_false(win_limiter.check("u1").allowed)
+
+  // Advance to 110s + 0ms (start of next window): prev_weight = 1.0 -> est = 10 -> still rejected
+  clock.advance(10_000_000L)
+  let at_edge = win_limiter.check("u1")
+  assert_false(at_edge.allowed)
+  assert_true(at_edge.retry_after_secs >= 1)
+
+  // Advance to 110s + 5000ms (50% into next window): prev_weight = 0.5 -> est = 5.0 -> allows exactly 5 requests!
+  clock.advance(5_000_000L)
+  for i in 0..<5 {
+    let d = win_limiter.check("u1")
+    assert_true(d.allowed)
+    assert_eq(d.remaining, 4 - i)
+  }
+  // 6th request at 50% would push weighted est to 5 + 6 = 11 > 10 -> rejected
+  assert_false(win_limiter.check("u1").allowed)
+
+  // Advance 2 full windows (idle): prev and curr both reset -> full 10 quota available
+  clock.advance(25_000_000L)
+  let fresh = win_limiter.check("u1")
+  assert_true(fresh.allowed)
+  assert_eq(fresh.remaining, 9)
+}
+
+///|
+async test "PERF-05: IdempotencyBundle skips ctx.bytes() buffering on multipart/form-data streams while preserving replay and conflict checks" {
+  let kv = @runtime.MemoryKv::MemoryKv()
+  let execs = Ref(0)
+  let reads_on_enter = Ref(-1)
+  let stream_reads = Ref(0)
+  let make_stream = (chunks : Array[Bytes]) => {
+    let idx = Ref(0)
+    @http.Body::Stream(
+      @http.ByteStream::ByteStream(next_chunk=() => {
+        if idx.val >= chunks.length() {
+          None
+        } else {
+          let c = chunks[idx.val]
+          idx.val = idx.val + 1
+          stream_reads.val = stream_reads.val + 1
+          Some(c)
+        }
+      }),
+    )
+  }
+  let app = @core.App::App()
+    .use_bundle(@ciallo_resilience.IdempotencyBundle::IdempotencyBundle(kv~))
+    .post("/upload", ctx => {
+      execs.val += 1
+      reads_on_enter.val = stream_reads.val
+      let reader = ctx.multipart_reader()
+      let mut total = 0
+      while true {
+        match reader.next_part() {
+          None => break
+          Some(part) => total += part.read_all_bytes().length()
+        }
+      }
+      ctx.text_response("uploaded:\{total}:\{execs.val}", status=201)
+    })
+
+  let chunks : Array[Bytes] = [
+    b"--mp1\r\nContent-Disposition: form-data; name=\"blob\"; filename=\"big.bin\"\r\n\r\n",
+    b"0123456789abcdef", b"\r\n--mp1--\r\n",
+  ]
+  let r1 = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/upload",
+      headers=@http.Headers::Headers(entries=[
+        ("idempotency-key", "upload-1"),
+        ("content-type", "multipart/form-data; boundary=mp1"),
+      ]),
+      body=make_stream(chunks),
+    ),
+  )
+  assert_eq(r1.status, 201)
+  // Stage 4 MUST NOT have read a single chunk before entering handler!
+  assert_eq(reads_on_enter.val, 0)
+  assert_eq(stream_reads.val, 3)
+  assert_eq(r1.body.read_all_text(), "uploaded:16:1")
+
+  // Replay with same Idempotency-Key (even with new boundary) returns cached 201 without touching stream!
+  let reads_before_replay = stream_reads.val
+  let r2 = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/upload",
+      headers=@http.Headers::Headers(entries=[
+        ("idempotency-key", "upload-1"),
+        ("content-type", "multipart/form-data; boundary=mp2"),
+      ]),
+      body=make_stream(chunks),
+    ),
+  )
+  assert_eq(r2.status, 201)
+  assert_eq(r2.headers.get("idempotency-replayed"), Some("true"))
+  assert_eq(r2.body.read_all_text(), "uploaded:16:1")
+  assert_eq(execs.val, 1)
+  assert_eq(stream_reads.val, reads_before_replay)
+
+  // Reusing same Idempotency-Key with JSON payload still triggers 409 IDEMPOTENCY_CONFLICT
+  let r_conflict = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/upload",
+      headers=@http.Headers::Headers(entries=[
+        ("idempotency-key", "upload-1"),
+        ("content-type", "application/json"),
+      ]),
+      body=@http.Body::Text("{}"),
+    ),
+  )
+  assert_eq(r_conflict.status, 409)
+
+  // Opting into skip_multipart_body_hash=false still hashes full body and catches differing multipart payloads
+  let strict_app = @core.App::App()
+    .use_bundle(
+      @ciallo_resilience.IdempotencyBundle::IdempotencyBundle(
+        kv=@runtime.MemoryKv::MemoryKv(),
+        skip_multipart_body_hash=false,
+      ),
+    )
+    .post("/strict-upload", ctx => {
+      let reader = ctx.multipart_reader()
+      let mut total = 0
+      while true {
+        match reader.next_part() {
+          None => break
+          Some(part) => total += part.read_all_bytes().length()
+        }
+      }
+      ctx.text_response("strict:\{total}", status=201)
+    })
+  let s1 = strict_app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/strict-upload",
+      headers=@http.Headers::Headers(entries=[
+        ("idempotency-key", "strict-1"),
+        ("content-type", "multipart/form-data; boundary=sb"),
+      ]),
+      body=@http.Body::Bytes(
+        b"--sb\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\naaa\r\n--sb--\r\n",
+      ),
+    ),
+  )
+  assert_eq(s1.status, 201)
+  let s2 = strict_app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/strict-upload",
+      headers=@http.Headers::Headers(entries=[
+        ("idempotency-key", "strict-1"),
+        ("content-type", "multipart/form-data; boundary=sb"),
+      ]),
+      body=@http.Body::Bytes(
+        b"--sb\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\nbbb\r\n--sb--\r\n",
+      ),
+    ),
+  )
+  assert_eq(s2.status, 409)
+}

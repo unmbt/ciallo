@@ -12,6 +12,8 @@ pub fn bundle_client(@client.RedisClient, name? : String, seed? : String, namesp
 
 pub let kv_key : @runtime.ContextKey[&@runtime.KvStore]
 
+pub fn redis_eval_lua(@client.RedisClient) -> async (String, Array[String], Array[String]) -> Array[Int64]
+
 pub let redis_key : @runtime.ContextKey[@client.RedisClient]
 
 pub fn upstash_transport(url~ : String, token~ : String, http_client~ : &@runtime.HttpClient) -> @client.UpstashHttpTransport

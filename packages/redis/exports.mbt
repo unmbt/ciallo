@@ -22,6 +22,7 @@ pub using @client {
   cmd_del,
   type LuaScript,
   sha1_str_hex,
+  evalsha_cached,
 }
 
 ///|

@@ -130,6 +130,7 @@ pub struct IdempotencyBundle {
   key_prefix : String
   ttl_secs : Int32
   lock_ttl_secs : Int32
+  skip_multipart_body_hash : Bool
   scope_key_fn : (@core.Context) -> String
   in_flight : Map[String, @async.Cond]
   priv instance_id : String
@@ -143,6 +144,7 @@ pub fn IdempotencyBundle::IdempotencyBundle(
   key_prefix~ : String = "ciallo:idem:",
   ttl_secs~ : Int32 = 86400,
   lock_ttl_secs~ : Int32 = 60,
+  skip_multipart_body_hash~ : Bool = true,
   scope_key_fn~ : (@core.Context) -> String = default_idempotency_scope,
 ) -> IdempotencyBundle {
   {
@@ -155,10 +157,26 @@ pub fn IdempotencyBundle::IdempotencyBundle(
     } else {
       60
     },
+    skip_multipart_body_hash,
     scope_key_fn,
     in_flight: Map([]),
     instance_id: generate_lock_nonce(),
     token_seq: 0L,
+  }
+}
+
+///|
+fn is_multipart_form_data(ctx : @core.Context) -> Bool {
+  match ctx.header("content-type") {
+    Some(ct) => {
+      let lower = ct.to_lower()
+      let media = match lower.find(";") {
+        Some(idx) => lower[:idx].trim().to_owned()
+        None => lower.trim().to_owned()
+      }
+      media == "multipart/form-data"
+    }
+    None => false
   }
 }
 
@@ -187,7 +205,6 @@ pub impl @core.CapabilityBundle for IdempotencyBundle with fn install(self, app)
         }
         None => return None
       }
-      let body_bytes = ctx.bytes()
       let meth_bytes = @utf8.encode(meth.as_str())
       let path_bytes = @utf8.encode(ctx.request().url.path)
       let query_bytes = @utf8.encode(ctx.request().url.raw_query)
@@ -198,8 +215,14 @@ pub impl @core.CapabilityBundle for IdempotencyBundle with fn install(self, app)
       fp_buf.write_bytesview(path_bytes[:])
       fp_buf.write_bytesview(@utf8.encode("|\{query_bytes.length()}:")[:])
       fp_buf.write_bytesview(query_bytes[:])
-      fp_buf.write_bytesview(@utf8.encode("|\{body_bytes.length()}:")[:])
-      fp_buf.write_bytesview(body_bytes[:])
+      if self.skip_multipart_body_hash && is_multipart_form_data(ctx) {
+        // Preserve constant-memory streaming for `ctx.multipart_reader()` by skipping `ctx.bytes()`
+        fp_buf.write_bytesview(b"|multipart-stream"[:])
+      } else {
+        let body_bytes = ctx.bytes()
+        fp_buf.write_bytesview(@utf8.encode("|\{body_bytes.length()}:")[:])
+        fp_buf.write_bytesview(body_bytes[:])
+      }
       let fingerprint = @crypto.sha256_hex(fp_buf.to_bytes()[:])
       let scope = (self.scope_key_fn)(ctx)
       let store_key = "\{self.key_prefix}\{scope}:\{idem_key}"

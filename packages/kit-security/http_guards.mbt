@@ -241,6 +241,11 @@ pub(all) struct CsrfOptions {
   trust_proxy : Bool
   /// Enable Layer-1 browser Fetch Metadata (`Sec-Fetch-Site`) guard (default `true`).
   use_fetch_metadata : Bool
+  /// Allow extracting `_csrf` from `multipart/form-data` bodies (default `false` so streaming uploads
+  /// are never buffered in full; use `X-CSRF-Token` or `Sec-Fetch-Site` for multipart uploads).
+  allow_multipart_form_field : Bool
+  /// Hard upper bound in bytes when `allow_multipart_form_field=true` (default `65536` / 64 KiB).
+  max_multipart_csrf_bytes : Int64
 }
 
 ///|
@@ -254,6 +259,8 @@ pub fn CsrfOptions::CsrfOptions(
   bind_session~ : Bool = false,
   trust_proxy~ : Bool = false,
   use_fetch_metadata~ : Bool = true,
+  allow_multipart_form_field~ : Bool = false,
+  max_multipart_csrf_bytes~ : Int64 = 65536L,
 ) -> CsrfOptions {
   {
     cookie_name,
@@ -265,6 +272,12 @@ pub fn CsrfOptions::CsrfOptions(
     bind_session,
     trust_proxy,
     use_fetch_metadata,
+    allow_multipart_form_field,
+    max_multipart_csrf_bytes: if max_multipart_csrf_bytes > 0L {
+      max_multipart_csrf_bytes
+    } else {
+      65536L
+    },
   }
 }
 
@@ -409,10 +422,20 @@ fn request_origin(req : @http.Request, trust_proxy~ : Bool = false) -> String {
 }
 
 ///|
+fn extract_media_type(ct : String) -> String {
+  let lower = ct.to_lower()
+  match lower.find(";") {
+    Some(idx) => lower[:idx].trim().to_owned()
+    None => lower.trim().to_owned()
+  }
+}
+
+///|
 async fn extract_csrf_form_field(
   ctx : @core.Context,
-  field_name : String,
+  opts : CsrfOptions,
 ) -> String? {
+  let field_name = opts.form_field_name
   if field_name.is_empty() {
     return None
   }
@@ -420,16 +443,32 @@ async fn extract_csrf_form_field(
     Some(v) => v
     None => return None
   }
-  let lower = ct.to_lower()
-  if lower.has_prefix("application/x-www-form-urlencoded") {
+  let media = extract_media_type(ct)
+  if media == "application/x-www-form-urlencoded" {
     let text = ctx.text() catch { _ => return None }
     let fd = @http.FormData::parse_urlencoded(text[:]) catch {
       _ => return None
     }
     return fd.get_text(field_name[:])
   }
-  if lower.has_prefix("multipart/form-data") {
-    let raw = ctx.bytes() catch { _ => return None }
+  if media == "multipart/form-data" {
+    if !opts.allow_multipart_form_field {
+      return None
+    }
+    let limit = if opts.max_multipart_csrf_bytes > 0L {
+      opts.max_multipart_csrf_bytes
+    } else {
+      65536L
+    }
+    match ctx.header("content-length") {
+      Some(raw_len) =>
+        match (Some(@string.parse_int64(raw_len.trim())) catch { _ => None }) {
+          Some(cl) if cl > limit => return None
+          _ => ()
+        }
+      None => ()
+    }
+    let raw = ctx.bytes(max_bytes=limit) catch { _ => return None }
     let fd = @http.FormData::parse_multipart(ct[:], raw[:]) catch {
       _ => return None
     }
@@ -538,7 +577,7 @@ pub impl @core.CapabilityBundle for CsrfBundle with fn install(self, app) -> Uni
       // Layer 2: Double-submit / HMAC-signed cookie vs header OR form `_csrf` field
       let submitted_tok : String? = match ctx.header(opts.header_name) {
         Some(h) if !h.is_empty() => Some(h)
-        _ => extract_csrf_form_field(ctx, opts.form_field_name)
+        _ => extract_csrf_form_field(ctx, opts)
       }
       match (ctx.cookie(opts.cookie_name), submitted_tok) {
         (Some(c_tok), Some(s_tok)) => {

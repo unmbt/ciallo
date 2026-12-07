@@ -135,8 +135,10 @@ pub(all) struct CsrfOptions {
   bind_session : Bool
   trust_proxy : Bool
   use_fetch_metadata : Bool
+  allow_multipart_form_field : Bool
+  max_multipart_csrf_bytes : Int64
 }
-pub fn CsrfOptions::CsrfOptions(cookie_name? : String, header_name? : String, form_field_name? : String, allowed_origins? : Array[String], secret? : Bytes, session_cookie_name? : String, bind_session? : Bool, trust_proxy? : Bool, use_fetch_metadata? : Bool) -> Self
+pub fn CsrfOptions::CsrfOptions(cookie_name? : String, header_name? : String, form_field_name? : String, allowed_origins? : Array[String], secret? : Bytes, session_cookie_name? : String, bind_session? : Bool, trust_proxy? : Bool, use_fetch_metadata? : Bool, allow_multipart_form_field? : Bool, max_multipart_csrf_bytes? : Int64) -> Self
 
 pub struct HelmetBundle {
   options : HelmetOptions

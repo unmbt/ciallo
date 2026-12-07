@@ -23,6 +23,8 @@ pub fn encode_command(Array[Bytes]) -> Bytes
 
 pub fn encode_value(@resp.RespValue) -> Bytes
 
+pub async fn evalsha_cached(@client.RedisClient, StringView, StringView, keys? : Array[String], args? : Array[String]) -> @resp.RespValue raise @codec.DataError
+
 pub fn sha1_str_hex(StringView) -> String
 
 // Errors

@@ -2,6 +2,7 @@
 package "unmbt/ciallo-redis/client"
 
 import {
+  "moonbitlang/core/async",
   "moonbitlang/core/debug",
   "unmbt/ciallo-data/codec",
   "unmbt/ciallo-data/telemetry",
@@ -16,6 +17,8 @@ pub fn cmd_get(StringView) -> TypedCmd[String?]
 pub fn cmd_incr(StringView) -> TypedCmd[Int64]
 
 pub fn cmd_set(StringView, StringView, ex? : Int32, nx? : Bool) -> TypedCmd[Bool]
+
+pub async fn evalsha_cached(RedisClient, StringView, StringView, keys? : Array[String], args? : Array[String]) -> @resp.RespValue raise @codec.DataError
 
 pub fn sha1_str_hex(StringView) -> String
 
@@ -33,10 +36,13 @@ pub async fn[R] LuaScript::eval(Self[R], RedisClient, keys? : Array[String], arg
 pub struct RedisClient {
   // private fields
 }
+pub fn RedisClient::attach_flusher(Self, @async.TaskGroup) -> Unit
 pub async fn RedisClient::close(Self) -> Unit
 pub async fn RedisClient::connect(config? : RedisConfig, telemetry? : @telemetry.TelemetryConfig, on_push? : (Array[@resp.RespValue]) -> Unit) -> Self raise @codec.DataError
 pub async fn RedisClient::connect_pubsub(Self) -> RedisPubSub raise @codec.DataError
+pub async fn RedisClient::connect_with_group(@async.TaskGroup, config? : RedisConfig, telemetry? : @telemetry.TelemetryConfig, on_push? : (Array[@resp.RespValue]) -> Unit) -> Self raise @codec.DataError
 pub async fn RedisClient::del(Self, Array[String]) -> Int64 raise @codec.DataError
+pub async fn RedisClient::evalsha_cached(Self, StringView, StringView, keys? : Array[String], args? : Array[String]) -> @resp.RespValue raise @codec.DataError
 pub async fn RedisClient::expire(Self, StringView, Int32) -> Bool raise @codec.DataError
 pub fn RedisClient::from_transport(&RedisTransport, config? : RedisConfig, telemetry? : @telemetry.TelemetryConfig, on_push? : (Array[@resp.RespValue]) -> Unit) -> Self
 pub async fn RedisClient::get(Self, StringView) -> String? raise @codec.DataError
@@ -44,10 +50,12 @@ pub async fn RedisClient::get_bytes(Self, StringView) -> Bytes? raise @codec.Dat
 pub async fn RedisClient::hget(Self, StringView, StringView) -> String? raise @codec.DataError
 pub async fn RedisClient::hset(Self, StringView, Array[(String, String)]) -> Int64 raise @codec.DataError
 pub async fn RedisClient::incr_by(Self, StringView, delta? : Int64) -> Int64 raise @codec.DataError
+pub fn RedisClient::is_background_flusher_active(Self) -> Bool
 pub async fn RedisClient::ping(Self) -> String raise @codec.DataError
 pub async fn[A, B] RedisClient::pipe2(Self, TypedCmd[A], TypedCmd[B], transactional? : Bool) -> (A, B) raise @codec.DataError
 pub async fn[A, B, C] RedisClient::pipe3(Self, TypedCmd[A], TypedCmd[B], TypedCmd[C], transactional? : Bool) -> (A, B, C) raise @codec.DataError
 pub async fn RedisClient::publish(Self, StringView, Bytes) -> Int64 raise @codec.DataError
+pub async fn RedisClient::run_flusher(Self) -> Unit
 pub async fn RedisClient::send_command(Self, Array[Bytes]) -> @resp.RespValue raise @codec.DataError
 pub async fn RedisClient::set(Self, StringView, StringView, ex? : Int32, px? : Int64, nx? : Bool, xx? : Bool, keep_ttl? : Bool, get_prev? : Bool) -> String? raise @codec.DataError
 pub async fn RedisClient::single_flight(Self, StringView, async () -> String) -> String

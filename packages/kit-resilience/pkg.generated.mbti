@@ -77,11 +77,12 @@ pub struct IdempotencyBundle {
   key_prefix : String
   ttl_secs : Int32
   lock_ttl_secs : Int32
+  skip_multipart_body_hash : Bool
   scope_key_fn : (@core.Context) -> String
   in_flight : Map[String, @cond_var.Cond]
   // private fields
 }
-pub fn IdempotencyBundle::IdempotencyBundle(kv~ : &@runtime.KvStore, header_name? : String, key_prefix? : String, ttl_secs? : Int32, lock_ttl_secs? : Int32, scope_key_fn? : (@core.Context) -> String) -> Self
+pub fn IdempotencyBundle::IdempotencyBundle(kv~ : &@runtime.KvStore, header_name? : String, key_prefix? : String, ttl_secs? : Int32, lock_ttl_secs? : Int32, skip_multipart_body_hash? : Bool, scope_key_fn? : (@core.Context) -> String) -> Self
 pub impl @core.CapabilityBundle for IdempotencyBundle
 
 #derive(Eq, @debug.Debug)

@@ -556,3 +556,179 @@ test "JWT exp/nbf leeway checks resist Int64 signed subtraction wraparound" {
   }
   assert_true(res_nbf is None)
 }
+
+///|
+fn make_counting_multipart_stream(
+  chunks : Array[Bytes],
+  reads : Ref[Int32],
+) -> @http.Body {
+  let idx = Ref(0)
+  @http.Body::Stream(
+    @http.ByteStream::ByteStream(next_chunk=() => {
+      if idx.val >= chunks.length() {
+        None
+      } else {
+        let c = chunks[idx.val]
+        idx.val = idx.val + 1
+        reads.val = reads.val + 1
+        Some(c)
+      }
+    }),
+  )
+}
+
+///|
+async test "PERF-05: CsrfBundle preserves streaming multipart uploads without buffering ctx.bytes()" {
+  let csrf_secret = b"csrf-multipart-stream-secret-32b"
+  let tok = @ciallo_security.issue_csrf_token(
+    secret=csrf_secret[:],
+    nonce="mp1",
+  )
+  let chunks_before_handler = Ref(-1)
+  let app = @core.App::App()
+    .use_bundle(
+      @ciallo_security.CsrfBundle::CsrfBundle(
+        options=@ciallo_security.CsrfOptions::CsrfOptions(
+          cookie_name="__Host-csrf",
+          secret=csrf_secret,
+        ),
+      ),
+    )
+    .post("/upload", ctx => {
+      let reader = ctx.multipart_reader()
+      let names : Array[String] = []
+      while true {
+        match reader.next_part() {
+          None => break
+          Some(part) => {
+            let text = part.read_all_text()
+            names.push("\{part.name}=\{text}")
+          }
+        }
+      }
+      ctx.text_response(names.join(","))
+    })
+
+  let mp_chunks : Array[Bytes] = [
+    b"--b1\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\n",
+    b"hello-stream-world", b"\r\n--b1--\r\n",
+  ]
+
+  // 1. Default mode with X-CSRF-Token header: Stage 4 MUST NOT touch the stream; handler streams via multipart_reader
+  let reads1 = Ref(0)
+  let app1 = @core.App::App()
+    .use_bundle(
+      @ciallo_security.CsrfBundle::CsrfBundle(
+        options=@ciallo_security.CsrfOptions::CsrfOptions(
+          cookie_name="__Host-csrf",
+          secret=csrf_secret,
+        ),
+      ),
+    )
+    .post("/upload", ctx => {
+      chunks_before_handler.val = reads1.val
+      let reader = ctx.multipart_reader()
+      let parts : Array[String] = []
+      while true {
+        match reader.next_part() {
+          None => break
+          Some(part) => parts.push("\{part.name}=\{part.read_all_text()}")
+        }
+      }
+      ctx.text_response(parts.join(","))
+    })
+  let r1 = app1.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="https://app.ciallo.dev/upload",
+      headers=@http.Headers::Headers(entries=[
+        ("content-type", "multipart/form-data; boundary=b1"),
+        ("cookie", "__Host-csrf=\{tok}"),
+        ("x-csrf-token", tok),
+      ]),
+      body=make_counting_multipart_stream(mp_chunks, reads1),
+    ),
+  )
+  assert_eq(r1.status, 200)
+  assert_eq(chunks_before_handler.val, 0)
+  assert_eq(reads1.val, 3)
+  assert_eq(r1.body.read_all_text(), "file=hello-stream-world")
+
+  // 2. Default mode WITHOUT X-CSRF-Token / Sec-Fetch-Site: rejects 403 WITHOUT reading a single byte of stream!
+  let reads2 = Ref(0)
+  let mp_with_csrf : Array[Bytes] = [
+    @utf8.encode(
+      "--b1\r\nContent-Disposition: form-data; name=\"_csrf\"\r\n\r\n\{tok}\r\n--b1--\r\n",
+    ),
+  ]
+  let r2 = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="https://app.ciallo.dev/upload",
+      headers=@http.Headers::Headers(entries=[
+        ("content-type", "multipart/form-data; boundary=b1"),
+        ("cookie", "__Host-csrf=\{tok}"),
+      ]),
+      body=make_counting_multipart_stream(mp_with_csrf, reads2),
+    ),
+  )
+  assert_eq(r2.status, 403)
+  assert_eq(reads2.val, 0)
+
+  // 3. Explicit allow_multipart_form_field=true with max_multipart_csrf_bytes cap
+  let app_compat = @core.App::App()
+    .use_bundle(
+      @ciallo_security.CsrfBundle::CsrfBundle(
+        options=@ciallo_security.CsrfOptions::CsrfOptions(
+          cookie_name="__Host-csrf",
+          secret=csrf_secret,
+          allow_multipart_form_field=true,
+          max_multipart_csrf_bytes=512L,
+        ),
+      ),
+    )
+    .post("/upload", ctx => {
+      let reader = ctx.multipart_reader()
+      let mut count = 0
+      while true {
+        match reader.next_part() {
+          None => break
+          Some(p) => {
+            ignore(p.read_all_bytes())
+            count += 1
+          }
+        }
+      }
+      ctx.text_response("parts=\{count}")
+    })
+  let r_small = app_compat.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="https://app.ciallo.dev/upload",
+      headers=@http.Headers::Headers(entries=[
+        ("content-type", "multipart/form-data; boundary=b1"),
+        ("cookie", "__Host-csrf=\{tok}"),
+      ]),
+      body=@http.Body::Bytes(mp_with_csrf[0]),
+    ),
+  )
+  assert_eq(r_small.status, 200)
+  assert_eq(r_small.body.read_all_text(), "parts=1")
+
+  // Oversized multipart with Content-Length > max_multipart_csrf_bytes must NOT consume stream!
+  let reads_big = Ref(0)
+  let r_big = app_compat.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="https://app.ciallo.dev/upload",
+      headers=@http.Headers::Headers(entries=[
+        ("content-type", "multipart/form-data; boundary=b1"),
+        ("content-length", "10485760"),
+        ("cookie", "__Host-csrf=\{tok}"),
+      ]),
+      body=make_counting_multipart_stream(mp_chunks, reads_big),
+    ),
+  )
+  assert_eq(r_big.status, 403)
+  assert_eq(reads_big.val, 0)
+}

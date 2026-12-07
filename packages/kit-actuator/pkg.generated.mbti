@@ -38,17 +38,13 @@ pub(all) struct ActuatorOptions {
 }
 pub fn ActuatorOptions::ActuatorOptions(healthz_path? : String, readyz_path? : String, metrics_path? : String, probe_timeout_ms? : Int32, enable_debug_endpoints? : Bool, debug_routes_path? : String, debug_config_path? : String, extra_checks? : Array[&@runtime.HealthCheck], debug_config_provider? : () -> @json.Json) -> Self
 
-type HistogramData
-
 pub struct MetricsRegistry {
   buckets : Array[Double]
   max_series : Int32
-  http_requests : Map[String, Int64]
-  http_durations : Map[String, HistogramData]
-  phase_durations : Map[String, HistogramData]
   custom_counters : Map[String, Int64]
   custom_gauges : Map[String, Double]
   pool_collectors : Array[() -> PoolMetricsSnapshot]
+  // private fields
 }
 pub fn MetricsRegistry::MetricsRegistry(buckets? : Array[Double], max_series? : Int32) -> Self
 pub fn MetricsRegistry::inc_counter(Self, String, delta? : Int64) -> Unit

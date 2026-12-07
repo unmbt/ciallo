@@ -118,11 +118,17 @@ let redis_poll_lua : String =
   #|return job
 
 ///|
+let redis_poll_sha1 : String = @redis_client.sha1_str_hex(redis_poll_lua)
+
+///|
 /// Atomic Lua: ack removes job from processing list and clears its lease entry.
 let redis_ack_lua : String =
   #|redis.call('LREM', KEYS[1], 1, ARGV[1])
   #|redis.call('ZREM', KEYS[2], ARGV[1])
   #|return 1
+
+///|
+let redis_ack_sha1 : String = @redis_client.sha1_str_hex(redis_ack_lua)
 
 ///|
 /// Atomic Lua: nack removes job from processing & leases, then atomically pushes to ready/delayed/dlq.
@@ -141,6 +147,9 @@ let redis_nack_lua : String =
   #|  redis.call('RPUSH', KEYS[3], ARGV[2])
   #|end
   #|return 1
+
+///|
+let redis_nack_sha1 : String = @redis_client.sha1_str_hex(redis_nack_lua)
 
 ///|
 /// Atomic Lua: lease-aware reaper reclaiming expired leases (`score <= now_ms`).
@@ -166,6 +175,11 @@ let redis_reap_expired_lua : String =
   #|  end
   #|end
   #|return moved
+
+///|
+let redis_reap_expired_sha1 : String = @redis_client.sha1_str_hex(
+  redis_reap_expired_lua,
+)
 
 ///|
 fn decode_resp_string(v : @resp.RespValue) -> String? raise QueueError {
@@ -292,18 +306,17 @@ pub impl JobQueue for RedisJobQueue with fn poll(self, queue~) -> Job? raise Que
   let now = self.clock.now_ms()
   let lease_until = now + self.lease_timeout_ms
   let lease_token = self.id_gen.next().to_string()
-  let resp = self.client.send_command([
-    @utf8.encode("EVAL"),
-    @utf8.encode(redis_poll_lua),
-    @utf8.encode("4"),
-    @utf8.encode(self.delayed_key(queue)),
-    @utf8.encode(self.ready_key(queue)),
-    @utf8.encode(self.processing_key(queue)),
-    @utf8.encode(self.leases_key(queue)),
-    @utf8.encode(now.to_string()),
-    @utf8.encode(lease_until.to_string()),
-    @utf8.encode(lease_token),
-  ]) catch {
+  let resp = self.client.evalsha_cached(
+    redis_poll_lua,
+    redis_poll_sha1,
+    keys=[
+      self.delayed_key(queue),
+      self.ready_key(queue),
+      self.processing_key(queue),
+      self.leases_key(queue),
+    ],
+    args=[now.to_string(), lease_until.to_string(), lease_token],
+  ) catch {
     err => raise QueueError::BackendFailure("\{Repr(err)}")
   }
   match decode_resp_string(resp) {
@@ -331,14 +344,12 @@ pub impl JobQueue for RedisJobQueue with fn ack(self, job_id~) -> Unit raise Que
     Some(entry) => entry
     None => raise QueueError::JobNotFound(job_id)
   }
-  let _ = self.client.send_command([
-    @utf8.encode("EVAL"),
-    @utf8.encode(redis_ack_lua),
-    @utf8.encode("2"),
-    @utf8.encode(self.processing_key(job.queue)),
-    @utf8.encode(self.leases_key(job.queue)),
-    @utf8.encode(raw_payload),
-  ]) catch {
+  let _ = self.client.evalsha_cached(
+    redis_ack_lua,
+    redis_ack_sha1,
+    keys=[self.processing_key(job.queue), self.leases_key(job.queue)],
+    args=[raw_payload],
+  ) catch {
     err => raise QueueError::BackendFailure("\{Repr(err)}")
   }
   self.in_flight.remove(job_id)
@@ -367,18 +378,16 @@ pub impl JobQueue for RedisJobQueue with fn nack(self, job_id~, delay_ms?) -> Un
   } else {
     (self.dlq_key(job.queue), "dlq", job.to_json().stringify(), "0")
   }
-  let _ = self.client.send_command([
-    @utf8.encode("EVAL"),
-    @utf8.encode(redis_nack_lua),
-    @utf8.encode("3"),
-    @utf8.encode(self.processing_key(job.queue)),
-    @utf8.encode(self.leases_key(job.queue)),
-    @utf8.encode(target_key),
-    @utf8.encode(raw_payload),
-    @utf8.encode(next_payload),
-    @utf8.encode(mode),
-    @utf8.encode(score_ms),
-  ]) catch {
+  let _ = self.client.evalsha_cached(
+    redis_nack_lua,
+    redis_nack_sha1,
+    keys=[
+      self.processing_key(job.queue),
+      self.leases_key(job.queue),
+      target_key,
+    ],
+    args=[raw_payload, next_payload, mode, score_ms],
+  ) catch {
     err => raise QueueError::BackendFailure("\{Repr(err)}")
   }
   self.in_flight.remove(job_id)
@@ -394,17 +403,17 @@ pub async fn RedisJobQueue::requeue_processing(
 ) -> Int32 raise QueueError {
   let limit = if max_count > 0 { max_count } else { 1 }
   let now = self.clock.now_ms()
-  let resp = self.client.send_command([
-    @utf8.encode("EVAL"),
-    @utf8.encode(redis_reap_expired_lua),
-    @utf8.encode("4"),
-    @utf8.encode(self.leases_key(queue)),
-    @utf8.encode(self.processing_key(queue)),
-    @utf8.encode(self.ready_key(queue)),
-    @utf8.encode(self.dlq_key(queue)),
-    @utf8.encode(now.to_string()),
-    @utf8.encode(limit.to_string()),
-  ]) catch {
+  let resp = self.client.evalsha_cached(
+    redis_reap_expired_lua,
+    redis_reap_expired_sha1,
+    keys=[
+      self.leases_key(queue),
+      self.processing_key(queue),
+      self.ready_key(queue),
+      self.dlq_key(queue),
+    ],
+    args=[now.to_string(), limit.to_string()],
+  ) catch {
     err => raise QueueError::BackendFailure("\{Repr(err)}")
   }
   match resp {

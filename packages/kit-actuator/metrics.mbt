@@ -14,7 +14,7 @@ pub let default_latency_buckets_secs : Array[Double] = [
 ]
 
 ///|
-struct HistogramData {
+priv struct HistogramData {
   buckets : Array[Double]
   counts : FixedArray[Int64]
   mut total_count : Int64
@@ -43,18 +43,51 @@ fn HistogramData::observe(self : HistogramData, val : Double) -> Unit {
 }
 
 ///|
-fn phase_label(p : @core.LifecyclePhase) -> String {
+let phase_label_names : FixedArray[String] = [
+  "request", "parse", "transform", "before_handle", "handle", "after_handle", "map_response",
+  "after_response", "on_error",
+]
+
+///|
+fn phase_index(p : @core.LifecyclePhase) -> Int32 {
   match p {
-    Request => "request"
-    Parse => "parse"
-    Transform => "transform"
-    BeforeHandle => "before_handle"
-    Handle => "handle"
-    AfterHandle => "after_handle"
-    MapResponse => "map_response"
-    AfterResponse => "after_response"
-    OnError => "on_error"
+    Request => 0
+    Parse => 1
+    Transform => 2
+    BeforeHandle => 3
+    Handle => 4
+    AfterHandle => 5
+    MapResponse => 6
+    AfterResponse => 7
+    OnError => 8
   }
+}
+
+///|
+#derive(Eq, Hash)
+priv struct ReqMetricKey {
+  meth : @http.Method
+  route : String
+  status : Int32
+}
+
+///|
+priv struct ReqMetricEntry {
+  formatted_labels : String
+  mut count : Int64
+}
+
+///|
+#derive(Eq, Hash)
+priv struct DurMetricKey {
+  meth : @http.Method
+  route : String
+}
+
+///|
+priv struct DurMetricEntry {
+  formatted_labels : String
+  hist : HistogramData
 }
 
 ///|
@@ -77,9 +110,9 @@ fn escape_label_value(v : String) -> String {
 pub struct MetricsRegistry {
   buckets : Array[Double]
   max_series : Int32
-  http_requests : Map[String, Int64]
-  http_durations : Map[String, HistogramData]
-  phase_durations : Map[String, HistogramData]
+  priv http_requests : Map[ReqMetricKey, ReqMetricEntry]
+  priv http_durations : Map[DurMetricKey, DurMetricEntry]
+  priv phase_durations : FixedArray[HistogramData?]
   custom_counters : Map[String, Int64]
   custom_gauges : Map[String, Double]
   pool_collectors : Array[() -> PoolMetricsSnapshot]
@@ -99,7 +132,7 @@ pub fn MetricsRegistry::MetricsRegistry(
     },
     http_requests: Map([]),
     http_durations: Map([]),
-    phase_durations: Map([]),
+    phase_durations: FixedArray::make(phase_label_names.length(), None),
     custom_counters: Map([]),
     custom_gauges: Map([]),
     pool_collectors: [],
@@ -112,15 +145,13 @@ pub fn MetricsRegistry::inc_counter(
   name : String,
   delta~ : Int64 = 1L,
 ) -> Unit {
-  if !self.custom_counters.contains(name) &&
-    self.custom_counters.length() >= self.max_series {
-    return
+  match self.custom_counters.get(name) {
+    Some(cur) => self.custom_counters[name] = cur + delta
+    None =>
+      if self.custom_counters.length() < self.max_series {
+        self.custom_counters[name] = delta
+      }
   }
-  let cur = match self.custom_counters.get(name) {
-    Some(v) => v
-    None => 0L
-  }
-  self.custom_counters[name] = cur + delta
 }
 
 ///|
@@ -145,6 +176,29 @@ pub fn MetricsRegistry::register_pool_collector(
 }
 
 ///|
+fn canonical_metric_method(meth : @http.Method) -> @http.Method {
+  match meth {
+    @http.Method::Custom("GET") => @http.Method::Get
+    @http.Method::Custom("HEAD") => @http.Method::Head
+    @http.Method::Custom("POST") => @http.Method::Post
+    @http.Method::Custom("PUT") => @http.Method::Put
+    @http.Method::Custom("PATCH") => @http.Method::Patch
+    @http.Method::Custom("DELETE") => @http.Method::Delete
+    @http.Method::Custom("OPTIONS") => @http.Method::Options
+    @http.Method::Custom("TRACE") => @http.Method::Trace
+    @http.Method::Custom("CONNECT") => @http.Method::Connect
+    other => other
+  }
+}
+
+///|
+fn format_base_labels(meth : @http.Method, route : String) -> String {
+  let meth_escaped = escape_label_value(meth.as_str())
+  let route_escaped = escape_label_value(route)
+  "method=\"\{meth_escaped}\",route=\"\{route_escaped}\""
+}
+
+///|
 pub fn MetricsRegistry::record_trace(
   self : MetricsRegistry,
   summary : @core.TraceSummary,
@@ -154,18 +208,22 @@ pub fn MetricsRegistry::record_trace(
     Some(p) => p
     None => "<unmatched>"
   }
-  let meth_escaped = escape_label_value(summary.meth.as_str())
-  let route_escaped = escape_label_value(route)
-  let req_key = "method=\"\{meth_escaped}\",route=\"\{route_escaped}\",status=\"\{summary.status}\""
-  if self.http_requests.contains(req_key) ||
-    self.http_requests.length() < self.max_series {
-    let cur = match self.http_requests.get(req_key) {
-      Some(v) => v
-      None => 0L
-    }
-    self.http_requests[req_key] = cur + 1L
+  let meth = canonical_metric_method(summary.meth)
+  let mut cached_base_labels : String? = None
+  let req_key : ReqMetricKey = { meth, route, status: summary.status, }
+  match self.http_requests.get(req_key) {
+    Some(entry) => entry.count = entry.count + 1L
+    None =>
+      if self.http_requests.length() < self.max_series {
+        let base = format_base_labels(meth, route)
+        cached_base_labels = Some(base)
+        self.http_requests[req_key] = {
+          formatted_labels: "\{base},status=\"\{summary.status}\"",
+          count: 1L,
+        }
+      }
   }
-  let dur_key = "method=\"\{meth_escaped}\",route=\"\{route_escaped}\""
+  let dur_key : DurMetricKey = { meth, route, }
   let clamped_total_us = if summary.total_micros < 0L {
     0L
   } else {
@@ -173,21 +231,25 @@ pub fn MetricsRegistry::record_trace(
   }
   let dur_secs = clamped_total_us.to_double() / 1000000.0
   match self.http_durations.get(dur_key) {
-    Some(hist) => hist.observe(dur_secs)
+    Some(entry) => entry.hist.observe(dur_secs)
     None =>
       if self.http_durations.length() < self.max_series {
+        let base = match cached_base_labels {
+          Some(s) => s
+          None => format_base_labels(meth, route)
+        }
         let hist = HistogramData::new(self.buckets)
         hist.observe(dur_secs)
-        self.http_durations[dur_key] = hist
+        self.http_durations[dur_key] = { formatted_labels: base, hist, }
       }
   }
   for ev in summary.events {
-    let pl = phase_label(ev.phase)
-    let hist = match self.phase_durations.get(pl) {
+    let idx = phase_index(ev.phase)
+    let hist = match self.phase_durations[idx] {
       Some(h) => h
       None => {
         let h = HistogramData::new(self.buckets)
-        self.phase_durations[pl] = h
+        self.phase_durations[idx] = Some(h)
         h
       }
     }
@@ -215,15 +277,19 @@ fn MetricsRegistry::render_text(
     )
     sb.write_string("# TYPE ciallo_http_requests_total counter\n")
   }
-  self.http_requests.each((labels, count) => {
-    sb.write_string("ciallo_http_requests_total{\{labels}} \{count}\n")
+  self.http_requests.each((_, entry) => {
+    sb.write_string(
+      "ciallo_http_requests_total{\{entry.formatted_labels}} \{entry.count}\n",
+    )
   })
 
   sb.write_string(
     "# HELP ciallo_http_request_duration_seconds HTTP request duration in seconds\n",
   )
   sb.write_string("# TYPE ciallo_http_request_duration_seconds histogram\n")
-  self.http_durations.each((labels, hist) => {
+  self.http_durations.each((_, entry) => {
+    let labels = entry.formatted_labels
+    let hist = entry.hist
     for i in 0..<hist.buckets.length() {
       let le = hist.buckets[i]
       let c = hist.counts[i]
@@ -246,24 +312,30 @@ fn MetricsRegistry::render_text(
     "# HELP ciallo_lifecycle_phase_duration_seconds Duration spent per ciallo 9-stage LifecyclePhase\n",
   )
   sb.write_string("# TYPE ciallo_lifecycle_phase_duration_seconds histogram\n")
-  self.phase_durations.each((phase, hist) => {
-    for i in 0..<hist.buckets.length() {
-      let le = hist.buckets[i]
-      let c = hist.counts[i]
-      sb.write_string(
-        "ciallo_lifecycle_phase_duration_seconds_bucket{phase=\"\{phase}\",le=\"\{le}\"} \{c}\n",
-      )
+  for idx in 0..<phase_label_names.length() {
+    match self.phase_durations[idx] {
+      None => ()
+      Some(hist) => {
+        let phase = phase_label_names[idx]
+        for i in 0..<hist.buckets.length() {
+          let le = hist.buckets[i]
+          let c = hist.counts[i]
+          sb.write_string(
+            "ciallo_lifecycle_phase_duration_seconds_bucket{phase=\"\{phase}\",le=\"\{le}\"} \{c}\n",
+          )
+        }
+        sb.write_string(
+          "ciallo_lifecycle_phase_duration_seconds_bucket{phase=\"\{phase}\",le=\"+Inf\"} \{hist.total_count}\n",
+        )
+        sb.write_string(
+          "ciallo_lifecycle_phase_duration_seconds_sum{phase=\"\{phase}\"} \{hist.sum}\n",
+        )
+        sb.write_string(
+          "ciallo_lifecycle_phase_duration_seconds_count{phase=\"\{phase}\"} \{hist.total_count}\n",
+        )
+      }
     }
-    sb.write_string(
-      "ciallo_lifecycle_phase_duration_seconds_bucket{phase=\"\{phase}\",le=\"+Inf\"} \{hist.total_count}\n",
-    )
-    sb.write_string(
-      "ciallo_lifecycle_phase_duration_seconds_sum{phase=\"\{phase}\"} \{hist.sum}\n",
-    )
-    sb.write_string(
-      "ciallo_lifecycle_phase_duration_seconds_count{phase=\"\{phase}\"} \{hist.total_count}\n",
-    )
-  })
+  }
 
   if !self.pool_collectors.is_empty() {
     sb.write_string(

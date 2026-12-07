@@ -123,3 +123,70 @@ test "CORE-04: wildcard rejects encoded %2F within segment and matches empty suf
     _ => fail("expected InvalidPercentEncoding for %2F in wildcard")
   }
 }
+
+///|
+test "PERF-06: Router bitmask fixed slots handle all 9 standard methods, HEAD fallback/override, and Custom methods" {
+  let r : @router.Router[String] = @router.Router::Router()
+  let stds : Array[(@http.Method, String)] = [
+    (@http.Method::Get, "get"),
+    (@http.Method::Post, "post"),
+    (@http.Method::Put, "put"),
+    (@http.Method::Delete, "del"),
+    (@http.Method::Patch, "patch"),
+    (@http.Method::Options, "opt"),
+    (@http.Method::Connect, "conn"),
+    (@http.Method::Trace, "trace"),
+  ]
+  for pair in stds {
+    r.add(pair.0, "/res", pair.1)
+  }
+  r.add(@http.Method::Custom("PURGE"), "/res", "purge")
+  r.add(@http.Method::Custom("PROPFIND"), "/res", "propfind")
+
+  for pair in stds {
+    assert_eq(r.match_route(pair.0, "/res").map(m => m.value), Some(pair.1))
+  }
+  // HEAD falls back to GET when explicit HEAD is not registered
+  assert_eq(
+    r.match_route(@http.Method::Head, "/res").map(m => m.value),
+    Some("get"),
+  )
+  // Registering explicit HEAD overrides fallback
+  r.add(@http.Method::Head, "/res", "head_explicit")
+  assert_eq(
+    r.match_route(@http.Method::Head, "/res").map(m => m.value),
+    Some("head_explicit"),
+  )
+  // Custom methods match and reject duplicates
+  assert_eq(
+    r.match_route(@http.Method::Custom("PURGE"), "/res").map(m => m.value),
+    Some("purge"),
+  )
+  assert_eq(
+    r.match_route(@http.Method::Custom("PROPFIND"), "/res").map(m => m.value),
+    Some("propfind"),
+  )
+  assert_eq(r.match_route(@http.Method::Custom("LOCK"), "/res"), None)
+
+  try r.add(@http.Method::Post, "/res", "dup_post") catch {
+    @router.RouteConflict::DuplicateRoute(..) => ()
+    other => fail("expected DuplicateRoute for POST, got \{Repr(other)}")
+  } noraise {
+    _ => fail("expected DuplicateRoute for POST")
+  }
+  try r.add(@http.Method::Custom("PURGE"), "/res", "dup_purge") catch {
+    @router.RouteConflict::DuplicateRoute(..) => ()
+    other => fail("expected DuplicateRoute for PURGE, got \{Repr(other)}")
+  } noraise {
+    _ => fail("expected DuplicateRoute for PURGE")
+  }
+
+  // allowed_methods merges static + param + wildcard bitmasks and custom methods
+  r.add(@http.Method::Put, "/items/:id", "put_param")
+  r.add(@http.Method::Custom("MKCOL"), "/items/*rest", "mkcol_wild")
+  let allowed = r.allowed_methods("/items/42")
+  assert_true(allowed.contains(@http.Method::Put))
+  assert_true(allowed.contains(@http.Method::Options))
+  assert_true(allowed.contains(@http.Method::Custom("MKCOL")))
+  assert_false(allowed.contains(@http.Method::Head))
+}

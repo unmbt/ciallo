@@ -15,6 +15,7 @@ import {
   "unmbt/ciallo-driver-sqlite@0.2.0",
   "unmbt/ciallo-config@0.3.0",
   "unmbt/ciallo-security@0.3.0",
+  "unmbt/ciallo-resilience@0.3.0",
   "unmbt/ciallo-actuator@0.3.0",
   "unmbt/ciallo-otel@0.3.0",
   "unmbt/ciallo-mcp@0.3.0",

@@ -11,6 +11,10 @@ import {
   "unmbt/ciallo-actuator" @ciallo_actuator,
 } for "test"
 
+import {
+  "moonbitlang/core/bench",
+} for "wbtest"
+
 supported_targets = "-all+native+js+wasm"
 
 options(

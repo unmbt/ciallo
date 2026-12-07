@@ -72,4 +72,42 @@ test "bench pipeline App::freeze, trace extraction, and Track 2 normalization" (
       ),
     )
   })
+  let hot_app = App::App().get("/ping", _ctx => @http.Response::text("pong")) catch {
+    _ => abort("bench app setup failed")
+  }
+  ignore(hot_app.freeze())
+  let env = @runtime.Env::Env()
+  let exec_ctx = @runtime.ExecutionContext::ExecutionContext()
+  let ok_resp = @http.Response::text("pong")
+  b.bench(name="core::Context::new_and_metadata/hot_zero_cold", () => {
+    let ctx = Context::new(hot_app, req, env, exec_ctx, hot_app.providers)
+    let out = ctx.apply_response_metadata(ok_resp)
+    ctx.run_cleanups()
+    b.keep(out)
+  })
+}
+
+///|
+async test "PERF-06: hot-path request keeps Context.cold == None and allocates lazily on cold access" {
+  let cold_was_none = Ref(false)
+  let app = App::App()
+    .get("/hot", ctx => {
+      cold_was_none.val = ctx.cold is None
+      ctx.text_response("ok")
+    })
+    .get("/cold", ctx => {
+      ctx.set_header("x-test", "1")
+      assert_true(ctx.cold is Some(_))
+      ctx.text_response("cold-ok")
+    })
+  let r_hot = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="http://localhost/hot"),
+  )
+  assert_eq(r_hot.status, 200)
+  assert_true(cold_was_none.val)
+  let r_cold = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="http://localhost/cold"),
+  )
+  assert_eq(r_cold.status, 200)
+  assert_eq(r_cold.headers.get("x-test"), Some("1"))
 }

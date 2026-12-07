@@ -57,9 +57,19 @@ async test "RedisJobQueue uses UUIDv7, SET NX dedup, delayed ZSET, LMOVE process
       @resp.RespValue::Integer(1L),
       @resp.RespValue::Null,
       @resp.RespValue::BulkString(@utf8.encode("existing-uuidv7")),
+      // Cold poll: EVALSHA -> NOSCRIPT -> EVAL fallback
+      @resp.RespValue::SimpleError("NOSCRIPT No matching script"),
+      @resp.RespValue::BulkString(@utf8.encode(mock_job_json)),
+      // Cold nack: EVALSHA -> NOSCRIPT -> EVAL fallback
+      @resp.RespValue::SimpleError("NOSCRIPT No matching script"),
+      @resp.RespValue::Integer(1L),
+      // Cold requeue_processing: EVALSHA -> NOSCRIPT -> EVAL fallback
+      @resp.RespValue::SimpleError("NOSCRIPT No matching script"),
+      @resp.RespValue::Integer(1L),
+      // Hot second poll + ack + requeue_processing: direct EVALSHA (no NOSCRIPT, no EVAL)
       @resp.RespValue::BulkString(@utf8.encode(mock_job_json)),
       @resp.RespValue::Integer(1L),
-      @resp.RespValue::Integer(1L),
+      @resp.RespValue::Integer(0L),
     ],
     idx: 0,
   }
@@ -92,11 +102,25 @@ async test "RedisJobQueue uses UUIDv7, SET NX dedup, delayed ZSET, LMOVE process
 
   rq.nack(job_id=leased.id)
   assert_eq(rq.requeue_processing(queue="mail"), 1)
+
+  let cold_cmd_count = transport.sent.length()
+  // Hot-path calls must emit ONLY EVALSHA (zero EVAL traffic)
+  guard rq.poll(queue="mail") is Some(leased2) else {
+    fail("expected hot EVALSHA poll to return job")
+  }
+  rq.ack(job_id=leased2.id)
+  assert_eq(rq.requeue_processing(queue="mail"), 0)
+  for i in cold_cmd_count..<transport.sent.length() {
+    assert_true(transport.sent[i].contains("EVALSHA"))
+    assert_false(transport.sent[i].contains("\r\nEVAL\r\n"))
+  }
+
   let all_cmds = transport.sent.join("\n")
   assert_true(all_cmds.contains("SET"))
   assert_true(all_cmds.contains("NX"))
   assert_true(all_cmds.contains("ZADD"))
   assert_true(all_cmds.contains("ciallo:q:{mail}:delayed"))
+  assert_true(all_cmds.contains("EVALSHA"))
   assert_true(all_cmds.contains("EVAL"))
   assert_true(all_cmds.contains("LPOP"))
   assert_true(all_cmds.contains("\"attempts\":"))

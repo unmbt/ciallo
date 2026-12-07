@@ -293,3 +293,119 @@ async test "Actuator /metrics negotiates Prometheus 0.0.4 vs OpenMetrics 1.0 and
   let prom_c = reg.render_prometheus()
   assert_true(prom_c.contains("# TYPE orders_total counter\norders_total 1\n"))
 }
+
+///|
+test "PERF-04: MetricsRegistry caches escaped labels, enforces max_series on HTTP series, and indexes all 9 LifecyclePhases" {
+  let reg = @ciallo_actuator.MetricsRegistry::MetricsRegistry(max_series=2)
+  let all_phases : Array[@core.LifecyclePhase] = [
+    @core.LifecyclePhase::Request,
+    @core.LifecyclePhase::Parse,
+    @core.LifecyclePhase::Transform,
+    @core.LifecyclePhase::BeforeHandle,
+    @core.LifecyclePhase::Handle,
+    @core.LifecyclePhase::AfterHandle,
+    @core.LifecyclePhase::MapResponse,
+    @core.LifecyclePhase::AfterResponse,
+    @core.LifecyclePhase::OnError,
+  ]
+  let events : Array[@core.TraceEvent] = all_phases.map(phase => @core.TraceEvent::{
+    phase,
+    start_micros: 0L,
+    end_micros: 1_000L,
+    duration_micros: 1_000L,
+  })
+  // Record route with special characters needing Prometheus escaping
+  let special_summary : @core.TraceSummary = {
+    meth: @http.Method::Custom("PROPFIND\"\\X"),
+    path: "/docs/a",
+    pattern: Some("/docs/\"quoted\"\\path\n"),
+    status: 200,
+    total_micros: 2_500L,
+    events,
+  }
+  reg.record_trace(special_summary)
+  reg.record_trace(special_summary)
+  // Second series fits within max_series=2
+  reg.record_trace({
+    meth: @http.Method::Get,
+    path: "/r2",
+    pattern: Some("/r2"),
+    status: 200,
+    total_micros: 500L,
+    events: [],
+  })
+  // Third distinct series must be dropped by max_series=2
+  reg.record_trace({
+    meth: @http.Method::Get,
+    path: "/r3",
+    pattern: Some("/r3"),
+    status: 200,
+    total_micros: 500L,
+    events: [],
+  })
+
+  let out = reg.render_openmetrics()
+  assert_true(
+    out.contains(
+      "ciallo_http_requests_total{method=\"PROPFIND\\\"\\\\X\",route=\"/docs/\\\"quoted\\\"\\\\path\\n\",status=\"200\"} 2\n",
+    ),
+  )
+  assert_true(
+    out.contains(
+      "ciallo_http_request_duration_seconds_count{method=\"PROPFIND\\\"\\\\X\",route=\"/docs/\\\"quoted\\\"\\\\path\\n\"} 2\n",
+    ),
+  )
+  assert_true(
+    out.contains(
+      "ciallo_http_requests_total{method=\"GET\",route=\"/r2\",status=\"200\"} 1\n",
+    ),
+  )
+  assert_false(out.contains("route=\"/r3\""))
+  // All 9 LifecyclePhase slots must render with count=2
+  let expected_phases = [
+    "request", "parse", "transform", "before_handle", "handle", "after_handle", "map_response",
+    "after_response", "on_error",
+  ]
+  for p in expected_phases {
+    assert_true(
+      out.contains(
+        "ciallo_lifecycle_phase_duration_seconds_count{phase=\"\{p}\"} 2\n",
+      ),
+    )
+  }
+
+  // Canonicalization: Method::Get and Method::Custom("GET") must coalesce into a single series (no duplicate labels)
+  let reg_canon = @ciallo_actuator.MetricsRegistry::MetricsRegistry()
+  reg_canon.record_trace({
+    meth: @http.Method::Get,
+    path: "/items",
+    pattern: Some("/items"),
+    status: 200,
+    total_micros: 100L,
+    events: [],
+  })
+  reg_canon.record_trace({
+    meth: @http.Method::Custom("GET"),
+    path: "/items",
+    pattern: Some("/items"),
+    status: 200,
+    total_micros: 200L,
+    events: [],
+  })
+  let canon_out = reg_canon.render_openmetrics()
+  assert_true(
+    canon_out.contains(
+      "ciallo_http_requests_total{method=\"GET\",route=\"/items\",status=\"200\"} 2\n",
+    ),
+  )
+  assert_true(
+    canon_out.contains(
+      "ciallo_http_request_duration_seconds_count{method=\"GET\",route=\"/items\"} 2\n",
+    ),
+  )
+  assert_false(
+    canon_out.contains(
+      "ciallo_http_requests_total{method=\"GET\",route=\"/items\",status=\"200\"} 1\n",
+    ),
+  )
+}

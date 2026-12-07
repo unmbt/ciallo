@@ -17,6 +17,9 @@ import {
 
 import {
   "moonbitlang/core/async",
+  "unmbt/ciallo/core",
+  "unmbt/ciallo/runtime",
+  "unmbt/ciallo-resilience" @resilience,
   "unmbt/ciallo-driver-sqlite" @sqlite,
   "unmbt/ciallo-orm/testing" @orm_testing,
   "unmbt/ciallo-testing" @ciallo_testing,

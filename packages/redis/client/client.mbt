@@ -58,6 +58,7 @@ priv struct PendingItem {
   expected_replies : Int32
   cond : @async.Cond
   mut outcome : PendingOutcome
+  mut cancelled : Bool
 }
 
 ///|
@@ -70,6 +71,8 @@ pub struct RedisClient {
   priv on_push : ((Array[@resp.RespValue]) -> Unit)?
   priv pending : Array[PendingItem]
   priv mut flushing : Bool
+  priv mut bg_flusher_active : Bool
+  priv wakeup_cond : @async.Cond
   priv mut poisoned : Bool
   priv mut reconnecting : Bool
   priv reconnect_cond : @async.Cond
@@ -92,6 +95,8 @@ pub fn RedisClient::from_transport(
     on_push,
     pending: [],
     flushing: false,
+    bg_flusher_active: false,
+    wakeup_cond: @async.Cond::Cond(),
     poisoned: false,
     reconnecting: false,
     reconnect_cond: @async.Cond::Cond(),
@@ -191,6 +196,8 @@ pub async fn RedisClient::connect(
     on_push,
     pending: [],
     flushing: false,
+    bg_flusher_active: false,
+    wakeup_cond: @async.Cond::Cond(),
     poisoned: false,
     reconnecting: false,
     reconnect_cond: @async.Cond::Cond(),
@@ -200,11 +207,99 @@ pub async fn RedisClient::connect(
 }
 
 ///|
+/// Connects to Redis and spawns the dedicated background auto-pipeline flusher into `group`,
+/// ensuring per-request timeout cancellations never tear down the shared socket for concurrent callers.
+pub async fn RedisClient::connect_with_group(
+  group : @async.TaskGroup,
+  config~ : RedisConfig = RedisConfig::RedisConfig(),
+  telemetry~ : @telemetry.TelemetryConfig = @telemetry.TelemetryConfig::TelemetryConfig(),
+  on_push? : (Array[@resp.RespValue]) -> Unit,
+) -> RedisClient raise @codec.DataError {
+  let client = RedisClient::connect(config~, telemetry~, on_push?)
+  client.attach_flusher(group)
+  client
+}
+
+///|
+/// Returns whether a dedicated background flusher coroutine is currently driving this client.
+pub fn RedisClient::is_background_flusher_active(self : RedisClient) -> Bool {
+  self.bg_flusher_active
+}
+
+///|
+/// Spawns the dedicated background auto-pipeline flusher into `group` (idempotent if already active).
+/// Immediately marks background flusher mode active so commands enqueued in the same tick are isolated.
+pub fn RedisClient::attach_flusher(
+  self : RedisClient,
+  group : @async.TaskGroup,
+) -> Unit {
+  if self.closed || self.bg_flusher_active {
+    return
+  }
+  self.bg_flusher_active = true
+  group.spawn_bg(no_wait=true, allow_failure=true, () => {
+    self.run_flusher_inner()
+  })
+}
+
+///|
+/// Dedicated background auto-pipeline flusher loop (designed for `Lifecycle::run_background`
+/// or a supervising `TaskGroup`). Exits cleanly when `close()` is called or the task is cancelled.
+pub async fn RedisClient::run_flusher(self : RedisClient) -> Unit {
+  if self.closed || self.bg_flusher_active {
+    return
+  }
+  self.bg_flusher_active = true
+  self.run_flusher_inner()
+}
+
+///|
+async fn RedisClient::run_flusher_inner(self : RedisClient) -> Unit noraise {
+  defer {
+    self.bg_flusher_active = false
+    if !self.pending.is_empty() {
+      let err = @codec.DataError::ConnectionFailed(
+        if self.closed {
+          "RedisClient is closed"
+        } else {
+          "redis background flusher stopped"
+        },
+      )
+      self.fail_pending_items([], err)
+    }
+    self.wakeup_cond.broadcast()
+    self.reconnect_cond.broadcast()
+  }
+  while !self.closed {
+    while !self.closed &&
+          (self.pending.is_empty() || self.flushing || self.reconnecting) {
+      self.wakeup_cond.wait()
+    }
+    if self.closed {
+      break
+    }
+    if !self.pending.is_empty() && !self.flushing && !self.reconnecting {
+      self.flushing = true
+      self.drive_flush_loop()
+    }
+  }
+}
+
+///|
 pub async fn RedisClient::close(self : RedisClient) -> Unit {
   if self.closed {
     return
   }
   self.closed = true
+  self.poisoned = true
+  if !self.pending.is_empty() {
+    self.fail_pending_items(
+      [],
+      @codec.DataError::ConnectionFailed("RedisClient is closed"),
+    )
+  }
+  self.wakeup_cond.broadcast()
+  self.reconnect_cond.broadcast()
   self.transport.close()
 }
 
@@ -303,6 +398,7 @@ async fn RedisClient::ensure_connected(
       defer {
         self.reconnecting = false
         self.reconnect_cond.broadcast()
+        self.wakeup_cond.broadcast()
       }
       let new_transport = open_fn()
       errdefer (@async.protect_from_cancel(() => new_transport.close()) catch {
@@ -362,6 +458,7 @@ async fn RedisClient::drive_flush_loop(self : RedisClient) -> Unit noraise {
     }
     self.flushing = false
     self.reconnect_cond.broadcast()
+    self.wakeup_cond.broadcast()
   }
   if self.config.auto_pipeline {
     // 让出一次协作式调度片，合并同 tick 内并发协程压入的全部命令为单次底层写调用
@@ -375,8 +472,17 @@ async fn RedisClient::drive_flush_loop(self : RedisClient) -> Unit noraise {
       self.fail_pending_items([], err)
       break
     }
-    let batch = self.pending.copy()
+    let raw_batch = self.pending.copy()
     self.pending.clear()
+    let batch : Array[PendingItem] = Array(capacity=raw_batch.length())
+    for item in raw_batch {
+      if !item.cancelled {
+        batch.push(item)
+      }
+    }
+    if batch.is_empty() {
+      continue
+    }
     active_batch.val = batch
     let merged = Buffer()
     for item in batch {
@@ -472,12 +578,20 @@ async fn RedisClient::enqueue_raw(
     expected_replies,
     cond: @async.Cond::Cond(),
     outcome: Pending,
+    cancelled: false,
   }
   self.pending.push(item)
-  if !self.flushing {
+  if self.bg_flusher_active {
+    defer (if item.outcome is Pending { item.cancelled = true })
+    self.wakeup_cond.signal()
+    while item.outcome is Pending {
+      item.cond.wait()
+    }
+  } else if !self.flushing {
     self.flushing = true
     self.drive_flush_loop()
   } else {
+    defer (if item.outcome is Pending { item.cancelled = true })
     while item.outcome is Pending {
       item.cond.wait()
     }
@@ -987,6 +1101,65 @@ pub async fn[A, B, C] RedisClient::pipe3(
 }
 
 ///|
+fn is_noscript_error(message : String) -> Bool {
+  let trimmed = message.trim()
+  trimmed == "NOSCRIPT" || trimmed.has_prefix("NOSCRIPT ")
+}
+
+///|
+/// Executes a Redis Lua script via `EVALSHA` using its precomputed SHA-1 hex digest,
+/// falling back to `EVAL` only when the server replies with `NOSCRIPT`.
+pub async fn RedisClient::evalsha_cached(
+  self : RedisClient,
+  script : StringView,
+  sha1_hex : StringView,
+  keys~ : Array[String] = [],
+  args~ : Array[String] = [],
+) -> @resp.RespValue raise @codec.DataError {
+  let numkeys = @utf8.encode(keys.length().to_string())
+  let sha_cmd : Array[Bytes] = [b"EVALSHA", @utf8.encode(sha1_hex), numkeys]
+  for k in keys {
+    sha_cmd.push(@utf8.encode(k))
+  }
+  for a in args {
+    sha_cmd.push(@utf8.encode(a))
+  }
+  let res : Result[@resp.RespValue, @codec.DataError] = Ok(
+    self.send_command(sha_cmd),
+  ) catch {
+    e => Err(e)
+  }
+  match res {
+    Ok(val) => val
+    Err(@codec.DataError::BackendError(message~, ..)) if is_noscript_error(
+        message,
+      ) => {
+      let eval_cmd : Array[Bytes] = [b"EVAL", @utf8.encode(script), numkeys]
+      for k in keys {
+        eval_cmd.push(@utf8.encode(k))
+      }
+      for a in args {
+        eval_cmd.push(@utf8.encode(a))
+      }
+      self.send_command(eval_cmd)
+    }
+    Err(other) => raise other
+  }
+}
+
+///|
+/// Free-function helper for `RedisClient::evalsha_cached`.
+pub async fn evalsha_cached(
+  client : RedisClient,
+  script : StringView,
+  sha1_hex : StringView,
+  keys~ : Array[String] = [],
+  args~ : Array[String] = [],
+) -> @resp.RespValue raise @codec.DataError {
+  client.evalsha_cached(script, sha1_hex, keys~, args~)
+}
+
+///|
 /// 强类型 Lua 脚本：自动计算 SHA-1 优先走 EVALSHA，捕获 NOSCRIPT 后透明回退 EVAL
 pub struct LuaScript[R] {
   source : String
@@ -1009,43 +1182,8 @@ pub async fn[R] LuaScript::eval(
   keys~ : Array[String] = [],
   args~ : Array[String] = [],
 ) -> R raise @codec.DataError {
-  let sha_cmd : Array[Bytes] = [
-    b"EVALSHA",
-    @utf8.encode(self.sha1),
-    @utf8.encode(keys.length().to_string()),
-  ]
-  for k in keys {
-    sha_cmd.push(@utf8.encode(k))
-  }
-  for a in args {
-    sha_cmd.push(@utf8.encode(a))
-  }
-  let res : Result[@resp.RespValue, @codec.DataError] = Ok(
-    client.send_command(sha_cmd),
-  ) catch {
-    e => Err(e)
-  }
-  match res {
-    Ok(val) => (self.decode)(val)
-    Err(@codec.DataError::BackendError(message~, ..)) if message.contains(
-        "NOSCRIPT",
-      ) => {
-      let eval_cmd : Array[Bytes] = [
-        b"EVAL",
-        @utf8.encode(self.source),
-        @utf8.encode(keys.length().to_string()),
-      ]
-      for k in keys {
-        eval_cmd.push(@utf8.encode(k))
-      }
-      for a in args {
-        eval_cmd.push(@utf8.encode(a))
-      }
-      let val = client.send_command(eval_cmd)
-      (self.decode)(val)
-    }
-    Err(other) => raise other
-  }
+  let val = client.evalsha_cached(self.source, self.sha1, keys~, args~)
+  (self.decode)(val)
 }
 
 ///|

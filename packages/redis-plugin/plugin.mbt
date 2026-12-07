@@ -91,6 +91,11 @@ let redis_delete_if_equals_lua : String =
   #|end
 
 ///|
+let redis_delete_if_equals_sha1 : String = @redis_client.sha1_str_hex(
+  redis_delete_if_equals_lua,
+)
+
+///|
 pub impl @runtime.KvStore for RedisKvStore with fn delete(self, key) -> Unit raise @runtime.RuntimeError {
   ignore(
     self.client.del([self.scoped_key(key)]) catch {
@@ -100,25 +105,68 @@ pub impl @runtime.KvStore for RedisKvStore with fn delete(self, key) -> Unit rai
 }
 
 ///|
-/// Atomic Redis compare-and-delete via Lua (`GET == ARGV[1] -> DEL`) for fenced lock release.
+/// Atomic Redis compare-and-delete via Lua (`GET == ARGV[1] -> DEL`) using cached `EVALSHA` with `NOSCRIPT` fallback.
 pub impl @runtime.KvStore for RedisKvStore with fn delete_if_equals(
   self,
   key,
   expected,
 ) -> Bool raise @runtime.RuntimeError {
   let scoped = self.scoped_key(key)
-  let resp = self.client.send_command([
-    @utf8.encode("EVAL"),
-    @utf8.encode(redis_delete_if_equals_lua),
-    @utf8.encode("1"),
-    @utf8.encode(scoped),
-    @utf8.encode(expected),
-  ]) catch {
+  let resp = self.client.evalsha_cached(
+    redis_delete_if_equals_lua,
+    redis_delete_if_equals_sha1,
+    keys=[scoped],
+    args=[expected.to_owned()],
+  ) catch {
     err => raise map_redis_to_runtime_err(err)
   }
   match resp {
     @resp.RespValue::Integer(n) => n > 0L
     _ => false
+  }
+}
+
+///|
+/// Adapts a `RedisClient` into an `EVALSHA`-cached Lua evaluator returning `Array[Int64]`,
+/// directly compatible with `@resilience.RedisRateLimiter::RedisRateLimiter(eval_lua=redis_eval_lua(client))`.
+/// Caches SHA-1 digests per script source (bounded to 256 entries) and falls back to `EVAL` only on `NOSCRIPT`.
+pub fn redis_eval_lua(
+  client : @redis_client.RedisClient,
+) -> async (String, Array[String], Array[String]) -> Array[Int64] {
+  let sha_cache : Map[String, String] = Map([])
+  async fn(script, keys, args) -> Array[Int64] {
+    let sha = match sha_cache.get(script) {
+      Some(s) => s
+      None => {
+        let computed = @redis_client.sha1_str_hex(script)
+        if sha_cache.length() >= 256 {
+          sha_cache.clear()
+        }
+        sha_cache[script] = computed
+        computed
+      }
+    }
+    let resp = client.evalsha_cached(script, sha, keys~, args~)
+    match resp {
+      @resp.RespValue::Array(items) => {
+        let out : Array[Int64] = Array(capacity=items.length())
+        for item in items {
+          match item {
+            @resp.RespValue::Integer(n) => out.push(n)
+            @resp.RespValue::BulkString(b) => {
+              let s = @utf8.decode(b) catch { _ => "0" }
+              out.push(@string.parse_int64(s) catch { _ => 0L })
+            }
+            @resp.RespValue::SimpleString(s) =>
+              out.push(@string.parse_int64(s) catch { _ => 0L })
+            _ => out.push(0L)
+          }
+        }
+        out
+      }
+      @resp.RespValue::Integer(n) => [n]
+      _ => []
+    }
   }
 }
 
@@ -177,6 +225,11 @@ impl @runtime.Lifecycle for RedisLifecycle with fn on_start(_self) -> Unit {
 ///|
 impl @runtime.Lifecycle for RedisLifecycle with fn on_stop(self) -> Unit {
   self.client.close()
+}
+
+///|
+impl @runtime.Lifecycle for RedisLifecycle with fn run_background(self) -> Unit {
+  self.client.run_flusher()
 }
 
 ///|

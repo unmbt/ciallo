@@ -300,18 +300,17 @@ async fn App::fetch_internal(
   let ctx = Context::new(
     self,
     req,
-    clock,
     env,
     exec_ctx,
     effective_providers,
-    self.options.default_max_body_bytes,
-    self.options.default_sse_heartbeat_ms,
     initial_locals=shared_locals,
     initial_trace_ctx=inherited_trace_ctx,
     is_mounted_child~,
   )
   let mut ws_upgraded = false
-  defer (if !ctx.defer_cleanups_to_ws || !ws_upgraded { ctx.run_cleanups() })
+  defer (if !ctx.is_defer_cleanups_to_ws() || !ws_upgraded {
+    ctx.run_cleanups()
+  })
   let mut events : Array[TraceEvent]? = None
   let push_phase = (phase : LifecyclePhase, start : Int64, end_ : Int64) => {
     let evs = match events {
@@ -413,13 +412,9 @@ async fn App::fetch_internal(
             matched_plan = Some(plan)
             matched_pattern = Some(rm.pattern)
             route_stage_mask = plan.stage_mask
+            ctx.matched_plan = Some(plan)
             ctx.matched_route_pattern = Some(rm.pattern)
             ctx.params = Some(rm.params)
-            ctx.route_max_body_bytes = plan.options.max_body_bytes
-            ctx.route_response_schema = plan.options.response_schema
-            ctx.route_compiled_response_schema = plan.response_compiled
-            ctx.route_status_default = plan.options.status
-            ctx.effective_sse_heartbeat_ms = plan.effective_sse_heartbeat_ms
             map_hooks = plan.map_response_hooks
             after_resp_hooks = plan.after_response_hooks
             error_mappers = plan.error_mappers
@@ -459,13 +454,9 @@ async fn App::fetch_internal(
                   matched_plan = Some(plan)
                   matched_pattern = Some("\{cm.prefix}/*")
                   route_stage_mask = plan.stage_mask
+                  ctx.matched_plan = Some(plan)
                   ctx.matched_route_pattern = Some("\{cm.prefix}/*")
                   ctx.params = None
-                  ctx.route_max_body_bytes = plan.options.max_body_bytes
-                  ctx.route_response_schema = plan.options.response_schema
-                  ctx.route_compiled_response_schema = plan.response_compiled
-                  ctx.route_status_default = plan.options.status
-                  ctx.effective_sse_heartbeat_ms = plan.effective_sse_heartbeat_ms
                   map_hooks = plan.map_response_hooks
                   after_resp_hooks = plan.after_response_hooks
                   error_mappers = plan.error_mappers
@@ -480,13 +471,9 @@ async fn App::fetch_internal(
                       matched_plan = Some(plan)
                       matched_pattern = Some("<fallback>")
                       route_stage_mask = plan.stage_mask
+                      ctx.matched_plan = Some(plan)
                       ctx.matched_route_pattern = Some("<fallback>")
                       ctx.params = None
-                      ctx.route_max_body_bytes = plan.options.max_body_bytes
-                      ctx.route_response_schema = plan.options.response_schema
-                      ctx.route_compiled_response_schema = plan.response_compiled
-                      ctx.route_status_default = plan.options.status
-                      ctx.effective_sse_heartbeat_ms = plan.effective_sse_heartbeat_ms
                       map_hooks = plan.map_response_hooks
                       after_resp_hooks = plan.after_response_hooks
                       error_mappers = plan.error_mappers
@@ -571,7 +558,7 @@ async fn App::fetch_internal(
               Some(qc) => {
                 let raw_q = ctx.queries()
                 let coerced = qc.coerce_query_params(raw_q)
-                ctx.cached_coerced_query = Some(coerced)
+                ctx.cold_mut().cached_coerced_query = Some(coerced)
               }
               None => ()
             }
@@ -584,7 +571,7 @@ async fn App::fetch_internal(
                 if !issues.is_empty() {
                   raise HttpError::UnprocessableEntity(issues, loc=None)
                 }
-                ctx.cached_coerced_body = Some(parsed)
+                ctx.cold_mut().cached_coerced_body = Some(parsed)
               }
               None => ()
             }
@@ -594,7 +581,7 @@ async fn App::fetch_internal(
               Some(raw_fields) => {
                 let parsed_mask = @schema.FieldMask::parse(raw_fields)
                 if !parsed_mask.is_empty() {
-                  ctx.parsed_field_mask = Some(parsed_mask)
+                  ctx.cold_mut().parsed_field_mask = Some(parsed_mask)
                 }
               }
               None => ()
@@ -637,7 +624,7 @@ async fn App::fetch_internal(
     // Stage 5: Handle (optional zero-overhead onion AroundHook wrapper chain)
     if failed_err is None && !early_returned {
       let s5 = if trace_active { clock.now_micros() } else { 0L }
-      ctx.ast_passthrough_active = true
+      ctx.set_ast_passthrough_active(true)
       try {
         if (mask & STAGE_AROUND) == 0U {
           response_opt = Some((plan.handler)(ctx))
@@ -655,7 +642,7 @@ async fn App::fetch_internal(
       } catch {
         err => failed_err = Some(err)
       }
-      ctx.ast_passthrough_active = false
+      ctx.set_ast_passthrough_active(false)
       if trace_active {
         push_phase(Handle, s5, clock.now_micros())
       }
@@ -701,7 +688,7 @@ async fn App::fetch_internal(
         None => ()
       }
       let s9 = if trace_active { clock.now_micros() } else { 0L }
-      ctx.status_override = None
+      ctx.clear_status_override()
       let (h_len, c_len) = ctx.metadata_snapshot_lens()
       pre_err_header_ops_len = h_len
       pre_err_cookies_len = c_len
@@ -735,10 +722,9 @@ async fn App::fetch_internal(
   }
   if failed_err is None {
     if (route_stage_mask & STAGE_SPARSE_FIELDS) != 0U {
-      match ctx.parsed_field_mask {
-        Some(parsed_mask) => {
-          let already_projected = match
-            (ctx.ast_projected_body, response.body) {
+      match ctx.cold {
+        Some({ parsed_field_mask: Some(parsed_mask), ast_projected_body, .. }) => {
+          let already_projected = match (ast_projected_body, response.body) {
             (Some(expected), @http.Body::Text(actual)) =>
               physical_equal(expected, actual)
             _ => false
@@ -749,11 +735,15 @@ async fn App::fetch_internal(
             )
           }
         }
-        None => ()
+        _ => ()
       }
     }
     if (route_stage_mask & STAGE_RESP_SCHEMA) != 0U {
-      let body_unchanged = match (ctx.ast_normalized_body, response.body) {
+      let ast_norm = match ctx.cold {
+        Some(c) => c.ast_normalized_body
+        None => None
+      }
+      let body_unchanged = match (ast_norm, response.body) {
         (Some(expected), @http.Body::Text(actual)) =>
           physical_equal(expected, actual)
         (None, _) => true
@@ -777,7 +767,7 @@ async fn App::fetch_internal(
       err => {
         cancel_if_stream(response.body, "map_response_error")
         let s9 = if trace_active { clock.now_micros() } else { 0L }
-        ctx.status_override = None
+        ctx.clear_status_override()
         let (h_len, c_len) = ctx.metadata_snapshot_lens()
         let (err_resp, map_recovered) = run_on_error(
           ctx,
@@ -862,7 +852,9 @@ async fn App::fetch_internal(
       listener(summary)
     }
   }
-  if ctx.defer_cleanups_to_ws && failed_err is None && response.status == 101 {
+  if ctx.is_defer_cleanups_to_ws() &&
+    failed_err is None &&
+    response.status == 101 {
     ws_upgraded = true
   }
   (response, ws_upgraded, () => ctx.run_cleanups())

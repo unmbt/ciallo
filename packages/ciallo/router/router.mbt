@@ -233,6 +233,38 @@ fn[V] StaticRadixNode::find_slice(
 }
 
 ///|
+const STD_METHOD_COUNT : Int32 = 9
+
+///|
+let std_methods : FixedArray[@http.Method] = [
+  @http.Method::Get,
+  @http.Method::Post,
+  @http.Method::Put,
+  @http.Method::Delete,
+  @http.Method::Patch,
+  @http.Method::Head,
+  @http.Method::Options,
+  @http.Method::Connect,
+  @http.Method::Trace,
+]
+
+///|
+fn std_method_slot(meth : @http.Method) -> Int32 {
+  match meth {
+    @http.Method::Get => 0
+    @http.Method::Post => 1
+    @http.Method::Put => 2
+    @http.Method::Delete => 3
+    @http.Method::Patch => 4
+    @http.Method::Head => 5
+    @http.Method::Options => 6
+    @http.Method::Connect => 7
+    @http.Method::Trace => 8
+    @http.Method::Custom(_) => -1
+  }
+}
+
+///|
 priv struct RouteEntry[T] {
   value : T
   pattern : String
@@ -240,7 +272,9 @@ priv struct RouteEntry[T] {
 
 ///|
 priv struct RouteNode[T] {
-  handlers : Map[@http.Method, RouteEntry[T]]
+  mut std_handlers : FixedArray[RouteEntry[T]?]?
+  mut method_mask : UInt32
+  mut custom_handlers : Array[(String, RouteEntry[T])]?
   static_children : StaticRadixNode[RouteNode[T]]
   mut param_child : (String, RouteNode[T])?
   mut wildcard_child : (String, RouteNode[T])?
@@ -249,7 +283,9 @@ priv struct RouteNode[T] {
 ///|
 fn[T] RouteNode::new() -> RouteNode[T] {
   {
-    handlers: Map([]),
+    std_handlers: None,
+    method_mask: 0U,
+    custom_handlers: None,
     static_children: StaticRadixNode::new(),
     param_child: None,
     wildcard_child: None,
@@ -374,10 +410,43 @@ pub fn[T] Router::add(
       cur = cur.static_children.get_or_insert(seg, () => RouteNode::new())
     }
   }
-  if cur.handlers.contains(meth) {
-    raise RouteConflict::DuplicateRoute(meth~, path=norm)
+  let entry : RouteEntry[T] = { value, pattern: norm, }
+  let slot = std_method_slot(meth)
+  if slot >= 0 {
+    let bit = 1U << slot
+    if (cur.method_mask & bit) != 0U {
+      raise RouteConflict::DuplicateRoute(meth~, path=norm)
+    }
+    let arr = match cur.std_handlers {
+      Some(existing) => existing
+      None => {
+        let fresh : FixedArray[RouteEntry[T]?] = FixedArray::make(
+          STD_METHOD_COUNT,
+          None,
+        )
+        cur.std_handlers = Some(fresh)
+        fresh
+      }
+    }
+    arr[slot] = Some(entry)
+    cur.method_mask = cur.method_mask | bit
+  } else {
+    let custom_name = match meth {
+      @http.Method::Custom(s) => s
+      _ => meth.as_str()
+    }
+    match cur.custom_handlers {
+      Some(list) => {
+        for pair in list {
+          if pair.0 == custom_name {
+            raise RouteConflict::DuplicateRoute(meth~, path=norm)
+          }
+        }
+        list.push((custom_name, entry))
+      }
+      None => cur.custom_handlers = Some([(custom_name, entry)])
+    }
   }
-  cur.handlers[meth] = { value, pattern: norm, }
   self.registered.push((meth, norm))
 }
 
@@ -386,14 +455,35 @@ fn[T] lookup_handler(
   node : RouteNode[T],
   meth : @http.Method,
 ) -> RouteEntry[T]? {
-  match node.handlers.get(meth) {
-    Some(entry) => Some(entry)
-    None =>
-      if meth == @http.Method::Head {
-        node.handlers.get(@http.Method::Get)
-      } else {
+  let slot = std_method_slot(meth)
+  if slot >= 0 {
+    let bit = 1U << slot
+    if (node.method_mask & bit) != 0U {
+      match node.std_handlers {
+        Some(arr) => return arr[slot]
+        None => ()
+      }
+    }
+    if slot == 5 && (node.method_mask & 1U) != 0U {
+      // HEAD falls back to GET (slot 0) via single fixed-array index
+      match node.std_handlers {
+        Some(arr) => return arr[0]
+        None => ()
+      }
+    }
+    None
+  } else {
+    match (meth, node.custom_handlers) {
+      (@http.Method::Custom(name), Some(list)) => {
+        for pair in list {
+          if pair.0 == name {
+            return Some(pair.1)
+          }
+        }
         None
       }
+      _ => None
+    }
   }
 }
 
@@ -576,18 +666,45 @@ pub fn[T] Router::match_route(
 }
 
 ///|
+fn[T] collect_node_methods(
+  node : RouteNode[T],
+  std_mask : Ref[UInt32],
+  custom_out : Ref[Array[String]?],
+) -> Unit {
+  std_mask.val = std_mask.val | node.method_mask
+  match node.custom_handlers {
+    None => ()
+    Some(list) => {
+      let arr = match custom_out.val {
+        Some(a) => a
+        None => {
+          let a : Array[String] = []
+          custom_out.val = Some(a)
+          a
+        }
+      }
+      for pair in list {
+        if !arr.contains(pair.0) {
+          arr.push(pair.0)
+        }
+      }
+    }
+  }
+}
+
+///|
 fn[T] collect_methods_cursor(
   node : RouteNode[T],
   path : StringView,
   pos : Int32,
   end : Int32,
-  out : Array[@http.Method],
+  std_mask : Ref[UInt32],
+  custom_out : Ref[Array[String]?],
 ) -> Unit {
   if pos > end {
-    node.handlers.each((m, _) => if !out.contains(m) { out.push(m) })
+    collect_node_methods(node, std_mask, custom_out)
     match node.wildcard_child {
-      Some((_, child)) =>
-        child.handlers.each((m, _) => if !out.contains(m) { out.push(m) })
+      Some((_, child)) => collect_node_methods(child, std_mask, custom_out)
       None => ()
     }
     return
@@ -598,19 +715,19 @@ fn[T] collect_methods_cursor(
   }
   let next_pos = if slash < end { slash + 1 } else { end + 1 }
   match node.static_children.find_slice(path, pos, slash) {
-    Some(child) => collect_methods_cursor(child, path, next_pos, end, out)
+    Some(child) =>
+      collect_methods_cursor(child, path, next_pos, end, std_mask, custom_out)
     None => ()
   }
   if slash > pos {
     match node.param_child {
       Some((_, child)) =>
-        collect_methods_cursor(child, path, next_pos, end, out)
+        collect_methods_cursor(child, path, next_pos, end, std_mask, custom_out)
       None => ()
     }
   }
   match node.wildcard_child {
-    Some((_, child)) =>
-      child.handlers.each((m, _) => if !out.contains(m) { out.push(m) })
+    Some((_, child)) => collect_node_methods(child, std_mask, custom_out)
     None => ()
   }
 }
@@ -625,15 +742,34 @@ pub fn[T] Router::allowed_methods(
     return []
   }
   let start_pos = if end <= 1 { end + 1 } else { 1 }
+  let std_mask : Ref[UInt32] = { val: 0U, }
+  let custom_out : Ref[Array[String]?] = { val: None, }
+  collect_methods_cursor(self.root, path, start_pos, end, std_mask, custom_out)
+  let mut mask = std_mask.val
+  let has_custom = match custom_out.val {
+    Some(arr) => !arr.is_empty()
+    None => false
+  }
+  if mask == 0U && !has_custom {
+    return []
+  }
+  // GET implies HEAD; any matched route implies OPTIONS
+  if (mask & 1U) != 0U {
+    mask = mask | (1U << 5)
+  }
+  mask = mask | (1U << 6)
   let out : Array[@http.Method] = []
-  collect_methods_cursor(self.root, path, start_pos, end, out)
-  if !out.is_empty() {
-    if out.contains(@http.Method::Get) && !out.contains(@http.Method::Head) {
-      out.push(@http.Method::Head)
+  for i in 0..<STD_METHOD_COUNT {
+    if (mask & (1U << i)) != 0U {
+      out.push(std_methods[i])
     }
-    if !out.contains(@http.Method::Options) {
-      out.push(@http.Method::Options)
-    }
+  }
+  match custom_out.val {
+    Some(customs) =>
+      for name in customs {
+        out.push(@http.Method::Custom(name))
+      }
+    None => ()
   }
   out
 }

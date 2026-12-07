@@ -20,66 +20,35 @@ priv enum SseQueueItem {
 }
 
 ///|
-/// 请求级上下文（内部采用 Unread | Buffered(Bytes, Json?) | StreamConsumed 三态缓存与惰性冷门容器分配）
-pub struct Context {
-  priv app : App
-  priv req : @http.Request
-  priv mut params : @router.RouteParams?
-  priv mut cached_trace_ctx : @runtime.TraceContext?
-  priv trace_clock : &@runtime.Clock
-  priv env : @runtime.Env
-  priv exec_ctx : @runtime.ExecutionContext
-  priv mut locals : @runtime.ContextStore?
-  priv providers : @runtime.ContextStore
-  priv mut body_state : BodyState
-  priv mut cached_queries : Map[String, Array[String]]?
-  priv mut cached_cookies : Map[String, String]?
-  priv mut cached_coerced_query : Json?
-  priv mut cached_coerced_body : Json?
-  priv mut status_override : Int32?
-  priv mut header_ops : Array[HeaderOp]?
-  priv mut pending_cookies : Array[@http.Cookie]?
-  priv mut default_max_body_bytes : Int64
-  priv mut route_max_body_bytes : Int64?
-  priv mut route_response_schema : @schema.SchemaNode?
-  priv mut route_compiled_response_schema : @schema.CompiledSchema?
-  priv mut parsed_field_mask : @schema.FieldMask?
-  priv mut ast_passthrough_active : Bool
-  priv mut ast_projected_body : String?
-  priv mut ast_normalized_body : String?
-  priv mut route_status_default : Int32?
-  priv mut effective_sse_heartbeat_ms : Int32?
-  priv mut matched_route_pattern : String?
-  priv mut cleanup_hooks : Array[() -> Unit]?
-  priv mut defer_cleanups_to_ws : Bool
-  priv is_mounted_child : Bool
+const CTX_FLAG_AST_PASSTHROUGH : UInt32 = 1U
+
+///|
+const CTX_FLAG_DEFER_CLEANUPS_WS : UInt32 = 2U
+
+///|
+const CTX_FLAG_MOUNTED_CHILD : UInt32 = 4U
+
+///|
+/// Lazily-allocated cold fields rarely touched by plain requests (zero allocation on hot path).
+priv struct ColdContext {
+  mut cached_trace_ctx : @runtime.TraceContext?
+  mut cached_queries : Map[String, Array[String]]?
+  mut cached_cookies : Map[String, String]?
+  mut cached_coerced_query : Json?
+  mut cached_coerced_body : Json?
+  mut status_override : Int32?
+  mut header_ops : Array[HeaderOp]?
+  mut pending_cookies : Array[@http.Cookie]?
+  mut parsed_field_mask : @schema.FieldMask?
+  mut ast_projected_body : String?
+  mut ast_normalized_body : String?
+  mut cleanup_hooks : Array[() -> Unit]?
 }
 
 ///|
-fn Context::new(
-  app : App,
-  req : @http.Request,
-  trace_clock : &@runtime.Clock,
-  env : @runtime.Env,
-  exec_ctx : @runtime.ExecutionContext,
-  providers : @runtime.ContextStore,
-  default_max_body_bytes : Int64,
-  default_sse_heartbeat_ms : Int32?,
-  initial_locals~ : @runtime.ContextStore? = None,
-  initial_trace_ctx~ : @runtime.TraceContext? = None,
-  is_mounted_child~ : Bool = false,
-) -> Context {
+fn ColdContext::new() -> ColdContext {
   {
-    app,
-    req,
-    params: None,
-    cached_trace_ctx: initial_trace_ctx,
-    trace_clock,
-    env,
-    exec_ctx,
-    locals: initial_locals,
-    providers,
-    body_state: Unread(req.body),
+    cached_trace_ctx: None,
     cached_queries: None,
     cached_cookies: None,
     cached_coerced_query: None,
@@ -87,20 +56,137 @@ fn Context::new(
     status_override: None,
     header_ops: None,
     pending_cookies: None,
-    default_max_body_bytes,
-    route_max_body_bytes: None,
-    route_response_schema: None,
-    route_compiled_response_schema: None,
     parsed_field_mask: None,
-    ast_passthrough_active: false,
     ast_projected_body: None,
     ast_normalized_body: None,
-    route_status_default: None,
-    effective_sse_heartbeat_ms: default_sse_heartbeat_ms,
-    matched_route_pattern: None,
     cleanup_hooks: None,
-    defer_cleanups_to_ws: false,
-    is_mounted_child,
+  }
+}
+
+///|
+/// 请求级上下文（热路径极简 12 字段 + 惰性冷字段容器 ColdContext?，95% 普通请求零冷分配）
+pub struct Context {
+  priv app : App
+  priv req : @http.Request
+  priv env : @runtime.Env
+  priv exec_ctx : @runtime.ExecutionContext
+  priv providers : @runtime.ContextStore
+  priv mut params : @router.RouteParams?
+  priv mut locals : @runtime.ContextStore?
+  priv mut body_state : BodyState
+  priv mut matched_plan : CompiledRoutePlan?
+  priv mut matched_route_pattern : String?
+  priv mut flags : UInt32
+  priv mut cold : ColdContext?
+}
+
+///|
+fn Context::new(
+  app : App,
+  req : @http.Request,
+  env : @runtime.Env,
+  exec_ctx : @runtime.ExecutionContext,
+  providers : @runtime.ContextStore,
+  initial_locals~ : @runtime.ContextStore? = None,
+  initial_trace_ctx~ : @runtime.TraceContext? = None,
+  is_mounted_child~ : Bool = false,
+) -> Context {
+  let cold : ColdContext? = match initial_trace_ctx {
+    None => None
+    Some(tc) => Some({ ..ColdContext::new(), cached_trace_ctx: Some(tc), })
+  }
+  {
+    app,
+    req,
+    env,
+    exec_ctx,
+    providers,
+    params: None,
+    locals: initial_locals,
+    body_state: Unread(req.body),
+    matched_plan: None,
+    matched_route_pattern: None,
+    flags: if is_mounted_child {
+      CTX_FLAG_MOUNTED_CHILD
+    } else {
+      0U
+    },
+    cold,
+  }
+}
+
+///|
+fn Context::cold_mut(self : Context) -> ColdContext {
+  match self.cold {
+    Some(c) => c
+    None => {
+      let c = ColdContext::new()
+      self.cold = Some(c)
+      c
+    }
+  }
+}
+
+///|
+fn Context::is_mounted_child(self : Context) -> Bool {
+  (self.flags & CTX_FLAG_MOUNTED_CHILD) != 0U
+}
+
+///|
+fn Context::is_ast_passthrough_active(self : Context) -> Bool {
+  (self.flags & CTX_FLAG_AST_PASSTHROUGH) != 0U
+}
+
+///|
+fn Context::set_ast_passthrough_active(self : Context, active : Bool) -> Unit {
+  if active {
+    self.flags = self.flags | CTX_FLAG_AST_PASSTHROUGH
+  } else {
+    self.flags = self.flags & CTX_FLAG_AST_PASSTHROUGH.lnot()
+  }
+}
+
+///|
+fn Context::is_defer_cleanups_to_ws(self : Context) -> Bool {
+  (self.flags & CTX_FLAG_DEFER_CLEANUPS_WS) != 0U
+}
+
+///|
+fn Context::set_defer_cleanups_to_ws(self : Context) -> Unit {
+  self.flags = self.flags | CTX_FLAG_DEFER_CLEANUPS_WS
+}
+
+///|
+fn Context::clear_status_override(self : Context) -> Unit {
+  match self.cold {
+    Some(c) => c.status_override = None
+    None => ()
+  }
+}
+
+///|
+fn Context::route_response_schema(self : Context) -> @schema.SchemaNode? {
+  match self.matched_plan {
+    Some(p) => p.options.response_schema
+    None => None
+  }
+}
+
+///|
+fn Context::route_compiled_response_schema(
+  self : Context,
+) -> @schema.CompiledSchema? {
+  match self.matched_plan {
+    Some(p) => p.response_compiled
+    None => None
+  }
+}
+
+///|
+fn Context::effective_sse_heartbeat_ms(self : Context) -> Int32? {
+  match self.matched_plan {
+    Some(p) => p.effective_sse_heartbeat_ms
+    None => self.app.options.default_sse_heartbeat_ms
   }
 }
 
@@ -127,12 +213,9 @@ pub fn Context::detach_for_background(
   Context::new(
     self.app,
     req,
-    self.trace_clock,
     self.env,
     @runtime.ExecutionContext::ExecutionContext(),
     self.providers,
-    self.default_max_body_bytes,
-    self.effective_sse_heartbeat_ms,
   )
 }
 
@@ -147,24 +230,29 @@ pub fn Context::run_background_cleanups(self : Context) -> Unit {
 /// Registers a synchronous request-end cleanup callback guaranteed to run via `defer`
 /// even when the request coroutine is cancelled mid-flight (prevents lock/resource deadlocks).
 pub fn Context::on_cleanup(self : Context, cleanup : () -> Unit) -> Unit {
-  match self.cleanup_hooks {
+  let c = self.cold_mut()
+  match c.cleanup_hooks {
     Some(hooks) => hooks.push(cleanup)
-    None => self.cleanup_hooks = Some([cleanup])
+    None => c.cleanup_hooks = Some([cleanup])
   }
 }
 
 ///|
 fn Context::run_cleanups(self : Context) -> Unit {
-  match self.cleanup_hooks {
+  match self.cold {
     None => ()
-    Some(hooks) => {
-      let mut i = hooks.length() - 1
-      while i >= 0 {
-        hooks[i]()
-        i -= 1
+    Some(c) =>
+      match c.cleanup_hooks {
+        None => ()
+        Some(hooks) => {
+          let mut i = hooks.length() - 1
+          while i >= 0 {
+            hooks[i]()
+            i -= 1
+          }
+          hooks.clear()
+        }
       }
-      hooks.clear()
-    }
   }
 }
 
@@ -189,11 +277,11 @@ pub fn Context::params(self : Context) -> @router.RouteParams {
 
 ///|
 pub fn Context::trace_ctx(self : Context) -> @runtime.TraceContext {
-  match self.cached_trace_ctx {
-    Some(tc) => tc
-    None => {
-      let tc = extract_trace_context(self.req, self.trace_clock)
-      self.cached_trace_ctx = Some(tc)
+  match self.cold {
+    Some({ cached_trace_ctx: Some(tc), .. }) => tc
+    _ => {
+      let tc = extract_trace_context(self.req, self.app.clock)
+      self.cold_mut().cached_trace_ctx = Some(tc)
       tc
     }
   }
@@ -211,9 +299,9 @@ pub fn Context::param(self : Context, name : StringView) -> String? {
 pub fn Context::queries(
   self : Context,
 ) -> Map[String, Array[String]] raise HttpError {
-  match self.cached_queries {
-    Some(q) => q
-    None => {
+  match self.cold {
+    Some({ cached_queries: Some(q), .. }) => q
+    _ => {
       let parsed = self.req.url.query_params() catch {
         err =>
           raise HttpError::BadRequest(
@@ -221,7 +309,7 @@ pub fn Context::queries(
             loc=None,
           )
       }
-      self.cached_queries = Some(parsed)
+      self.cold_mut().cached_queries = Some(parsed)
       parsed
     }
   }
@@ -241,14 +329,14 @@ pub fn Context::query(
 
 ///|
 pub fn Context::cookies(self : Context) -> Map[String, String] {
-  match self.cached_cookies {
-    Some(c) => c
-    None => {
+  match self.cold {
+    Some({ cached_cookies: Some(c), .. }) => c
+    _ => {
       let parsed = match self.req.headers.get("cookie") {
         Some(raw) => @http.parse_cookies(raw)
         None => Map([])
       }
-      self.cached_cookies = Some(parsed)
+      self.cold_mut().cached_cookies = Some(parsed)
       parsed
     }
   }
@@ -277,9 +365,9 @@ fn Context::effective_max_body_bytes(
   match call_max {
     Some(v) => v
     None =>
-      match self.route_max_body_bytes {
-        Some(v) => v
-        None => self.default_max_body_bytes
+      match self.matched_plan {
+        Some({ options: { max_body_bytes: Some(v), .. }, .. }) => v
+        _ => self.app.options.default_max_body_bytes
       }
   }
 }
@@ -461,14 +549,14 @@ pub fn[T : FromParam] Context::param_as(
 pub fn[T : FromJson + @schema.Schema] Context::query_as(
   self : Context,
 ) -> T raise {
-  let coerced = match self.cached_coerced_query {
-    Some(cached) => cached
-    None => {
+  let coerced = match self.cold {
+    Some({ cached_coerced_query: Some(cached), .. }) => cached
+    _ => {
       let raw_q = self.queries()
       let target_schema = @schema.Schema::schema_node((None : T?))
       let compiled = @schema.CompiledSchema::compile_cached(target_schema)
       let json = compiled.coerce_query_params(raw_q)
-      self.cached_coerced_query = Some(json)
+      self.cold_mut().cached_coerced_query = Some(json)
       json
     }
   }
@@ -480,9 +568,9 @@ pub async fn[T : FromJson + @schema.Schema] Context::json_as(
   self : Context,
   max_bytes? : Int64,
 ) -> T {
-  let raw = match self.cached_coerced_body {
-    Some(cached) => cached
-    None => {
+  let raw = match self.cold {
+    Some({ cached_coerced_body: Some(cached), .. }) => cached
+    _ => {
       let parsed = self.json(max_bytes?)
       let target_schema = @schema.Schema::schema_node((None : T?))
       let compiled = @schema.CompiledSchema::compile_cached(target_schema)
@@ -490,7 +578,7 @@ pub async fn[T : FromJson + @schema.Schema] Context::json_as(
       if !issues.is_empty() {
         raise HttpError::UnprocessableEntity(issues, loc=None)
       }
-      self.cached_coerced_body = Some(parsed)
+      self.cold_mut().cached_coerced_body = Some(parsed)
       parsed
     }
   }
@@ -593,14 +681,15 @@ pub fn[T] Context::state(
 
 ///|
 pub fn Context::status(self : Context, code : Int32) -> Unit {
-  self.status_override = Some(code)
+  self.cold_mut().status_override = Some(code)
 }
 
 ///|
 fn Context::push_header_op(self : Context, op : HeaderOp) -> Unit {
-  match self.header_ops {
+  let c = self.cold_mut()
+  match c.header_ops {
     Some(ops) => ops.push(op)
-    None => self.header_ops = Some([op])
+    None => c.header_ops = Some([op])
   }
 }
 
@@ -629,9 +718,10 @@ pub fn Context::remove_header(self : Context, name : StringView) -> Unit {
 
 ///|
 pub fn Context::set_cookie(self : Context, cookie : @http.Cookie) -> Unit {
-  match self.pending_cookies {
+  let c = self.cold_mut()
+  match c.pending_cookies {
     Some(cookies) => cookies.push(cookie)
-    None => self.pending_cookies = Some([cookie])
+    None => c.pending_cookies = Some([cookie])
   }
 }
 
@@ -670,7 +760,7 @@ pub fn Context::app(self : Context) -> App {
 ///|
 /// Returns the host `App` clock (enabling deterministic `FixedClock` in trace child spans and SWR TTL checks).
 pub fn Context::clock(self : Context) -> &@runtime.Clock {
-  self.trace_clock
+  self.app.clock
 }
 
 ///|
@@ -684,7 +774,7 @@ fn Context::finalize_json_ast_response(
   status : Int32,
   fast_normalized : Bool,
 ) -> @http.Response {
-  if !self.ast_passthrough_active {
+  if !self.is_ast_passthrough_active() {
     let headers = @http.Headers::Headers()
     headers.set("content-type", "application/json; charset=utf-8")
     return @http.Response::Response(
@@ -694,18 +784,22 @@ fn Context::finalize_json_ast_response(
       normalized=fast_normalized,
     )
   }
-  let (final_json, normalized, projected) = match
-    (self.parsed_field_mask, self.route_response_schema) {
+  let route_schema = self.route_response_schema()
+  let field_mask = match self.cold {
+    Some(c) => c.parsed_field_mask
+    None => None
+  }
+  let (final_json, normalized, projected) = match (field_mask, route_schema) {
     (Some(mask), Some(resp_schema)) =>
       (@schema.project_json(raw_json, resp_schema, mask), true, true)
     _ =>
       if fast_normalized {
         (raw_json, true, false)
       } else {
-        match self.route_compiled_response_schema {
+        match self.route_compiled_response_schema() {
           Some(compiled) => (compiled.normalize(raw_json), true, false)
           None =>
-            match self.route_response_schema {
+            match route_schema {
               Some(resp_schema) =>
                 (@schema.normalize_json(raw_json, resp_schema), true, false)
               None => (raw_json, false, false)
@@ -715,10 +809,10 @@ fn Context::finalize_json_ast_response(
   }
   let body_text = final_json.stringify()
   if projected {
-    self.ast_projected_body = Some(body_text)
+    self.cold_mut().ast_projected_body = Some(body_text)
   }
-  if normalized {
-    self.ast_normalized_body = Some(body_text)
+  if normalized && route_schema is Some(_) {
+    self.cold_mut().ast_normalized_body = Some(body_text)
   }
   let headers = @http.Headers::Headers()
   headers.set("content-type", "application/json; charset=utf-8")
@@ -746,7 +840,7 @@ fn[T : ToJson + @schema.Schema] Context::typed_dto_response(
     )
   }
   let has_dynamic = @schema.Schema::contains_dynamic_or_sensitive((None : T?))
-  let id_matches = match self.route_response_schema {
+  let id_matches = match self.route_response_schema() {
     None => true
     Some(route_schema) =>
       match (dto_id, route_schema.schema_id()) {
@@ -812,7 +906,7 @@ pub fn Context::sse_events(
   self : Context,
   next_event : async () -> @http.SseEvent?,
 ) -> @http.Response {
-  match self.effective_sse_heartbeat_ms {
+  match self.effective_sse_heartbeat_ms() {
     Some(hb_ms) if hb_ms > 0 && self.exec_ctx.has_scheduler() => {
       let queue : @async.Queue[SseQueueItem] = @async.Queue(
         kind=@aqueue.Kind::Blocking(16),
@@ -954,16 +1048,20 @@ fn Context::apply_response_metadata(
   self : Context,
   resp : @http.Response,
 ) -> @http.Response {
-  if self.status_override is None &&
-    self.header_ops is None &&
-    self.pending_cookies is None {
+  let c = match self.cold {
+    None => return resp
+    Some(c) => c
+  }
+  if c.status_override is None &&
+    c.header_ops is None &&
+    c.pending_cookies is None {
     return resp
   }
-  let status = match self.status_override {
+  let status = match c.status_override {
     Some(code) => code
     None => resp.status
   }
-  let headers = match self.header_ops {
+  let headers = match c.header_ops {
     None => resp.headers
     Some(ops) if ops.is_empty() => resp.headers
     Some(ops) => {
@@ -978,7 +1076,7 @@ fn Context::apply_response_metadata(
       cloned
     }
   }
-  let cookies = match self.pending_cookies {
+  let cookies = match c.pending_cookies {
     None => resp.cookies
     Some(pending) if pending.is_empty() => resp.cookies
     Some(pending) => merge_cookies(resp.cookies, pending)
@@ -988,11 +1086,15 @@ fn Context::apply_response_metadata(
 
 ///|
 fn Context::metadata_snapshot_lens(self : Context) -> (Int32, Int32) {
-  let h_len = match self.header_ops {
+  let c = match self.cold {
+    None => return (0, 0)
+    Some(c) => c
+  }
+  let h_len = match c.header_ops {
     Some(ops) => ops.length()
     None => 0
   }
-  let c_len = match self.pending_cookies {
+  let c_len = match c.pending_cookies {
     Some(cookies) => cookies.length()
     None => 0
   }
@@ -1023,16 +1125,20 @@ fn Context::apply_recovered_error_metadata(
   pre_header_ops_len : Int32,
   pre_cookies_len : Int32,
 ) -> @http.Response {
-  if self.status_override is None &&
-    self.header_ops is None &&
-    self.pending_cookies is None {
+  let c = match self.cold {
+    None => return resp
+    Some(c) => c
+  }
+  if c.status_override is None &&
+    c.header_ops is None &&
+    c.pending_cookies is None {
     return resp
   }
-  let status = match self.status_override {
+  let status = match c.status_override {
     Some(code) => code
     None => resp.status
   }
-  let headers = match self.header_ops {
+  let headers = match c.header_ops {
     None => resp.headers
     Some(ops) if ops.is_empty() => resp.headers
     Some(ops) => {
@@ -1065,7 +1171,7 @@ fn Context::apply_recovered_error_metadata(
       merged
     }
   }
-  let cookies = match self.pending_cookies {
+  let cookies = match c.pending_cookies {
     None => resp.cookies
     Some(pending) if pending.is_empty() => resp.cookies
     Some(pending) => {
