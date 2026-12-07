@@ -316,6 +316,9 @@ pub(open) trait KvStore {
     value : StringView,
     ttl_sec? : Int32,
   ) -> Bool raise RuntimeError = _
+  /// Atomic compare-and-delete (`GET == expected -> DEL`). Returns `true` iff the key existed with
+  /// `expected` value and was removed by this call (prevents lock-release fencing races).
+  async fn delete_if_equals(Self, key : StringView, expected : StringView) -> Bool raise RuntimeError = _
 }
 
 ///|
@@ -326,6 +329,17 @@ impl KvStore with fn put_if_absent(self, key, value, ttl_sec?) -> Bool raise Run
       self.put(key, value, ttl_sec?)
       true
     }
+  }
+}
+
+///|
+impl KvStore with fn delete_if_equals(self, key, expected) -> Bool raise RuntimeError {
+  match self.get(key) {
+    Some(cur) if cur == expected.to_owned() => {
+      self.delete(key)
+      true
+    }
+    _ => false
   }
 }
 
@@ -762,6 +776,33 @@ pub impl KvStore for MemoryKv with fn put_if_absent(self, key, value, ttl_sec?) 
 pub impl KvStore for MemoryKv with fn delete(self, key) -> Unit raise RuntimeError {
   @async.pause()
   self.data.remove(key.to_owned())
+}
+
+///|
+pub impl KvStore for MemoryKv with fn delete_if_equals(self, key, expected) -> Bool raise RuntimeError {
+  // Compare and remove synchronously BEFORE @async.pause() so concurrent coroutines are strictly atomic
+  let now_ms = self.clock.now_ms()
+  let k = key.to_owned()
+  let expected_str = expected.to_owned()
+  let deleted = match self.data.get(k) {
+    Some((val, exp_opt, _)) =>
+      match exp_opt {
+        Some(exp) if now_ms >= exp => {
+          self.data.remove(k)
+          false
+        }
+        _ =>
+          if val == expected_str {
+            self.data.remove(k)
+            true
+          } else {
+            false
+          }
+      }
+    None => false
+  }
+  @async.pause()
+  deleted
 }
 
 ///|

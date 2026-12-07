@@ -83,12 +83,43 @@ pub impl @runtime.KvStore for RedisKvStore with fn put_if_absent(
 }
 
 ///|
+let redis_delete_if_equals_lua : String =
+  #|if redis.call('GET', KEYS[1]) == ARGV[1] then
+  #|  return redis.call('DEL', KEYS[1])
+  #|else
+  #|  return 0
+  #|end
+
+///|
 pub impl @runtime.KvStore for RedisKvStore with fn delete(self, key) -> Unit raise @runtime.RuntimeError {
   ignore(
     self.client.del([self.scoped_key(key)]) catch {
       err => raise map_redis_to_runtime_err(err)
     },
   )
+}
+
+///|
+/// Atomic Redis compare-and-delete via Lua (`GET == ARGV[1] -> DEL`) for fenced lock release.
+pub impl @runtime.KvStore for RedisKvStore with fn delete_if_equals(
+  self,
+  key,
+  expected,
+) -> Bool raise @runtime.RuntimeError {
+  let scoped = self.scoped_key(key)
+  let resp = self.client.send_command([
+    @utf8.encode("EVAL"),
+    @utf8.encode(redis_delete_if_equals_lua),
+    @utf8.encode("1"),
+    @utf8.encode(scoped),
+    @utf8.encode(expected),
+  ]) catch {
+    err => raise map_redis_to_runtime_err(err)
+  }
+  match resp {
+    @resp.RespValue::Integer(n) => n > 0L
+    _ => false
+  }
 }
 
 ///|

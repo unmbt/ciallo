@@ -80,8 +80,19 @@ extern "js" fn js_ws_on_close(
   #| }
 
 ///|
-extern "js" fn js_make_ws_upgrade_response(client : JsWebSocket) -> JsResponse =
-  #| (client) => new Response(null, { status: 101, webSocket: client })
+extern "js" fn js_make_ws_upgrade_response(
+  client : JsWebSocket,
+  flat_headers : FixedArray[String],
+) -> JsResponse =
+  #| (client, flat) => {
+  #|   const headers = new Headers();
+  #|   for (let i = 0; i + 1 < flat.length; i += 2) {
+  #|     const kl = String(flat[i]).toLowerCase();
+  #|     if (kl === "upgrade" || kl === "connection" || kl === "sec-websocket-accept" || kl === "content-length" || kl === "transfer-encoding") continue;
+  #|     headers.append(flat[i], flat[i + 1]);
+  #|   }
+  #|   return new Response(null, { status: 101, webSocket: client, headers });
+  #| }
 
 ///|
 /// Async `@runtime.WsPeer` adapter wrapping any JS WebSocket object (Cloudflare `WebSocketPair`,
@@ -203,9 +214,14 @@ pub extend JsWsPeer with @runtime.WsPeer::{recv, send, close}
 ///|
 extern "js" fn js_make_internal_ws_handoff_response(
   on_upgrade : (JsWebSocket) -> @js_async.Promise[Unit],
+  flat_headers : FixedArray[String],
 ) -> JsResponse =
-  #| (onUpgrade) => {
-  #|   const resp = new Response(null, { status: 200 });
+  #| (onUpgrade, flat) => {
+  #|   const headers = new Headers();
+  #|   for (let i = 0; i + 1 < flat.length; i += 2) {
+  #|     headers.append(flat[i], flat[i + 1]);
+  #|   }
+  #|   const resp = new Response(null, { status: 200, headers });
   #|   resp.__cialloWsUpgrade = onUpgrade;
   #|   return resp;
   #| }
@@ -304,7 +320,7 @@ pub fn to_fetch_handler_with_ws(
               )
             })
             (ws_handler.on_open)(session)
-            js_make_ws_upgrade_response(client)
+            js_make_ws_upgrade_response(client, FixedArray::make(0, ""))
           })
         None => ()
       }

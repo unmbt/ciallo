@@ -203,16 +203,65 @@ fn last_segment_has_extension(path : String) -> Bool {
 }
 
 ///|
+fn accept_media_type_positive(raw : String, target : String) -> Bool {
+  for entry in raw.split(",") {
+    let trimmed = entry.trim()
+    if trimmed.is_empty() {
+      continue
+    }
+    let mut media = ""
+    let mut q_positive = true
+    let mut first = true
+    for part in trimmed.split(";") {
+      let p = part.trim()
+      if first {
+        media = p.to_lower().to_owned()
+        first = false
+      } else if p.has_prefix("q=") || p.has_prefix("Q=") {
+        let q_str = p[2:].trim().to_owned()
+        let q = @string.parse_double(q_str) catch { _ => -1.0 }
+        if q.is_nan() || q <= 0.0 {
+          q_positive = false
+        }
+      }
+    }
+    if media == target && q_positive {
+      return true
+    }
+  }
+  false
+}
+
+///|
 fn accepts_html_fallback(req : @http.Request) -> Bool {
   match req.headers.get("accept") {
-    None => true
-    Some(raw) => {
-      let lower = raw.to_lower()
-      lower.is_empty() ||
-      lower.contains("text/html") ||
-      lower.contains("*/*") ||
-      lower.contains("text/*")
+    None => false
+    Some(raw) =>
+      accept_media_type_positive(raw, "text/html") ||
+      accept_media_type_positive(raw, "application/xhtml+xml")
+  }
+}
+
+///|
+fn path_has_dot_dot_segment(s : String) -> Bool {
+  for slash_seg in s.split("/") {
+    for seg in slash_seg.split("\\") {
+      if seg == ".." {
+        return true
+      }
     }
+  }
+  false
+}
+
+///|
+fn has_dot_dot_traversal(raw_path : String) -> Bool {
+  if path_has_dot_dot_segment(raw_path) {
+    return true
+  }
+  match (Some(@url.percent_decode(raw_path[:])) catch { _ => None }) {
+    Some(decoded) => path_has_dot_dot_segment(decoded)
+    None => false
   }
 }
 
@@ -226,7 +275,13 @@ pub async fn serve_static_request(
   source : &AssetSource,
   options~ : StaticOptions = StaticOptions::StaticOptions(),
 ) -> @http.Response? {
-  serve_static_request_internal(req, source, options, include_fallback=true)
+  serve_static_request_internal(
+    req,
+    source,
+    options,
+    include_fallback=true,
+    strict_root_invalid_path=true,
+  )
 }
 
 ///|
@@ -235,6 +290,7 @@ async fn serve_static_request_internal(
   source : &AssetSource,
   options : StaticOptions,
   include_fallback~ : Bool,
+  strict_root_invalid_path~ : Bool,
 ) -> @http.Response? {
   if req.meth != @http.Method::Get && req.meth != @http.Method::Head {
     return None
@@ -248,7 +304,17 @@ async fn serve_static_request_internal(
   let normalized = match @vfs.safe_normalize_path(raw_path[:]) {
     Some(p) => p
     None =>
-      return Some(@http.Response::text("invalid static asset path", status=400))
+      if options.prefix == "/" &&
+        !strict_root_invalid_path &&
+        !has_dot_dot_traversal(raw_path) {
+        // Under root prefix "/", let non-traversal special encodings (e.g. %5C in API params)
+        // pass through to the application router instead of returning a premature 400.
+        return None
+      } else {
+        return Some(
+          @http.Response::text("invalid static asset path", status=400),
+        )
+      }
   }
   let rel_path = match strip_mount_prefix(normalized, options.prefix) {
     Some(r) => r
@@ -336,6 +402,7 @@ pub impl @core.CapabilityBundle for StaticBundle with fn install(self, app) -> U
         source,
         options,
         include_fallback=false,
+        strict_root_invalid_path=false,
       )
     }),
   )

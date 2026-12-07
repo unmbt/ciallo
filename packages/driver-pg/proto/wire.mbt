@@ -12,6 +12,10 @@ pub let pg_ssl_request_code : Int32 = 80877103 // (1234 << 16) | 5679
 pub let pg_cancel_request_code : Int32 = 80877102 // (1234 << 16) | 5678
 
 ///|
+/// Conservative PostgreSQL Wire v3 Int16 maximum parameter count for `Parse`/`Bind` messages.
+pub let pg_max_bind_params : Int32 = 32767
+
+///|
 #derive(Debug, Eq)
 pub(all) struct FieldDesc {
   name : String
@@ -246,7 +250,12 @@ pub fn encode_parse(
   stmt_name~ : String,
   sql~ : String,
   param_oids~ : Array[Int32] = [],
-) -> Bytes {
+) -> Bytes raise @codec.DataError {
+  if param_oids.length() > pg_max_bind_params {
+    raise @codec.DataError::ProtocolError(
+      "PostgreSQL Parse supports at most \{pg_max_bind_params} parameter OIDs, got \{param_oids.length()}",
+    )
+  }
   let body : Array[Byte] = []
   write_cstr(body, stmt_name)
   write_cstr(body, sql)
@@ -263,7 +272,12 @@ pub fn encode_bind(
   portal_name~ : String,
   stmt_name~ : String,
   params~ : Array[Bytes?],
-) -> Bytes {
+) -> Bytes raise @codec.DataError {
+  if params.length() > pg_max_bind_params {
+    raise @codec.DataError::ProtocolError(
+      "PostgreSQL Bind supports at most \{pg_max_bind_params} parameters, got \{params.length()}",
+    )
+  }
   let body : Array[Byte] = []
   write_cstr(body, portal_name)
   write_cstr(body, stmt_name)

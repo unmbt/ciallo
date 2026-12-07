@@ -353,3 +353,259 @@ async test "CircuitBreaker caps concurrent HalfOpen probes via half_open_max_cal
   assert_eq(rejected.val, 2)
   assert_eq(cb.state(), @ciallo_resilience.CircuitState::Closed)
 }
+
+///|
+async test "IdempotencyBundle fences distributed lock release with owner token after TTL expiry" {
+  let clock = @runtime.FixedClock::FixedClock(
+    start_micros=1_000_000L,
+    step_micros=0L,
+  )
+  let shared_kv = @runtime.MemoryKv::MemoryKv(clock~, max_entries=32)
+  let slow_gate = @async.Cond::Cond()
+  let slow_release = Ref(false)
+  let slow_entered = Ref(false)
+  let slow_entered_cond = @async.Cond::Cond()
+  let fast_entered = Ref(false)
+  let fast_entered_cond = @async.Cond::Cond()
+  let fast_gate = @async.Cond::Cond()
+  let fast_release = Ref(false)
+
+  // Node A (slow replica) acquires lock with lock_ttl_secs=1, pauses past TTL, then finishes with 500 (no cache write)
+  let node_a = @core.App::App(clock~)
+    .use_bundle(
+      @ciallo_resilience.IdempotencyBundle::IdempotencyBundle(
+        kv=shared_kv,
+        lock_ttl_secs=1,
+      ),
+    )
+    .post("/pay", _ctx => {
+      slow_entered.val = true
+      slow_entered_cond.broadcast()
+      while !slow_release.val {
+        slow_gate.wait()
+      }
+      @http.Response::text("transient-fail", status=500)
+    })
+
+  // Node B (new replica after TTL expiry) acquires lock for same key and holds it
+  let node_b = @core.App::App(clock~)
+    .use_bundle(
+      @ciallo_resilience.IdempotencyBundle::IdempotencyBundle(
+        kv=shared_kv,
+        lock_ttl_secs=10,
+      ),
+    )
+    .post("/pay", _ctx => {
+      fast_entered.val = true
+      fast_entered_cond.broadcast()
+      while !fast_release.val {
+        fast_gate.wait()
+      }
+      @http.Response::text("ok-b", status=201)
+    })
+
+  // Node C probes whether Node B's lock is still intact after Node A exits
+  let node_c = @core.App::App(clock~)
+    .use_bundle(
+      @ciallo_resilience.IdempotencyBundle::IdempotencyBundle(
+        kv=shared_kv,
+        lock_ttl_secs=10,
+      ),
+    )
+    .post("/pay", _ctx => @http.Response::text("should-not-run", status=201))
+
+  let req_make = () => {
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/pay",
+      headers=@http.Headers::Headers(entries=[("idempotency-key", "k-fence")]),
+      body=@http.Body::Text("{\"amt\":50}"),
+    )
+  }
+
+  let status_c = Ref(0)
+  @async.with_task_group(group => {
+    let ta = group.spawn(() => node_a.fetch(req_make()))
+    while !slow_entered.val {
+      slow_entered_cond.wait()
+    }
+    // Advance clock past Node A's 1s lock TTL so Node B legitimately acquires a new lock token
+    clock.advance(2_000_000L)
+    let tb = group.spawn(() => node_b.fetch(req_make()))
+    while !fast_entered.val {
+      fast_entered_cond.wait()
+    }
+    // Now let slow Node A exit and attempt lock release -> must NOT delete Node B's lock!
+    slow_release.val = true
+    slow_gate.broadcast()
+    assert_eq(ta.wait().status, 500)
+
+    // Probe from Node C must STILL get 409 IDEMPOTENCY_IN_FLIGHT because Node B still holds the lock
+    let rc = node_c.fetch(req_make())
+    status_c.val = rc.status
+
+    fast_release.val = true
+    fast_gate.broadcast()
+    assert_eq(tb.wait().status, 201)
+  })
+  assert_eq(status_c.val, 409)
+
+  // 2. Fenced lock release on `on_error` path (handler raises after TTL expiry) must NOT delete Node B's lock
+  let err_entered = Ref(false)
+  let err_entered_cond = @async.Cond::Cond()
+  let err_release = Ref(false)
+  let err_gate = @async.Cond::Cond()
+  let b2_entered = Ref(false)
+  let b2_entered_cond = @async.Cond::Cond()
+  let b2_release = Ref(false)
+  let b2_gate = @async.Cond::Cond()
+  let node_err = @core.App::App(clock~)
+    .use_bundle(
+      @ciallo_resilience.IdempotencyBundle::IdempotencyBundle(
+        kv=shared_kv,
+        lock_ttl_secs=1,
+      ),
+    )
+    .post("/pay-err", _ctx => {
+      err_entered.val = true
+      err_entered_cond.broadcast()
+      while !err_release.val {
+        err_gate.wait()
+      }
+      raise @core.HttpError::InternalError("boom", loc=None)
+    })
+  let node_b2 = @core.App::App(clock~)
+    .use_bundle(
+      @ciallo_resilience.IdempotencyBundle::IdempotencyBundle(
+        kv=shared_kv,
+        lock_ttl_secs=10,
+      ),
+    )
+    .post("/pay-err", _ctx => {
+      b2_entered.val = true
+      b2_entered_cond.broadcast()
+      while !b2_release.val {
+        b2_gate.wait()
+      }
+      @http.Response::text("ok-b2", status=201)
+    })
+  let node_c2 = @core.App::App(clock~)
+    .use_bundle(
+      @ciallo_resilience.IdempotencyBundle::IdempotencyBundle(
+        kv=shared_kv,
+        lock_ttl_secs=10,
+      ),
+    )
+    .post("/pay-err", _ctx => @http.Response::text("should-not-run", status=201))
+  let req_err = () => {
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/pay-err",
+      headers=@http.Headers::Headers(entries=[
+        ("idempotency-key", "k-fence-err"),
+      ]),
+      body=@http.Body::Text("{\"amt\":60}"),
+    )
+  }
+  let status_c2 = Ref(0)
+  @async.with_task_group(group => {
+    let ta = group.spawn(() => node_err.fetch(req_err()))
+    while !err_entered.val {
+      err_entered_cond.wait()
+    }
+    clock.advance(2_000_000L)
+    let tb = group.spawn(() => node_b2.fetch(req_err()))
+    while !b2_entered.val {
+      b2_entered_cond.wait()
+    }
+    err_release.val = true
+    err_gate.broadcast()
+    assert_eq(ta.wait().status, 500)
+    status_c2.val = node_c2.fetch(req_err()).status
+    b2_release.val = true
+    b2_gate.broadcast()
+    assert_eq(tb.wait().status, 201)
+  })
+  assert_eq(status_c2.val, 409)
+
+  // 3. Fenced lock release on `on_cleanup` path (cancellation after TTL expiry) must NOT delete Node B's lock
+  let cancel_entered = Ref(false)
+  let cancel_entered_cond = @async.Cond::Cond()
+  let b3_entered = Ref(false)
+  let b3_entered_cond = @async.Cond::Cond()
+  let b3_release = Ref(false)
+  let b3_gate = @async.Cond::Cond()
+  let node_cancel = @core.App::App(clock~)
+    .use_bundle(
+      @ciallo_resilience.IdempotencyBundle::IdempotencyBundle(
+        kv=shared_kv,
+        lock_ttl_secs=1,
+      ),
+    )
+    .post("/pay-cancel", _ctx => {
+      cancel_entered.val = true
+      cancel_entered_cond.broadcast()
+      @async.sleep(30_000)
+      @http.Response::text("never", status=201)
+    })
+  let node_b3 = @core.App::App(clock~)
+    .use_bundle(
+      @ciallo_resilience.IdempotencyBundle::IdempotencyBundle(
+        kv=shared_kv,
+        lock_ttl_secs=10,
+      ),
+    )
+    .post("/pay-cancel", _ctx => {
+      b3_entered.val = true
+      b3_entered_cond.broadcast()
+      while !b3_release.val {
+        b3_gate.wait()
+      }
+      @http.Response::text("ok-b3", status=201)
+    })
+  let node_c3 = @core.App::App(clock~)
+    .use_bundle(
+      @ciallo_resilience.IdempotencyBundle::IdempotencyBundle(
+        kv=shared_kv,
+        lock_ttl_secs=10,
+      ),
+    )
+    .post("/pay-cancel", _ctx => {
+      @http.Response::text("should-not-run", status=201)
+    })
+  let req_cancel = () => {
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/pay-cancel",
+      headers=@http.Headers::Headers(entries=[
+        ("idempotency-key", "k-fence-cancel"),
+      ]),
+      body=@http.Body::Text("{\"amt\":70}"),
+    )
+  }
+  let status_c3 = Ref(0)
+  @async.with_task_group(group => {
+    let exec_ctx = @runtime.ExecutionContext::ExecutionContext(schedule_fn=task => {
+      group.spawn_bg(allow_failure=true, task)
+    })
+    let ta = group.spawn(allow_failure=true, () => {
+      ignore(node_cancel.fetch(req_cancel(), exec_ctx~))
+    })
+    while !cancel_entered.val {
+      cancel_entered_cond.wait()
+    }
+    clock.advance(2_000_000L)
+    let tb = group.spawn(() => node_b3.fetch(req_cancel()))
+    while !b3_entered.val {
+      b3_entered_cond.wait()
+    }
+    ta.cancel()
+    // Allow scheduled wait_until cleanup task to run and attempt delete_if_equals
+    @async.sleep(20)
+    status_c3.val = node_c3.fetch(req_cancel()).status
+    b3_release.val = true
+    b3_gate.broadcast()
+    assert_eq(tb.wait().status, 201)
+  })
+  assert_eq(status_c3.val, 409)
+}

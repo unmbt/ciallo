@@ -466,3 +466,60 @@ async test "PgDriver::acquire_advisory_lock uses dedicated session, unlocks idem
     "0:SELECT pg_advisory_lock($1::bigint)", "0:SELECT pg_advisory_unlock($1::bigint)",
   ])
 }
+
+///|
+async test "PgDriver rejects > 32767 bind params before writing to wire and keeps connection healthy" {
+  let wire_writes = Ref(0)
+  let connector = @pg.PgConnector::PgConnector(open=_cfg => {
+    let step = Ref(0)
+    let t = @pg.MockPgTransport::MockPgTransport(responder=_frame => {
+      if step.val == 0 {
+        step.val = 1
+        return [
+          join_bytes([msg_auth_ok(), msg_backend_key(10, 20), msg_ready(b'I')]),
+        ]
+      }
+      wire_writes.val += 1
+      [
+        join_bytes([
+          msg_parse_complete(),
+          msg_row_desc_id_name(),
+          msg_bind_complete(),
+          msg_data_row(["1", "healthy"]),
+          msg_command_complete("SELECT 1"),
+          msg_ready(b'I'),
+        ]),
+      ]
+    })
+    t as &@pg.PgTransport
+  })
+  let driver = @pg.PgDriver::with_connector(
+    @pg.PgConfig::PgConfig(ssl_mode=@pg.SslMode::Disable),
+    connector,
+  )
+  defer @async.protect_from_cancel(() => driver.close())
+
+  // 1. Over-limit bind params fail with ProtocolError BEFORE writing anything to wire
+  let too_many : Array[@orm_schema.SqlValue] = Array::make(
+    32768,
+    @orm_schema.SqlValue::Null,
+  )
+  let rejected = try {
+    ignore(@driver.SqlDriver::query_rows(driver, "SELECT 1", too_many))
+    false
+  } catch {
+    @codec.DataError::ProtocolError(_) => true
+    _ => false
+  }
+  assert_true(rejected)
+  assert_eq(wire_writes.val, 0)
+
+  // 2. Subsequent normal query still succeeds on the synced connection
+  let rows = @driver.SqlDriver::query_rows(
+    driver,
+    "SELECT id, name FROM users",
+    [],
+  )
+  assert_eq(rows.length(), 1)
+  assert_eq(wire_writes.val, 1)
+}

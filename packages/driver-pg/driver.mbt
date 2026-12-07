@@ -305,6 +305,11 @@ pub async fn PgConnection::run_extended(
       "PostgreSQL connection wire protocol is desynchronized",
     )
   }
+  if params.length() > @proto.pg_max_bind_params {
+    raise @codec.DataError::ProtocolError(
+      "PostgreSQL extended query supports at most \{@proto.pg_max_bind_params} bind parameters, got \{params.length()}",
+    )
+  }
   let encoded_params : Array[Bytes?] = params.map(@proto.encode_sql_param)
   let use_cache = self.stmt_cache.max_entries > 0
   let stmt_sql = if use_cache {

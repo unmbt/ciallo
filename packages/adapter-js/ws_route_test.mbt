@@ -71,3 +71,128 @@ async test "App::ws upgrades over Node/Bun serve() with route params and auth gu
   inspect(msgs[0], content="welcome:general")
   inspect(msgs[1], content="general->hello-ws")
 }
+
+///|
+extern "js" fn js_raw_ws_probe(
+  port : Int32,
+  path : String,
+  send_invalid_utf8 : Bool,
+) -> @js_async.Promise[String] =
+  #| async (port, path, sendInvalidUtf8) => {
+  #|   const net = await import("node:net");
+  #|   return await new Promise((resolve, reject) => {
+  #|     const sock = net.createConnection({ host: "127.0.0.1", port });
+  #|     const timer = setTimeout(() => {
+  #|       try { sock.destroy(); } catch (_) {}
+  #|       reject(new Error("raw ws probe timeout"));
+  #|     }, 5000);
+  #|     let raw = Buffer.alloc(0);
+  #|     let upgraded = false;
+  #|     let hdrText = "";
+  #|     const finish = (res) => {
+  #|       clearTimeout(timer);
+  #|       try { sock.destroy(); } catch (_) {}
+  #|       resolve(res);
+  #|     };
+  #|     sock.on("connect", () => {
+  #|       sock.write(
+  #|         `GET ${path} HTTP/1.1\r\n` +
+  #|         `Host: 127.0.0.1:${port}\r\n` +
+  #|         `Upgrade: websocket\r\n` +
+  #|         `Connection: Upgrade\r\n` +
+  #|         `Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n` +
+  #|         `Sec-WebSocket-Version: 13\r\n\r\n`
+  #|       );
+  #|     });
+  #|     sock.on("data", (chunk) => {
+  #|       raw = Buffer.concat([raw, chunk]);
+  #|       if (!upgraded) {
+  #|         const sep = raw.indexOf("\r\n\r\n");
+  #|         if (sep < 0) return;
+  #|         hdrText = raw.subarray(0, sep).toString("utf8");
+  #|         raw = raw.subarray(sep + 4);
+  #|         if (!hdrText.startsWith("HTTP/1.1 101")) {
+  #|           finish(hdrText);
+  #|           return;
+  #|         }
+  #|         upgraded = true;
+  #|         if (!sendInvalidUtf8) {
+  #|           finish(hdrText);
+  #|           return;
+  #|         }
+  #|         // Send masked RFC 6455 text frame (FIN=1, opcode=0x1, mask=1, len=2) with invalid UTF-8 [0xFF, 0xFE]
+  #|         const mask = [0x11, 0x22, 0x33, 0x44];
+  #|         const bad = [0xff ^ mask[0], 0xfe ^ mask[1]];
+  #|         sock.write(Buffer.from([0x81, 0x82, ...mask, ...bad]));
+  #|       }
+  #|       if (upgraded && sendInvalidUtf8 && raw.length >= 4) {
+  #|         // Parse server frames looking for Close (0x8)
+  #|         let pos = 0;
+  #|         while (pos + 2 <= raw.length) {
+  #|           const op = raw[pos] & 0x0f;
+  #|           let len = raw[pos + 1] & 0x7f;
+  #|           let hlen = 2;
+  #|           if (len === 126) {
+  #|             if (pos + 4 > raw.length) break;
+  #|             len = (raw[pos + 2] << 8) | raw[pos + 3];
+  #|             hlen = 4;
+  #|           }
+  #|           if (pos + hlen + len > raw.length) break;
+  #|           if (op === 0x8 && len >= 2) {
+  #|             const closeCode = (raw[pos + hlen] << 8) | raw[pos + hlen + 1];
+  #|             finish(`CLOSE:${closeCode}`);
+  #|             return;
+  #|           }
+  #|           pos += hlen + len;
+  #|         }
+  #|       }
+  #|     });
+  #|     sock.on("error", (err) => { clearTimeout(timer); reject(err); });
+  #|   });
+  #| }
+
+///|
+async test "Node/Bun WS upgrade preserves 101 & rejection headers/Set-Cookie and rejects invalid UTF-8 with 1007" {
+  let app = @core.App::App()
+    .on_before_handle(ctx => {
+      if ctx.query("auth") != Some("ok") {
+        let rej = @core.HttpError::Unauthorized("missing token", loc=None).to_response(
+          trace_id=ctx.trace_id(),
+        )
+        rej.headers.set("www-authenticate", "Bearer realm=\"ws\"")
+        rej.headers.set("retry-after", "30")
+        return Some(rej)
+      }
+      ctx.set_header("x-ws-guard", "passed")
+      ctx.set_cookie(
+        @http.Cookie::Cookie(
+          "ws_sid",
+          "abc123",
+          options=@http.CookieOptions::CookieOptions(http_only=true),
+        ),
+      )
+      None
+    })
+    .ws("/secure", (_ctx, peer) => ignore(peer.recv() catch { _ => None }))
+
+  let srv = @ciallo_js.serve(app, host="127.0.0.1", port=0)
+  defer @async.protect_from_cancel(() => srv.close())
+
+  // 1. Rejected upgrade preserves WWW-Authenticate and Retry-After headers
+  let rej_hdrs = js_raw_ws_probe(srv.port(), "/secure", false).wait().to_lower()
+  assert_true(rej_hdrs.contains("401"))
+  assert_true(rej_hdrs.contains("www-authenticate: bearer realm=\"ws\""))
+  assert_true(rej_hdrs.contains("retry-after: 30"))
+
+  // 2. Successful 101 upgrade preserves custom pipeline header and Set-Cookie
+  let ok_hdrs = js_raw_ws_probe(srv.port(), "/secure?auth=ok", false)
+    .wait()
+    .to_lower()
+  assert_true(ok_hdrs.contains("101"))
+  assert_true(ok_hdrs.contains("x-ws-guard: passed"))
+  assert_true(ok_hdrs.contains("set-cookie: ws_sid=abc123"))
+
+  // 3. Invalid UTF-8 text frame closes with RFC 6455 status 1007
+  let close_res = js_raw_ws_probe(srv.port(), "/secure?auth=ok", true).wait()
+  assert_eq(close_res, "CLOSE:1007")
+}

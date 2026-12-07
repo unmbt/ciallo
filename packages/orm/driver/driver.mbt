@@ -40,7 +40,8 @@ impl SqlDriver with fn run_background(_self) -> Unit {
 impl SqlDriver with fn max_bind_params(self) -> Int32 {
   match self.dialect() {
     @dialect.DialectKind::Sqlite => 32766
-    @dialect.DialectKind::Postgres | @dialect.DialectKind::MySql => 65535
+    @dialect.DialectKind::Postgres => 32767
+    @dialect.DialectKind::MySql => 65535
   }
 }
 
@@ -181,7 +182,8 @@ impl SqlTx with fn is_buffered_batch(_self) -> Bool {
 impl SqlTx with fn max_bind_params(self) -> Int32 {
   match self.dialect() {
     @dialect.DialectKind::Sqlite => 32766
-    @dialect.DialectKind::Postgres | @dialect.DialectKind::MySql => 65535
+    @dialect.DialectKind::Postgres => 32767
+    @dialect.DialectKind::MySql => 65535
   }
 }
 
@@ -214,7 +216,8 @@ pub(open) trait SqlExecutor {
 impl SqlExecutor with fn max_bind_params(self) -> Int32 {
   match self.dialect() {
     @dialect.DialectKind::Sqlite => 32766
-    @dialect.DialectKind::Postgres | @dialect.DialectKind::MySql => 65535
+    @dialect.DialectKind::Postgres => 32767
+    @dialect.DialectKind::MySql => 65535
   }
 }
 

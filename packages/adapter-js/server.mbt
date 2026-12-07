@@ -91,7 +91,23 @@ extern "js" fn js_start_http_server(
   #|         trackPromise(respPromise);
   #|         const webResp = await respPromise;
   #|         if (webResp && typeof webResp.__cialloWsUpgrade === "function") {
-  #|           const ok = server.upgrade(req, { data: { onUpgrade: webResp.__cialloWsUpgrade } });
+  #|           const extraHeaders = new Headers();
+  #|           if (webResp.headers) {
+  #|             webResp.headers.forEach((v, k) => {
+  #|               const kl = k.toLowerCase();
+  #|               if (kl === "upgrade" || kl === "connection" || kl === "sec-websocket-accept" || kl === "content-length" || kl === "transfer-encoding" || kl === "set-cookie") return;
+  #|               extraHeaders.append(k, v);
+  #|             });
+  #|             if (typeof webResp.headers.getSetCookie === "function") {
+  #|               for (const c of webResp.headers.getSetCookie()) {
+  #|                 extraHeaders.append("set-cookie", c);
+  #|               }
+  #|             } else {
+  #|               const sc = webResp.headers.get("set-cookie");
+  #|               if (sc) extraHeaders.append("set-cookie", sc);
+  #|             }
+  #|           }
+  #|           const ok = server.upgrade(req, { data: { onUpgrade: webResp.__cialloWsUpgrade }, headers: extraHeaders });
   #|           if (ok) return undefined;
   #|           return new Response("WebSocket upgrade failed", { status: 400 });
   #|         }
@@ -256,6 +272,7 @@ extern "js" fn js_start_http_server(
   #|         }
   #|       },
   #|     };
+  #|     const utf8FatalDecoder = new TextDecoder("utf-8", { fatal: true });
   #|     let buf = new Uint8Array(0);
   #|     const appendBuf = (chunk) => {
   #|       const u8 = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
@@ -310,11 +327,20 @@ extern "js" fn js_start_http_server(
   #|         } else if (opcode === 0xA) {
   #|           // Pong received
   #|         } else if (opcode === 0x8) {
+  #|           if (payload.length === 1) {
+  #|             adapter.close(1002, "invalid_close_payload");
+  #|             return;
+  #|           }
   #|           let code = 1000;
   #|           let reason = "";
   #|           if (payload.length >= 2) {
   #|             code = (payload[0] << 8) | payload[1];
-  #|             reason = new TextDecoder().decode(payload.subarray(2));
+  #|             try {
+  #|               reason = utf8FatalDecoder.decode(payload.subarray(2));
+  #|             } catch (_) {
+  #|               adapter.close(1007, "invalid_utf8");
+  #|               return;
+  #|             }
   #|           }
   #|           try { if (!socket.destroyed) socket.write(encodeWsFrame(0x8, payload)); } catch (_) {}
   #|           try { socket.end(); } catch (_) {}
@@ -326,8 +352,18 @@ extern "js" fn js_start_http_server(
   #|             return;
   #|           }
   #|           if (fin) {
-  #|             if (opcode === 0x1) dispatchEvent({ t: "text", v: new TextDecoder().decode(payload) });
-  #|             else dispatchEvent({ t: "bin", v: payload });
+  #|             if (opcode === 0x1) {
+  #|               let txt;
+  #|               try {
+  #|                 txt = utf8FatalDecoder.decode(payload);
+  #|               } catch (_) {
+  #|                 adapter.close(1007, "invalid_utf8");
+  #|                 return;
+  #|               }
+  #|               dispatchEvent({ t: "text", v: txt });
+  #|             } else {
+  #|               dispatchEvent({ t: "bin", v: payload });
+  #|             }
   #|           } else {
   #|             fragOpcode = opcode;
   #|             fragChunks = [payload];
@@ -350,8 +386,18 @@ extern "js" fn js_start_http_server(
   #|             fragOpcode = 0;
   #|             fragChunks = [];
   #|             fragTotalLen = 0;
-  #|             if (op === 0x1) dispatchEvent({ t: "text", v: new TextDecoder().decode(full) });
-  #|             else dispatchEvent({ t: "bin", v: full });
+  #|             if (op === 0x1) {
+  #|               let txt;
+  #|               try {
+  #|                 txt = utf8FatalDecoder.decode(full);
+  #|               } catch (_) {
+  #|                 adapter.close(1007, "invalid_utf8");
+  #|                 return;
+  #|               }
+  #|               dispatchEvent({ t: "text", v: txt });
+  #|             } else {
+  #|               dispatchEvent({ t: "bin", v: full });
+  #|             }
   #|           }
   #|         } else {
   #|           adapter.close(1002, "unsupported_opcode");
@@ -515,6 +561,25 @@ extern "js" fn js_start_http_server(
   #|         const remoteAddr = nodeReq.socket && nodeReq.socket.remoteAddress ? String(nodeReq.socket.remoteAddress) : "";
   #|         if (remoteAddr) webReq.__cialloRemoteAddr = remoteAddr;
   #|         const webResp = await handler(webReq, getEnv(), makeExecCtx());
+  #|         const sanitizeHdr = (s) => String(s).replace(/[\r\n]+/g, " ");
+  #|         const serializeRespHeaders = (resp, skipSet) => {
+  #|           let out = "";
+  #|           if (!resp || !resp.headers) return out;
+  #|           resp.headers.forEach((v, k) => {
+  #|             const kl = String(k).toLowerCase();
+  #|             if (skipSet.has(kl) || kl === "set-cookie") return;
+  #|             out += `${sanitizeHdr(k)}: ${sanitizeHdr(v)}\r\n`;
+  #|           });
+  #|           if (typeof resp.headers.getSetCookie === "function") {
+  #|             for (const c of resp.headers.getSetCookie()) {
+  #|               out += `Set-Cookie: ${sanitizeHdr(c)}\r\n`;
+  #|             }
+  #|           } else {
+  #|             const sc = resp.headers.get("set-cookie");
+  #|             if (sc) out += `Set-Cookie: ${sanitizeHdr(sc)}\r\n`;
+  #|           }
+  #|           return out;
+  #|         };
   #|         if (webResp && typeof webResp.__cialloWsUpgrade === "function") {
   #|           const key = nodeReq.headers["sec-websocket-key"];
   #|           if (!key) {
@@ -526,22 +591,36 @@ extern "js" fn js_start_http_server(
   #|             .createHash("sha1")
   #|             .update(String(key).trim() + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
   #|             .digest("base64");
+  #|           const extra101 = serializeRespHeaders(
+  #|             webResp,
+  #|             new Set(["upgrade", "connection", "sec-websocket-accept", "content-length", "transfer-encoding"])
+  #|           );
   #|           socket.write(
   #|             "HTTP/1.1 101 Switching Protocols\r\n" +
   #|             "Upgrade: websocket\r\n" +
   #|             "Connection: Upgrade\r\n" +
-  #|             `Sec-WebSocket-Accept: ${accept}\r\n\r\n`
+  #|             `Sec-WebSocket-Accept: ${accept}\r\n` +
+  #|             extra101 +
+  #|             "\r\n"
   #|           );
   #|           attachNodeWsSocket(socket, head, webResp.__cialloWsUpgrade);
   #|         } else {
-  #|           const body = webResp ? await webResp.text() : "";
+  #|           const bodyBuf = webResp ? new Uint8Array(await webResp.arrayBuffer()) : new Uint8Array(0);
   #|           const st = webResp ? webResp.status : 404;
-  #|           const ct = (webResp && webResp.headers.get("content-type")) || "application/problem+json";
-  #|           const bodyBuf = new TextEncoder().encode(body);
-  #|           socket.write(
-  #|             `HTTP/1.1 ${st} Error\r\nContent-Type: ${ct}\r\nContent-Length: ${bodyBuf.length}\r\nConnection: close\r\n\r\n`
+  #|           const reason = (webResp && webResp.statusText) ? sanitizeHdr(webResp.statusText) : "Error";
+  #|           let errHdrs = serializeRespHeaders(
+  #|             webResp,
+  #|             new Set(["content-length", "transfer-encoding", "connection"])
   #|           );
-  #|           socket.write(bodyBuf);
+  #|           if (!webResp || !webResp.headers || !webResp.headers.has("content-type")) {
+  #|             errHdrs += "Content-Type: application/problem+json\r\n";
+  #|           }
+  #|           socket.write(
+  #|             `HTTP/1.1 ${st} ${reason}\r\n` +
+  #|             errHdrs +
+  #|             `Content-Length: ${bodyBuf.length}\r\nConnection: close\r\n\r\n`
+  #|           );
+  #|           if (bodyBuf.length > 0) socket.write(bodyBuf);
   #|           socket.end();
   #|         }
   #|       } catch (_) {

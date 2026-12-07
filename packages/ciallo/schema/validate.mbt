@@ -1085,9 +1085,25 @@ pub fn normalize_json(value : Json, schema : SchemaNode) -> Json {
         Object(map) => {
           let merged : Map[String, Json] = Map([])
           let any_open : Ref[Bool] = { val: false, }
-          normalize_schema_all_of_members(map, schemas, merged, any_open, 0)
-          if any_open.val {
-            map.each((k, v) => if !merged.contains(k) { merged[k] = v })
+          let record_values : Array[SchemaNode] = []
+          let concrete_keys : Map[String, Bool] = Map([])
+          let any_field_keys : Map[String, Bool] = Map([])
+          normalize_schema_all_of_members(
+            map, schemas, merged, any_open, record_values, concrete_keys, any_field_keys,
+            0,
+          )
+          for k, v in map {
+            if !concrete_keys.contains(k) {
+              if !record_values.is_empty() {
+                let mut cur = v
+                for rec_schema in record_values {
+                  cur = normalize_json(cur, rec_schema)
+                }
+                merged[k] = cur
+              } else if any_open.val || any_field_keys.contains(k) {
+                merged[k] = v
+              }
+            }
           }
           Json::object(merged)
         }
@@ -1098,11 +1114,26 @@ pub fn normalize_json(value : Json, schema : SchemaNode) -> Json {
 }
 
 ///|
+fn is_schema_any_like(node : SchemaNode, depth : Int32) -> Bool {
+  if depth > 32 {
+    return true
+  }
+  match node {
+    SchemaNode::Any => true
+    SchemaNode::Ref(r) => is_schema_any_like(r.resolve(), depth + 1)
+    _ => false
+  }
+}
+
+///|
 fn normalize_schema_all_of_members(
   map : Map[String, Json],
   schemas : Array[SchemaNode],
   merged : Map[String, Json],
   any_open : Ref[Bool],
+  record_values : Array[SchemaNode],
+  concrete_keys : Map[String, Bool],
+  any_field_keys : Map[String, Bool],
   depth : Int32,
 ) -> Unit {
   if depth > 32 {
@@ -1116,6 +1147,9 @@ fn normalize_schema_all_of_members(
           [r.resolve()],
           merged,
           any_open,
+          record_values,
+          concrete_keys,
+          any_field_keys,
           depth + 1,
         )
       AllOf(schemas=nested, ..) =>
@@ -1124,6 +1158,9 @@ fn normalize_schema_all_of_members(
           nested,
           merged,
           any_open,
+          record_values,
+          concrete_keys,
+          any_field_keys,
           depth + 1,
         )
       SchemaNode::Object(fields~, additional_properties~, ..) => {
@@ -1132,12 +1169,23 @@ fn normalize_schema_all_of_members(
         }
         for f in fields {
           match map.get(f.name) {
-            Some(v) => merged[f.name] = normalize_json(v, f.schema)
+            Some(v) =>
+              if is_schema_any_like(f.schema, 0) {
+                any_field_keys[f.name] = true
+              } else {
+                let base = match merged.get(f.name) {
+                  Some(prev) => prev
+                  None => v
+                }
+                merged[f.name] = normalize_json(base, f.schema)
+                concrete_keys[f.name] = true
+              }
             None => ()
           }
         }
       }
-      SchemaNode::Any | SchemaNode::Record(..) => any_open.val = true
+      SchemaNode::Any => any_open.val = true
+      SchemaNode::Record(value=val_schema, ..) => record_values.push(val_schema)
       _ => ()
     }
   }

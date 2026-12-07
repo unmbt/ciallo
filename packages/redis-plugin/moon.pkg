@@ -1,15 +1,15 @@
 import {
   "moonbitlang/core/async",
+  "moonbitlang/core/encoding/utf8",
   "unmbt/webstd/http",
   "unmbt/ciallo/runtime",
   "unmbt/ciallo/core",
   "unmbt/ciallo-data/codec",
   "unmbt/ciallo-redis/client" @redis_client,
+  "unmbt/ciallo-redis/resp",
 }
 
 import {
-  "moonbitlang/core/encoding/utf8",
-  "unmbt/ciallo-redis/resp",
   "unmbt/ciallo-redis-plugin" @redis_plugin,
 } for "test"
 

@@ -431,3 +431,101 @@ async test "Diamond use_plugin deduplicates hooks, App::mount forwards buffered 
   assert_eq(mp_resp.status, 200)
   assert_true(mp_cleaned.val)
 }
+
+///|
+priv struct MountedDummyWsPeer {}
+
+///|
+impl @runtime.WsPeer for MountedDummyWsPeer with fn recv(_self) -> @http.WsMessage? {
+  None
+}
+
+///|
+impl @runtime.WsPeer for MountedDummyWsPeer with fn send(_self, _msg) -> Unit {
+  ()
+}
+
+///|
+impl @runtime.WsPeer for MountedDummyWsPeer with fn close(_self, code?, reason?) -> Unit {
+  ignore(code)
+  ignore(reason)
+}
+
+///|
+async test "App::mount shares locals/providers/trace_id, defers parent WS cleanups, and preserves parent 405" {
+  let db_key : @runtime.ContextKey[String] = @runtime.ContextKey::new("test.db")
+  let user_key : @runtime.ContextKey[String] = @runtime.ContextKey::new(
+    "test.user",
+  )
+  let parent_trace_id : Ref[String] = { val: "", }
+  let parent_span_id : Ref[String] = { val: "", }
+  let child_trace_id : Ref[String] = { val: "", }
+  let child_parent_span : Ref[String?] = { val: None, }
+  let cleanup_events : Array[String] = []
+
+  let child = @core.App::App()
+    .get("/info", ctx => {
+      let db = ctx.state(db_key)
+      let user = ctx.require(user_key)
+      let tc = ctx.trace_ctx()
+      child_trace_id.val = tc.trace_id
+      child_parent_span.val = tc.parent_span_id
+      @http.Response::text("\{db}:\{user}")
+    })
+    .ws("/chat", (ctx, _peer) => {
+      ctx.on_cleanup(() => cleanup_events.push("child-ws"))
+      cleanup_events.push("ws-running")
+    })
+
+  let parent = @core.App::App()
+    .provide(db_key, "pg-main")
+    .on_before_handle(scope=Global, ctx => {
+      ctx.set(user_key, "alice")
+      let tc = ctx.trace_ctx()
+      parent_trace_id.val = tc.trace_id
+      parent_span_id.val = tc.span_id
+      ctx.on_cleanup(() => cleanup_events.push("parent-cleanup"))
+      None
+    })
+    .get("/api/health", _ctx => @http.Response::text("healthy"))
+    .mount("/api", child)
+
+  // 1. Mounted child inherits parent providers, locals, and trace_id (with child span)
+  let r_info = parent.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/api/info"),
+  )
+  assert_eq(r_info.status, 200)
+  assert_eq(r_info.body.read_all_text(), "pg-main:alice")
+  assert_true(!parent_trace_id.val.is_empty())
+  assert_eq(child_trace_id.val, parent_trace_id.val)
+  assert_eq(child_parent_span.val, Some(parent_span_id.val))
+
+  // 2. Parent exact route /api/health returns 405 on POST instead of falling into child 404
+  let r_405 = parent.fetch(
+    @http.Request::Request(meth=@http.Method::Post, url="/api/health"),
+  )
+  assert_eq(r_405.status, 405)
+
+  // 3. Mounted child App::ws defers parent on_cleanup until after WS session completes
+  cleanup_events.clear()
+  let slot = @runtime.WsUpgradeSlot::WsUpgradeSlot()
+  let env = @runtime.EnvBuilder::EnvBuilder()
+    .bind(@runtime.ws_upgrade_slot_key, slot)
+    .build()
+  let ws_hdrs = @http.Headers::Headers()
+  ws_hdrs.set("upgrade", "websocket")
+  let r_ws = parent.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="/api/chat",
+      headers=ws_hdrs,
+    ),
+    env~,
+  )
+  assert_eq(r_ws.status, 101)
+  // Parent cleanup must NOT have fired yet before WS session runs
+  assert_eq(cleanup_events.length(), 0)
+  guard slot.take() is Some(ws_cb) else { fail("expected ws callback in slot") }
+  ws_cb((MountedDummyWsPeer::{ } : MountedDummyWsPeer) as &@runtime.WsPeer)
+  assert_eq(cleanup_events, ["ws-running", "child-ws", "parent-cleanup"])
+}

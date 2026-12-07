@@ -444,6 +444,7 @@ pub async fn MultipartReader::next_part(
   // Preamble phase: locate the first boundary
   if self.state is Preamble {
     let mut discarded = 0
+    let mut preamble_at_line_start = true
     let dlen = self.delim.length()
     for ;; {
       let mut scan = 0
@@ -454,7 +455,11 @@ pub async fn MultipartReader::next_part(
         match self.find_sub_in_buf(self.delim, scan) {
           None => break
           Some(idx) => {
-            let valid_start = idx == 0 || self.buf[self.pos + idx - 1] == b'\n'
+            let valid_start = if idx == 0 {
+              preamble_at_line_start
+            } else {
+              self.buf[self.pos + idx - 1] == b'\n'
+            }
             if !valid_start {
               scan = idx + 1
               continue
@@ -500,6 +505,7 @@ pub async fn MultipartReader::next_part(
       }
       if !need_more && self.avail() > dlen + 2 {
         let drop_n = self.avail() - (dlen + 2)
+        preamble_at_line_start = self.buf[self.pos + drop_n - 1] == b'\n'
         self.pos += drop_n
         discarded += drop_n
         if self.limits.max_preamble_bytes > 0 &&

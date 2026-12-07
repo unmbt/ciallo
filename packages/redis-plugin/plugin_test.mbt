@@ -40,6 +40,16 @@ impl @redis_client.RedisTransport for PluginMockTransport with fn send_raw(
         } else if !parts.is_empty() && parts[0] == "DEL" && parts.length() >= 2 {
           self.kv.remove(parts[1])
           self.outbox.push(@resp.RespValue::Integer(1L))
+        } else if !parts.is_empty() && parts[0] == "EVAL" && parts.length() >= 5 {
+          let key = parts[3]
+          let expected = parts[4]
+          match self.kv.get(key) {
+            Some(cur) if cur == expected => {
+              self.kv.remove(key)
+              self.outbox.push(@resp.RespValue::Integer(1L))
+            }
+            _ => self.outbox.push(@resp.RespValue::Integer(0L))
+          }
         } else {
           self.outbox.push(@resp.RespValue::SimpleString("OK"))
         }
@@ -84,9 +94,10 @@ async test "RedisKvStore and CapabilityBundle integrate cleanly with ciallo App"
       let kv = ctx.state(@redis_plugin.kv_key)
       kv.put("hello", "world", ttl_sec=60)
       let v = kv.get("hello").unwrap_or("missing")
-      kv.delete("hello")
+      let wrong_del = kv.delete_if_equals("hello", "other")
+      let right_del = kv.delete_if_equals("hello", "world")
       let after = kv.get("hello").unwrap_or("deleted")
-      @http.Response::text("\{v}|\{after}")
+      @http.Response::text("\{v}|\{wrong_del}|\{right_del}|\{after}")
     })
 
   let req = @http.Request::Request(
@@ -97,7 +108,7 @@ async test "RedisKvStore and CapabilityBundle integrate cleanly with ciallo App"
   )
   let resp = app.fetch(req)
   assert_eq(resp.status, 200)
-  assert_eq(resp.body.read_all_text(), "world|deleted")
+  assert_eq(resp.body.read_all_text(), "world|false|true|deleted")
 
   let checks = app.health_checks()
   assert_eq(checks.length(), 1)

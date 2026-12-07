@@ -563,6 +563,10 @@ pub fn App::freeze(self : App) -> App {
       ignore(m.child.freeze())
       let mount_prefix = m.prefix
       let child_app = m.child
+      let premerged_providers = self.providers.clone()
+      ignore(
+        premerged_providers.merge_from(child_app.providers, allow_override=true),
+      )
       let dispatch_handler : Handler = ctx => {
         let stripped_path = strip_mount_prefix(ctx.req.url.path, mount_prefix)
         let sub_url : @url.Url = { ..ctx.req.url, path: stripped_path, }
@@ -576,7 +580,41 @@ pub fn App::freeze(self : App) -> App {
           url: sub_url,
           body: sub_body,
         }
-        child_app.fetch(sub_req, env=ctx.env, exec_ctx=ctx.exec_ctx)
+        let effective_providers = if ctx.is_mounted_child {
+          let merged = ctx.providers.clone()
+          ignore(merged.merge_from(child_app.providers, allow_override=true))
+          merged
+        } else {
+          premerged_providers
+        }
+        let shared_locals = ctx.ensure_locals()
+        let child_trace = ctx.trace_ctx().child_span(child_app.clock)
+        let (resp, child_ws_upgraded, child_cleanup_runner) = child_app.fetch_mounted(
+          sub_req,
+          env=ctx.env,
+          exec_ctx=ctx.exec_ctx,
+          providers=effective_providers,
+          shared_locals~,
+          inherited_trace_ctx=child_trace,
+        )
+        if child_ws_upgraded {
+          ctx.defer_cleanups_to_ws = true
+          // If parent fails after child returned 101, parent's defer will also reclaim child cleanups (idempotent).
+          ctx.on_cleanup(child_cleanup_runner)
+          match ctx.env.get_binding(@runtime.ws_upgrade_slot_key) {
+            Some(slot) =>
+              match slot.take() {
+                Some(child_ws_cb) =>
+                  slot.set(peer => {
+                    defer ctx.run_cleanups()
+                    child_ws_cb(peer)
+                  })
+                None => ()
+              }
+            None => ()
+          }
+        }
+        resp
       }
       let mount_plan = self.compile_route_plan(
         m.entry,

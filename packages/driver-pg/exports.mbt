@@ -26,4 +26,5 @@ pub using @proto {
   encode_terminate,
   map_pg_error,
   parse_command_complete_rows,
+  pg_max_bind_params,
 }

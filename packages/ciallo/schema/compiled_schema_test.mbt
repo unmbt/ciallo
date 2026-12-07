@@ -470,3 +470,82 @@ test "CompiledSchema precompiled coercion and compile_cached validate params, qu
     Json::object(Map([("id", Json::number(1.0))])),
   )
 }
+
+///|
+test "AllOf + Record strips sensitive nested DTO fields on both compiled and uncompiled paths and preserves CoW" {
+  let child_dto = @schema.SchemaNode::object([
+    @schema.ObjectField::ObjectField(
+      "public_name",
+      @schema.SchemaNode::string(),
+    ),
+  ])
+  let base_obj = @schema.SchemaNode::object([
+    @schema.ObjectField::ObjectField("id", @schema.SchemaNode::integer()),
+  ])
+  let composed = @schema.SchemaNode::all_of([
+    base_obj,
+    @schema.SchemaNode::record(child_dto),
+  ])
+  let compiled = @schema.CompiledSchema::compile(composed)
+
+  // Dirty input: dynamic record entry contains undeclared sensitive field
+  let dirty = Json::object(
+    Map([
+      ("id", Json::number(1.0)),
+      (
+        "extra_user",
+        Json::object(
+          Map([
+            ("public_name", Json::string("alice")),
+            ("password_hash", Json::string("secret$hash")),
+          ]),
+        ),
+      ),
+    ]),
+  )
+  let expected = Json::object(
+    Map([
+      ("id", Json::number(1.0)),
+      (
+        "extra_user",
+        Json::object(Map([("public_name", Json::string("alice"))])),
+      ),
+    ]),
+  )
+  assert_eq(compiled.normalize(dirty), expected)
+  assert_eq(@schema.normalize_json(dirty, composed), expected)
+
+  // Clean input -> AllOf CoW fast path preserves physical identity (zero Map allocations)
+  let clean_child = Json::object(Map([("public_name", Json::string("bob"))]))
+  let clean = Json::object(
+    Map([("id", Json::number(2.0)), ("extra_user", clean_child)]),
+  )
+  let norm_clean = compiled.normalize(clean)
+  assert_true(physical_equal(norm_clean, clean))
+
+  // Pure AllOf([Object, Object]) clean object also preserves CoW physical identity
+  let merged_objs = @schema.SchemaNode::all_of([
+    @schema.SchemaNode::object([
+      @schema.ObjectField::ObjectField("id", @schema.SchemaNode::integer()),
+    ]),
+    @schema.SchemaNode::object([
+      @schema.ObjectField::ObjectField("name", @schema.SchemaNode::string()),
+    ]),
+  ])
+  let compiled_merged = @schema.CompiledSchema::compile(merged_objs)
+  let clean_merged = Json::object(
+    Map([("id", Json::number(9.0)), ("name", Json::string("ok"))]),
+  )
+  assert_true(
+    physical_equal(compiled_merged.normalize(clean_merged), clean_merged),
+  )
+  let dirty_merged = Json::object(
+    Map([
+      ("id", Json::number(9.0)),
+      ("name", Json::string("ok")),
+      ("secret", Json::string("drop")),
+    ]),
+  )
+  assert_eq(compiled_merged.normalize(dirty_merged), clean_merged)
+  assert_eq(@schema.normalize_json(dirty_merged, merged_objs), clean_merged)
+}

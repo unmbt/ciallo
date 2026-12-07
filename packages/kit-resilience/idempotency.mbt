@@ -2,6 +2,7 @@
 priv struct IdempotencyPending {
   store_key : String
   lock_key : String
+  owner_token : String
   fingerprint : String
   mut finished : Bool
   mut lock_acquired : Bool
@@ -128,8 +129,11 @@ pub struct IdempotencyBundle {
   header_name : String
   key_prefix : String
   ttl_secs : Int32
+  lock_ttl_secs : Int32
   scope_key_fn : (@core.Context) -> String
   in_flight : Map[String, @async.Cond]
+  priv instance_id : String
+  priv mut token_seq : Int64
 }
 
 ///|
@@ -138,9 +142,24 @@ pub fn IdempotencyBundle::IdempotencyBundle(
   header_name~ : String = "idempotency-key",
   key_prefix~ : String = "ciallo:idem:",
   ttl_secs~ : Int32 = 86400,
+  lock_ttl_secs~ : Int32 = 60,
   scope_key_fn~ : (@core.Context) -> String = default_idempotency_scope,
 ) -> IdempotencyBundle {
-  { kv, header_name, key_prefix, ttl_secs, scope_key_fn, in_flight: Map([]), }
+  {
+    kv,
+    header_name,
+    key_prefix,
+    ttl_secs,
+    lock_ttl_secs: if lock_ttl_secs > 0 {
+      lock_ttl_secs
+    } else {
+      60
+    },
+    scope_key_fn,
+    in_flight: Map([]),
+    instance_id: generate_lock_nonce(),
+    token_seq: 0L,
+  }
 }
 
 ///|
@@ -192,9 +211,13 @@ pub impl @core.CapabilityBundle for IdempotencyBundle with fn install(self, app)
       }
       let my_cond = @async.Cond::Cond()
       self.in_flight[store_key] = my_cond
+      self.token_seq += 1L
+      let attempt_nonce = generate_lock_nonce()
+      let owner_token = "\{self.instance_id}:\{self.token_seq}:\{attempt_nonce}"
       let pending : IdempotencyPending = {
         store_key,
         lock_key,
+        owner_token,
         fingerprint,
         finished: false,
         lock_acquired: false,
@@ -206,7 +229,7 @@ pub impl @core.CapabilityBundle for IdempotencyBundle with fn install(self, app)
           my_cond.broadcast()
         }
       }
-      // Guarantee local lock release AND schedule distributed lock cleanup on cancel/abort
+      // Guarantee local lock release AND schedule fenced distributed lock cleanup on cancel/abort
       ctx.on_cleanup(() => {
         let need_remote_release = pending.lock_acquired
         release_local_lock()
@@ -216,9 +239,11 @@ pub impl @core.CapabilityBundle for IdempotencyBundle with fn install(self, app)
           .exec_ctx()
           .wait_until(() => {
             @async.protect_from_cancel(() => {
-              self.kv.delete(lock_key) catch {
-                _ => ()
-              }
+              ignore(
+                self.kv.delete_if_equals(lock_key, owner_token) catch {
+                  _ => false
+                },
+              )
             }) catch {
               _ => ()
             }
@@ -247,14 +272,14 @@ pub impl @core.CapabilityBundle for IdempotencyBundle with fn install(self, app)
           }
         None => ()
       }
-      // KIT-02: Acquire distributed SET NX in-flight lock across replicas (fail closed on KV error)
-      let lock_ttl = if self.ttl_secs > 0 && self.ttl_secs < 60 {
+      // KIT-02 / SEC-05: Acquire distributed SET NX in-flight lock with unique owner token (fail closed on KV error)
+      let lock_ttl = if self.ttl_secs > 0 && self.ttl_secs < self.lock_ttl_secs {
         self.ttl_secs
       } else {
-        60
+        self.lock_ttl_secs
       }
       let claim_res : Result[Bool, @runtime.RuntimeError] = Ok(
-        self.kv.put_if_absent(lock_key, fingerprint, ttl_sec=lock_ttl),
+        self.kv.put_if_absent(lock_key, owner_token, ttl_sec=lock_ttl),
       ) catch {
         err => Err(err)
       }
@@ -361,9 +386,11 @@ pub impl @core.CapabilityBundle for IdempotencyBundle with fn install(self, app)
             }
             if pending.lock_acquired {
               pending.lock_acquired = false
-              self.kv.delete(pending.lock_key) catch {
-                _ => ()
-              }
+              ignore(
+                self.kv.delete_if_equals(pending.lock_key, pending.owner_token) catch {
+                  _ => false
+                },
+              )
             }
           }) catch {
             _ => ()
@@ -382,9 +409,11 @@ pub impl @core.CapabilityBundle for IdempotencyBundle with fn install(self, app)
           if pending.lock_acquired {
             pending.lock_acquired = false
             @async.protect_from_cancel(() => {
-              self.kv.delete(pending.lock_key) catch {
-                _ => ()
-              }
+              ignore(
+                self.kv.delete_if_equals(pending.lock_key, pending.owner_token) catch {
+                  _ => false
+                },
+              )
             }) catch {
               _ => ()
             }

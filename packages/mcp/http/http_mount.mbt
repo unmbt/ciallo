@@ -823,6 +823,16 @@ async fn dispatch_with_live_sse_or_json(
     let signaled = Ref(false)
     let cancel_bg : Ref[(() -> Unit)?] = Ref(None)
     let cancelled_early = Ref(false)
+    let mut handed_off_to_sse = false
+    let mut completed_json = false
+    defer (if !handed_off_to_sse && !completed_json {
+      cancelled_early.val = true
+      match cancel_bg.val {
+        Some(f) => f()
+        None => ()
+      }
+      sse_q.close(clear=true)
+    })
     exec_ctx.wait_until(() => {
       defer {
         if !signaled.val {
@@ -898,6 +908,7 @@ async fn dispatch_with_live_sse_or_json(
     }
     match outcome {
       CompletedJson(res) => {
+        completed_json = true
         let out_ver = if meth == "initialize" && res.era == McpEra::Legacy {
           extract_init_negotiated_ver(res.response, res.protocol_version)
         } else {
@@ -981,6 +992,7 @@ async fn dispatch_with_live_sse_or_json(
             sse_q.close(clear=true)
           },
         )
+        handed_off_to_sse = true
         @whttp.Response::sse(stream, status=200, headers=sse_headers)
       }
     }

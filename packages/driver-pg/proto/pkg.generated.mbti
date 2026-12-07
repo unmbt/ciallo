@@ -16,7 +16,7 @@ pub fn decode_sql_row(Array[FieldDesc], Array[Bytes?]) -> @schema.SqlRow raise @
 
 pub fn decode_sql_row_indexed(Array[FieldDesc], @schema.ColumnIndex, Array[Bytes?]) -> @schema.SqlRow raise @codec.DataError
 
-pub fn encode_bind(portal_name~ : String, stmt_name~ : String, params~ : Array[Bytes?]) -> Bytes
+pub fn encode_bind(portal_name~ : String, stmt_name~ : String, params~ : Array[Bytes?]) -> Bytes raise @codec.DataError
 
 pub fn encode_cancel_request(process_id~ : Int32, secret_key~ : Int32) -> Bytes
 
@@ -26,7 +26,7 @@ pub fn encode_describe(target~ : Byte, name~ : String) -> Bytes
 
 pub fn encode_execute(portal_name~ : String, max_rows? : Int32) -> Bytes
 
-pub fn encode_parse(stmt_name~ : String, sql~ : String, param_oids? : Array[Int32]) -> Bytes
+pub fn encode_parse(stmt_name~ : String, sql~ : String, param_oids? : Array[Int32]) -> Bytes raise @codec.DataError
 
 pub fn encode_password_message(StringView) -> Bytes
 
@@ -77,6 +77,8 @@ pub let oid_varchar : Int32
 pub fn parse_command_complete_rows(StringView) -> Int64
 
 pub let pg_cancel_request_code : Int32
+
+pub let pg_max_bind_params : Int32
 
 pub let pg_protocol_version : Int32
 

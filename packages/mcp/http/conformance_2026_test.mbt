@@ -1202,3 +1202,81 @@ async test "MCP audit security & protocol regressions: cursor overflow, origin s
   let disc_after = srv.handle_jsonrpc(modern_req(11, "server/discover"))
   assert_false(disc_after.unwrap().stringify().contains("\"tools\""))
 }
+
+///|
+async test "MCP auto-SSE handler cancels background tool when client aborts before first_signal" {
+  let tool_started = Ref(false)
+  let tool_started_cond = @async.Cond::Cond()
+  let tool_cancelled = Ref(false)
+  let tool_done_cond = @async.Cond::Cond()
+
+  let srv = @ciallo_mcp.McpServer::McpServer(
+    info=@ciallo_mcp.McpImplementation::McpImplementation(
+      name="cancel-guard-srv",
+      version="1.0.0",
+    ),
+  ).register_tool(name="slow_tool", description="Blocks until cancelled", handler=(
+    _a,
+    _c,
+  ) => {
+    tool_started.val = true
+    tool_started_cond.broadcast()
+    defer {
+      tool_cancelled.val = true
+      tool_done_cond.broadcast()
+    }
+    @async.sleep(30_000)
+    @ciallo_mcp.CallToolResult::text("should-not-finish")
+  })
+
+  let app = @mcp_http.mount_http(
+    srv,
+    @core.App::App(),
+    options=@ciallo_mcp.McpHttpOptions::McpHttpOptions(
+      allow_any_origin=true,
+      response_mode=@ciallo_mcp.HttpResponseMode::Auto,
+    ),
+  )
+
+  @async.with_task_group(group => {
+    let exec_ctx = @runtime.ExecutionContext::ExecutionContext(schedule_fn=task => {
+      group.spawn_bg(allow_failure=true, task)
+    })
+    let req = @whttp.Request::Request(
+      meth=@whttp.Method::Post,
+      url="http://localhost/mcp",
+      headers=@whttp.Headers::Headers(entries=[
+        ("content-type", "application/json"),
+        ("accept", "application/json, text/event-stream"),
+        ("mcp-protocol-version", "2026-07-28"),
+        ("mcp-method", "tools/call"),
+        ("mcp-name", "slow_tool"),
+      ]),
+      body=@whttp.Body::Text(
+        modern_req(
+          99,
+          "tools/call",
+          extra_params=Map([
+            ("name", Json::string("slow_tool")),
+            ("arguments", Json::object(Map([]))),
+          ]),
+        ).stringify(),
+      ),
+    )
+    let fetch_task = group.spawn(allow_failure=true, () => {
+      ignore(app.fetch(req, exec_ctx~))
+    })
+    while !tool_started.val {
+      tool_started_cond.wait()
+    }
+    // Simulate client disconnect/timeout while waiting on first_signal.get()
+    fetch_task.cancel()
+    let exited_opt = @async.with_timeout_opt(2_000, () => {
+      while !tool_cancelled.val {
+        tool_done_cond.wait()
+      }
+    })
+    assert_true(exited_opt is Some(_))
+    assert_true(tool_cancelled.val)
+  })
+}

@@ -864,7 +864,10 @@ async fn handle_single_request(
       }
     }
 
-    // First-class App::ws upgrade path: route passed all pipeline guards and returned 101
+    // First-class App::ws upgrade path: route passed all pipeline guards and returned 101.
+    // Note: non-101 upgrade rejections fall through below with all response headers & Set-Cookie preserved;
+    // on 101 success, `moonbitlang/core/async/websocket::Conn::from_http_server` currently does not accept
+    // extra handshake response headers (upstream stdlib limitation tracked in docs/fix-plan.md TASK-09).
     if resp.status == 101 {
       match ws_slot {
         Some(slot) =>

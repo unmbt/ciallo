@@ -631,7 +631,8 @@ pub fn to_fetch_handler(
       let resp = app.fetch(web_req, env~, exec_ctx~)
       if resp.status == 101 {
         match ws_slot.take() {
-          Some(ws_cb) =>
+          Some(ws_cb) => {
+            let ws_flat = flatten_response_headers(resp)
             if js_ws_has_pair() {
               let pair = js_create_ws_pair()
               let client = pair[0]
@@ -643,16 +644,20 @@ pub fn to_fetch_handler(
                 ws_cb(peer as &@runtime.WsPeer)
               })
               js_wait_until(js_ctx, ws_promise)
-              return js_make_ws_upgrade_response(client)
+              return js_make_ws_upgrade_response(client, ws_flat)
             } else {
-              return js_make_internal_ws_handoff_response(js_ws => {
-                @js_async.Promise::from_async(() => {
-                  let peer = JsWsPeer::from_js_socket(js_ws)
-                  defer @async.protect_from_cancel(() => peer.close())
-                  ws_cb(peer as &@runtime.WsPeer)
-                })
-              })
+              return js_make_internal_ws_handoff_response(
+                js_ws => {
+                  @js_async.Promise::from_async(() => {
+                    let peer = JsWsPeer::from_js_socket(js_ws)
+                    defer @async.protect_from_cancel(() => peer.close())
+                    ws_cb(peer as &@runtime.WsPeer)
+                  })
+                },
+                ws_flat,
+              )
             }
+          }
           None => ()
         }
       }

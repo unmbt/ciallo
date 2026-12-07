@@ -1344,15 +1344,7 @@ fn normalize_compiled_cow(value : Json, node : CompiledNode) -> (Json, Bool) {
     }
     AllOf(schemas~) =>
       match value {
-        Object(map) => {
-          let merged : Map[String, Json] = Map([])
-          let any_open : Ref[Bool] = { val: false, }
-          normalize_compiled_all_of_members(map, schemas, merged, any_open, 0)
-          if any_open.val {
-            map.each((k, v) => if !merged.contains(k) { merged[k] = v })
-          }
-          (Json::object(merged), true)
-        }
+        Object(map) => normalize_compiled_all_of_cow(value, map, schemas)
         other => (other, false)
       }
     _ => (value, false)
@@ -1360,11 +1352,27 @@ fn normalize_compiled_cow(value : Json, node : CompiledNode) -> (Json, Bool) {
 }
 
 ///|
-fn normalize_compiled_all_of_members(
-  map : Map[String, Json],
+fn is_compiled_any_like(node : CompiledNode, depth : Int32) -> Bool {
+  if depth > 32 {
+    return true
+  }
+  match node {
+    Any => true
+    RefSlot(slot) =>
+      match slot.target {
+        Some(target) => is_compiled_any_like(target, depth + 1)
+        None => true
+      }
+    _ => false
+  }
+}
+
+///|
+fn inspect_compiled_all_of_openness(
   schemas : Array[CompiledNode],
-  merged : Map[String, Json],
   any_open : Ref[Bool],
+  first_record : Ref[CompiledNode?],
+  extra_records : Ref[Array[CompiledNode]?],
   depth : Int32,
 ) -> Unit {
   if depth > 32 {
@@ -1375,37 +1383,189 @@ fn normalize_compiled_all_of_members(
       RefSlot(slot) =>
         match slot.target {
           Some(target) =>
-            normalize_compiled_all_of_members(
-              map,
+            inspect_compiled_all_of_openness(
               [target],
-              merged,
               any_open,
+              first_record,
+              extra_records,
               depth + 1,
             )
           None => any_open.val = true
         }
       AllOf(schemas=nested) =>
-        normalize_compiled_all_of_members(
-          map,
+        inspect_compiled_all_of_openness(
           nested,
-          merged,
           any_open,
+          first_record,
+          extra_records,
           depth + 1,
         )
-      Object(fields~, additional_properties~, ..) => {
+      Object(additional_properties~, ..) =>
         if additional_properties {
           any_open.val = true
         }
-        for f in fields {
-          match map.get(f.name) {
-            Some(v) => merged[f.name] = normalize_compiled_cow(v, f.schema).0
+      Any => any_open.val = true
+      Record(value=val_schema) =>
+        match first_record.val {
+          None => first_record.val = Some(val_schema)
+          Some(_) =>
+            match extra_records.val {
+              Some(arr) => arr.push(val_schema)
+              None => extra_records.val = Some([val_schema])
+            }
+        }
+      _ => ()
+    }
+  }
+}
+
+///|
+fn normalize_compiled_all_of_key(
+  key : String,
+  value : Json,
+  schemas : Array[CompiledNode],
+  depth : Int32,
+) -> (Json, Bool, Bool, Bool) {
+  if depth > 32 {
+    return (value, false, false, false)
+  }
+  let mut cur = value
+  let mut matched_any = false
+  let mut matched_concrete = false
+  let mut changed = false
+  for sub_schema in schemas {
+    match sub_schema {
+      RefSlot(slot) =>
+        match slot.target {
+          Some(target) => {
+            let (nv, ma, mc, ch) = normalize_compiled_all_of_key(
+              key,
+              cur,
+              [target],
+              depth + 1,
+            )
+            cur = nv
+            if ma {
+              matched_any = true
+            }
+            if mc {
+              matched_concrete = true
+            }
+            if ch {
+              changed = true
+            }
+          }
+          None => ()
+        }
+      AllOf(schemas=nested) => {
+        let (nv, ma, mc, ch) = normalize_compiled_all_of_key(
+          key,
+          cur,
+          nested,
+          depth + 1,
+        )
+        cur = nv
+        if ma {
+          matched_any = true
+        }
+        if mc {
+          matched_concrete = true
+        }
+        if ch {
+          changed = true
+        }
+      }
+      Object(field_index~, ..) =>
+        match field_index.get(key) {
+          Some(cf) =>
+            if is_compiled_any_like(cf.schema, 0) {
+              matched_any = true
+            } else {
+              matched_concrete = true
+              let (nv, ch) = normalize_compiled_cow(cur, cf.schema)
+              cur = nv
+              if ch {
+                changed = true
+              }
+            }
+          None => ()
+        }
+      _ => ()
+    }
+  }
+  (cur, matched_any, matched_concrete, changed)
+}
+
+///|
+fn normalize_compiled_all_of_cow(
+  value : Json,
+  map : Map[String, Json],
+  schemas : Array[CompiledNode],
+) -> (Json, Bool) {
+  if map.is_empty() {
+    return (value, false)
+  }
+  let any_open : Ref[Bool] = { val: false, }
+  let first_record : Ref[CompiledNode?] = { val: None, }
+  let extra_records : Ref[Array[CompiledNode]?] = { val: None, }
+  inspect_compiled_all_of_openness(
+    schemas, any_open, first_record, extra_records, 0,
+  )
+  let mut out_opt : Map[String, Json]? = None
+  for k, v in map {
+    let (field_val, matched_any, matched_concrete, field_changed) = normalize_compiled_all_of_key(
+      k, v, schemas, 0,
+    )
+    let mut cur = field_val
+    let mut key_changed = field_changed
+    let mut keep = matched_concrete
+    if !matched_concrete {
+      match first_record.val {
+        Some(rec_schema) => {
+          keep = true
+          let (nv, ch) = normalize_compiled_cow(cur, rec_schema)
+          cur = nv
+          if ch {
+            key_changed = true
+          }
+          match extra_records.val {
+            Some(more) =>
+              for extra_schema in more {
+                let (nv2, ch2) = normalize_compiled_cow(cur, extra_schema)
+                cur = nv2
+                if ch2 {
+                  key_changed = true
+                }
+              }
             None => ()
           }
         }
+        None => keep = any_open.val || matched_any
       }
-      Any | Record(..) => any_open.val = true
-      _ => ()
     }
+    if !keep {
+      match out_opt {
+        Some(out) => out.remove(k)
+        None => {
+          let out = map.copy()
+          out.remove(k)
+          out_opt = Some(out)
+        }
+      }
+    } else if key_changed {
+      match out_opt {
+        Some(out) => out[k] = cur
+        None => {
+          let out = map.copy()
+          out[k] = cur
+          out_opt = Some(out)
+        }
+      }
+    }
+  }
+  match out_opt {
+    Some(out) => (Json::object(out), true)
+    None => (value, false)
   }
 }
 

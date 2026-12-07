@@ -146,6 +146,7 @@ pub(open) trait KvStore {
   async fn put(Self, StringView, StringView, ttl_sec? : Int32) -> Unit raise RuntimeError
   async fn delete(Self, StringView) -> Unit raise RuntimeError
   async fn put_if_absent(Self, StringView, StringView, ttl_sec? : Int32) -> Bool raise RuntimeError = _
+  async fn delete_if_equals(Self, StringView, StringView) -> Bool raise RuntimeError = _
 }
 
 pub(open) trait Lifecycle {

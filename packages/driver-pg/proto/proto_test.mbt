@@ -113,3 +113,44 @@ test "SQLSTATE error mapping and OID value codecs" {
   let decoded = @proto.decode_sql_cell(field, encoded)
   inspect(decoded == @orm_schema.SqlValue::Bytes(raw_bytes), content="true")
 }
+
+///|
+test "encode_parse and encode_bind reject parameter counts exceeding pg_max_bind_params" {
+  assert_eq(@proto.pg_max_bind_params, 32767)
+  let too_many_oids : Array[Int32] = Array::make(32768, 25)
+  let parse_rejected = try {
+    ignore(
+      @proto.encode_parse(
+        stmt_name="",
+        sql="SELECT 1",
+        param_oids=too_many_oids,
+      ),
+    )
+    false
+  } catch {
+    @codec.DataError::ProtocolError(_) => true
+    _ => false
+  }
+  assert_true(parse_rejected)
+
+  let too_many_params : Array[Bytes?] = Array::make(32768, None)
+  let bind_rejected = try {
+    ignore(
+      @proto.encode_bind(portal_name="", stmt_name="", params=too_many_params),
+    )
+    false
+  } catch {
+    @codec.DataError::ProtocolError(_) => true
+    _ => false
+  }
+  assert_true(bind_rejected)
+
+  // Boundary 32767 succeeds
+  let ok_params : Array[Bytes?] = Array::make(32767, None)
+  let ok_frame = @proto.encode_bind(
+    portal_name="",
+    stmt_name="",
+    params=ok_params,
+  )
+  assert_true(ok_frame.length() > 32767 * 4)
+}

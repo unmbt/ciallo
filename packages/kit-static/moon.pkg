@@ -1,5 +1,7 @@
 import {
+  "moonbitlang/core/string",
   "unmbt/webstd/http",
+  "unmbt/webstd/url",
   "unmbt/ciallo/core",
   "unmbt/ciallo-static/vfs",
 }

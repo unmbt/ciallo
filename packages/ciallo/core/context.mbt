@@ -52,6 +52,7 @@ pub struct Context {
   priv mut matched_route_pattern : String?
   priv mut cleanup_hooks : Array[() -> Unit]?
   priv mut defer_cleanups_to_ws : Bool
+  priv is_mounted_child : Bool
 }
 
 ///|
@@ -64,16 +65,19 @@ fn Context::new(
   providers : @runtime.ContextStore,
   default_max_body_bytes : Int64,
   default_sse_heartbeat_ms : Int32?,
+  initial_locals~ : @runtime.ContextStore? = None,
+  initial_trace_ctx~ : @runtime.TraceContext? = None,
+  is_mounted_child~ : Bool = false,
 ) -> Context {
   {
     app,
     req,
     params: None,
-    cached_trace_ctx: None,
+    cached_trace_ctx: initial_trace_ctx,
     trace_clock,
     env,
     exec_ctx,
-    locals: None,
+    locals: initial_locals,
     providers,
     body_state: Unread(req.body),
     cached_queries: None,
@@ -96,6 +100,19 @@ fn Context::new(
     matched_route_pattern: None,
     cleanup_hooks: None,
     defer_cleanups_to_ws: false,
+    is_mounted_child,
+  }
+}
+
+///|
+fn Context::ensure_locals(self : Context) -> @runtime.ContextStore {
+  match self.locals {
+    Some(s) => s
+    None => {
+      let s = @runtime.ContextStore::ContextStore()
+      self.locals = Some(s)
+      s
+    }
   }
 }
 

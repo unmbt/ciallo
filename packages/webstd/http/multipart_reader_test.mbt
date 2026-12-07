@@ -157,3 +157,22 @@ async test "MultipartReader enforces LWS cap, single-chunk preamble limit, LF/em
   assert_true(r_lf.next_part() is None)
   assert_true(cleaned.val)
 }
+
+///|
+async test "MultipartReader Preamble compact does not treat mid-line --boundary as opening boundary" {
+  // c1 length = 17, dlen = 5 ("--bnd"), keep = dlen + 2 = 7 -> "--bnd\r\n" is the exact last 7 bytes.
+  // Iteration 1 skips mid-line "--bnd" at idx 10 (prev byte '0' != '\n'), then drops "1234567890"
+  // and compacts "--bnd\r\n" to idx 0; reader must not treat it as an opening boundary.
+  let c1 = @utf8.encode("1234567890--bnd\r\n")
+  let c2 = @utf8.encode(
+    "Content-Disposition: form-data; name=\"fake\"\r\n\r\nFAKE\r\n--bnd\r\nContent-Disposition: form-data; name=\"real\"\r\n\r\nREAL\r\n--bnd--\r\n",
+  )
+  let stream = @http.ByteStream::from_chunks([c1, c2])
+  let reader = @http.MultipartReader::from_stream(
+    "multipart/form-data; boundary=bnd", stream,
+  )
+  guard reader.next_part() is Some(part) else { fail("expected real part") }
+  assert_eq(part.name, "real")
+  assert_eq(part.read_all_text(), "REAL")
+  assert_true(reader.next_part() is None)
+}
