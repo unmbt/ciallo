@@ -4,8 +4,15 @@ on:
   push:
     paths:
       - 'packages/webstd/**'
+      - 'packages/kit-id/**'
+      - 'packages/ciallo/**'
+      - 'packages/data-core/**'
+      - 'packages/kit-static/**'
+      - 'packages/kit-compress/**'
       - 'packages/adapter-js/**'
       - 'packages/adapter-native/**'
+      - 'packages/testing/**'
+      - 'packages/gen/**'
       - 'packages/ssr/**'
       - 'packages/ssr-qjs/**'
       - 'examples/fullstack-nuxt/**'
@@ -14,8 +21,15 @@ on:
   pull_request:
     paths:
       - 'packages/webstd/**'
+      - 'packages/kit-id/**'
+      - 'packages/ciallo/**'
+      - 'packages/data-core/**'
+      - 'packages/kit-static/**'
+      - 'packages/kit-compress/**'
       - 'packages/adapter-js/**'
       - 'packages/adapter-native/**'
+      - 'packages/testing/**'
+      - 'packages/gen/**'
       - 'packages/ssr/**'
       - 'packages/ssr-qjs/**'
       - 'examples/fullstack-nuxt/**'

@@ -6,7 +6,7 @@ import {
 ----
 
 ///|
-fn fail_lint(path : String, message : String) -> Unit raise {
+fn[T] fail_lint(path : String, message : String) -> T raise {
   fail(path + ": " + message)
 }
 
@@ -152,8 +152,7 @@ async fn check_gitattributes() -> Unit {
   let path = ".gitattributes"
   if !@fs.exists(path) {
     fail_lint(
-      path,
-      "missing .gitattributes (must enforce eol=lf to prevent Windows CRLF CI failures)",
+      path, "missing .gitattributes (must enforce eol=lf to prevent Windows CRLF CI failures)",
     )
   }
   let text = @fs.read_text(path).replace_all(old="\r\n", new="\n")
@@ -170,9 +169,564 @@ async fn check_gitattributes() -> Unit {
   }
   if !has_lf_rule {
     fail_lint(
-      path,
-      "must contain a `* ... eol=lf` rule to keep generated .mbti/.mbt files LF on Windows",
+      path, "must contain a `* ... eol=lf` rule to keep generated .mbti/.mbt files LF on Windows",
     )
+  }
+}
+
+///|
+fn strip_line_comment(line : String) -> String {
+  let len = line.length()
+  let mut in_quote = false
+  let mut escaped = false
+  let mut i = 0
+  while i < len {
+    let cu = line.code_unit_at(i)
+    if in_quote {
+      if escaped {
+        escaped = false
+      } else if cu == 0x5C {
+        // '\'
+        escaped = true
+      } else if cu == 0x22 {
+        // '"'
+        in_quote = false
+      }
+    } else if cu == 0x22 {
+      in_quote = true
+    } else if cu == 0x23 {
+      // '#'
+      return line[:i].trim().to_owned()
+    } else if cu == 0x2F && i + 1 < len && line.code_unit_at(i + 1) == 0x2F {
+      // '//'
+      return line[:i].trim().to_owned()
+    }
+    i += 1
+  }
+  line.trim().to_owned()
+}
+
+///|
+fn strip_trailing_slashes(s : String) -> String {
+  let mut end = s.length()
+  while end > 0 && s.code_unit_at(end - 1) == 0x2F {
+    end -= 1
+  }
+  s[:end].to_owned()
+}
+
+///|
+fn is_key_prefix(line : String, key : String) -> Bool {
+  if !line.has_prefix(key) {
+    return false
+  }
+  if line.length() == key.length() {
+    return true
+  }
+  let next = line.code_unit_at(key.length())
+  next == 0x20 || next == 0x09 || next == 0x3D // ' ', '\t', '='
+}
+
+///|
+fn extract_quoted_members(text : String) -> Array[String] {
+  let out : Array[String] = []
+  let mut in_members = false
+  let mut seen_bracket = false
+  for raw in text.replace_all(old="\r\n", new="\n").split("\n") {
+    let clean = strip_line_comment(raw.to_owned())
+    if clean == "" {
+      continue
+    }
+    let slice = if !in_members {
+      if !is_key_prefix(clean, "members") {
+        continue
+      }
+      in_members = true
+      match clean.find("[") {
+        Some(idx) => {
+          seen_bracket = true
+          clean[idx + 1:].to_owned()
+        }
+        None => continue
+      }
+    } else if !seen_bracket {
+      match clean.find("[") {
+        Some(idx) => {
+          seen_bracket = true
+          clean[idx + 1:].to_owned()
+        }
+        None => continue
+      }
+    } else {
+      clean
+    }
+    let len = slice.length()
+    let mut i = 0
+    let mut closed = false
+    while i < len {
+      let cu = slice.code_unit_at(i)
+      if cu == 0x5D {
+        // ']'
+        closed = true
+        break
+      }
+      if cu == 0x22 {
+        // '"'
+        let start = i + 1
+        i = start
+        let mut escaped = false
+        while i < len {
+          let c = slice.code_unit_at(i)
+          if escaped {
+            escaped = false
+          } else if c == 0x5C {
+            escaped = true
+          } else if c == 0x22 {
+            out.push(slice[start:i].to_owned())
+            break
+          }
+          i += 1
+        }
+      }
+      i += 1
+    }
+    if closed {
+      break
+    }
+  }
+  out
+}
+
+///|
+fn extract_manifest_string_field(mod_text : String, field : String) -> String? {
+  for raw in mod_text.replace_all(old="\r\n", new="\n").split("\n") {
+    let clean = strip_line_comment(raw.to_owned())
+    if !is_key_prefix(clean, field) {
+      continue
+    }
+    match clean.find("=") {
+      Some(eq) => {
+        if clean[:eq].trim().to_owned() != field {
+          continue
+        }
+        let rhs = clean[eq + 1:].trim().to_owned()
+        match rhs.find("\"") {
+          Some(start) => {
+            let rest = rhs[start + 1:].to_owned()
+            match rest.find("\"") {
+              Some(end) => return Some(rest[:end].to_owned())
+              None => ()
+            }
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+  None
+}
+
+///|
+fn is_private_manifest(mod_text : String) -> Bool {
+  for raw in mod_text.replace_all(old="\r\n", new="\n").split("\n") {
+    let clean = strip_line_comment(raw.to_owned())
+    match clean.find("=") {
+      Some(eq) => {
+        let key = clean[:eq].trim().to_owned()
+        let val = clean[eq + 1:].trim().to_owned()
+        if key == "private" && val == "true" {
+          return true
+        }
+      }
+      None => ()
+    }
+  }
+  false
+}
+
+///|
+fn extract_manifest_import_names(mod_text : String) -> Array[String] {
+  let out : Array[String] = []
+  let mut in_import = false
+  let mut seen_brace = false
+  for raw in mod_text.replace_all(old="\r\n", new="\n").split("\n") {
+    let clean = strip_line_comment(raw.to_owned())
+    if clean == "" {
+      continue
+    }
+    let slice = if !in_import {
+      if !clean.has_prefix("import") {
+        continue
+      }
+      if clean.length() > 6 {
+        let next = clean.code_unit_at(6)
+        if next != 0x20 && next != 0x09 && next != 0x7B {
+          continue
+        }
+      }
+      in_import = true
+      match clean.find("{") {
+        Some(idx) => {
+          seen_brace = true
+          clean[idx + 1:].to_owned()
+        }
+        None => continue
+      }
+    } else if !seen_brace {
+      match clean.find("{") {
+        Some(idx) => {
+          seen_brace = true
+          clean[idx + 1:].to_owned()
+        }
+        None => continue
+      }
+    } else {
+      clean
+    }
+    let len = slice.length()
+    let mut i = 0
+    let mut closed = false
+    while i < len {
+      let cu = slice.code_unit_at(i)
+      if cu == 0x7D {
+        // '}'
+        closed = true
+        break
+      }
+      if cu == 0x22 {
+        let start = i + 1
+        i = start
+        while i < len && slice.code_unit_at(i) != 0x22 {
+          i += 1
+        }
+        if i < len {
+          let spec = slice[start:i].to_owned()
+          let pkg_name = match spec.find("@") {
+            Some(at) => spec[:at].to_owned()
+            None => spec
+          }
+          out.push(pkg_name)
+        }
+      }
+      i += 1
+    }
+    if closed {
+      in_import = false
+      seen_brace = false
+    }
+  }
+  out
+}
+
+///|
+fn changelog_has_version_heading(
+  changelog_text : String,
+  version : String,
+) -> Bool {
+  let prefix = "## " + version
+  for raw in changelog_text.replace_all(old="\r\n", new="\n").split("\n") {
+    let line = raw.trim().to_owned()
+    if line == prefix {
+      return true
+    }
+    if line.has_prefix(prefix) {
+      let next = line.code_unit_at(prefix.length())
+      if next == 0x20 || next == 0x09 {
+        return true
+      }
+    }
+  }
+  false
+}
+
+///|
+async fn check_public_package_changelogs() -> (Int32, Map[String, String]) {
+  let work_path = "moon.work"
+  if !@fs.exists(work_path) {
+    fail_lint(work_path, "missing root moon.work")
+  }
+  let members = extract_quoted_members(@fs.read_text(work_path))
+  let workspace_pkg_dirs : Array[String] = []
+  let name_to_dir : Map[String, String] = Map([])
+  let mut public_count = 0
+  for entry in members {
+    let stripped = strip_trailing_slashes(entry)
+    let rel = if stripped.has_prefix("./") {
+      stripped[2:].to_owned()
+    } else {
+      stripped
+    }
+    if !rel.has_prefix("packages/") {
+      continue
+    }
+    workspace_pkg_dirs.push(rel)
+    let mod_path = rel + "/moon.mod"
+    if !@fs.exists(mod_path) {
+      fail_lint(mod_path, "workspace package member is missing moon.mod")
+    }
+    let mod_text = @fs.read_text(mod_path)
+    if is_private_manifest(mod_text) {
+      continue
+    }
+    let version = match extract_manifest_string_field(mod_text, "version") {
+      Some(v) if v != "" => v
+      _ =>
+        fail_lint(
+          mod_path,
+          "public workspace package `" + rel + "` is missing version field",
+        )
+    }
+    match extract_manifest_string_field(mod_text, "name") {
+      Some(name) if name != "" => name_to_dir.set(name, rel)
+      _ => ()
+    }
+    public_count += 1
+    let changelog_path = rel + "/CHANGELOG.md"
+    if !@fs.exists(changelog_path) {
+      fail_lint(
+        changelog_path,
+        "public workspace package `" + rel + "` is missing CHANGELOG.md",
+      )
+    }
+    let text = @fs.read_text(changelog_path)
+    if !changelog_has_version_heading(text, version) {
+      fail_lint(
+        changelog_path,
+        "public workspace package `" +
+        rel +
+        "` CHANGELOG.md is missing a `## " +
+        version +
+        "` release heading",
+      )
+    }
+  }
+  if @fs.exists("packages") {
+    for dir_name in @fs.readdir("packages", sort=true) {
+      let rel = "packages/" + dir_name
+      let mod_path = rel + "/moon.mod"
+      if @fs.exists(mod_path) &&
+        !is_private_manifest(@fs.read_text(mod_path)) &&
+        !workspace_pkg_dirs.contains(rel) {
+        fail_lint(
+          work_path,
+          "public package `" + rel + "` is not listed in root moon.work",
+        )
+      }
+    }
+  }
+  if public_count == 0 {
+    fail_lint(work_path, "no public packages discovered in root moon.work")
+  }
+  (public_count, name_to_dir)
+}
+
+///|
+fn strip_yaml_inline_comment(s : String) -> String {
+  let len = s.length()
+  let mut i = 0
+  while i < len {
+    let cu = s.code_unit_at(i)
+    if cu == 0x23 &&
+      (i == 0 || s.code_unit_at(i - 1) == 0x20 || s.code_unit_at(i - 1) == 0x09) {
+      return s[:i].trim().to_owned()
+    }
+    i += 1
+  }
+  s.trim().to_owned()
+}
+
+///|
+fn parse_yaml_seq_item(after_dash : String) -> String {
+  let s = after_dash.trim().to_owned()
+  let len = s.length()
+  if len == 0 {
+    return ""
+  }
+  let first = s.code_unit_at(0)
+  if first == 0x27 {
+    // single-quoted YAML scalar (supports '' escape)
+    let buf = StringBuilder()
+    let mut seg_start = 1
+    let mut i = 1
+    while i < len {
+      let cu = s.code_unit_at(i)
+      if cu == 0x27 {
+        buf.write_string(s[seg_start:i].to_owned())
+        if i + 1 < len && s.code_unit_at(i + 1) == 0x27 {
+          buf.write_char('\'')
+          i += 2
+          seg_start = i
+          continue
+        }
+        return buf.to_string()
+      }
+      i += 1
+    }
+    buf.write_string(s[seg_start:len].to_owned())
+    return buf.to_string()
+  }
+  if first == 0x22 {
+    // double-quoted YAML scalar
+    let mut i = 1
+    let mut escaped = false
+    while i < len {
+      let cu = s.code_unit_at(i)
+      if escaped {
+        escaped = false
+      } else if cu == 0x5C {
+        escaped = true
+      } else if cu == 0x22 {
+        return s[1:i].to_owned()
+      }
+      i += 1
+    }
+    return s[1:].to_owned()
+  }
+  strip_yaml_inline_comment(s)
+}
+
+///|
+fn parse_trigger_paths(
+  workflow_text : String,
+  trigger : String,
+) -> Array[String] {
+  let lines = workflow_text
+    .replace_all(old="\r\n", new="\n")
+    .split("\n")
+    .map(x => x.to_owned())
+    .collect()
+  let out : Array[String] = []
+  let mut in_on = false
+  let mut in_trigger = false
+  let mut in_paths = false
+  let mut trigger_indent = 0
+  let mut paths_indent = 0
+  for line in lines {
+    let trimmed = line.trim().to_owned()
+    if trimmed == "" || trimmed.has_prefix("#") {
+      continue
+    }
+    let indent = line.length() - line.trim_start().length()
+    let key_line = strip_yaml_inline_comment(trimmed)
+    if indent == 0 {
+      in_on = key_line == "on:"
+      in_trigger = false
+      in_paths = false
+      continue
+    }
+    if !in_on {
+      continue
+    }
+    if in_paths {
+      if indent >= paths_indent && trimmed.has_prefix("- ") {
+        let item = parse_yaml_seq_item(trimmed[2:].to_owned())
+        if item != "" {
+          out.push(item)
+        }
+        continue
+      }
+      if indent <= paths_indent {
+        in_paths = false
+      }
+    }
+    if in_trigger && indent <= trigger_indent {
+      in_trigger = false
+      in_paths = false
+    }
+    if !in_trigger && key_line == trigger + ":" {
+      in_trigger = true
+      trigger_indent = indent
+      continue
+    }
+    if in_trigger && key_line == "paths:" {
+      in_paths = true
+      paths_indent = indent
+    }
+  }
+  out
+}
+
+///|
+async fn check_ssr_e2e_workflow_paths(
+  name_to_dir : Map[String, String],
+) -> Unit {
+  let wf_path = ".github/workflows/ssr-frameworks-e2e.yml"
+  if !@fs.exists(wf_path) {
+    fail_lint(wf_path, "missing SSR frameworks E2E workflow")
+  }
+  let wf_text = @fs.read_text(wf_path)
+  let push_paths = parse_trigger_paths(wf_text, "push")
+  let pr_paths = parse_trigger_paths(wf_text, "pull_request")
+  let required : Array[String] = [
+    "examples/fullstack-nuxt/**", "examples/fullstack-vinext/**", wf_path,
+  ]
+  let examples = ["examples/fullstack-nuxt", "examples/fullstack-vinext"]
+  for ex in examples {
+    let work_path = ex + "/moon.work"
+    if !@fs.exists(work_path) {
+      fail_lint(work_path, "missing example moon.work")
+    }
+    let ex_work_dirs : Array[String] = []
+    for entry in extract_quoted_members(@fs.read_text(work_path)) {
+      let stripped = strip_trailing_slashes(entry)
+      if stripped.has_prefix("../../packages/") {
+        let pkg_dir = stripped[6:].to_owned()
+        ex_work_dirs.push(pkg_dir)
+        let glob = pkg_dir + "/**"
+        if !required.contains(glob) {
+          required.push(glob)
+        }
+      }
+    }
+    let mod_path = ex + "/moon.mod"
+    if @fs.exists(mod_path) {
+      let mod_text = @fs.read_text(mod_path)
+      for dep_name in extract_manifest_import_names(mod_text) {
+        match name_to_dir.get(dep_name) {
+          Some(pkg_dir) => {
+            if !ex_work_dirs.contains(pkg_dir) {
+              fail_lint(
+                work_path,
+                "example `" +
+                ex +
+                "` imports local package `" +
+                dep_name +
+                "` (`" +
+                pkg_dir +
+                "`) which is missing from " +
+                work_path,
+              )
+            }
+            let glob = pkg_dir + "/**"
+            if !required.contains(glob) {
+              required.push(glob)
+            }
+          }
+          None => ()
+        }
+      }
+      if mod_text.contains("ciallo-gen") &&
+        !required.contains("packages/gen/**") {
+        required.push("packages/gen/**")
+      }
+    }
+  }
+  for req in required {
+    if !push_paths.contains(req) {
+      fail_lint(
+        wf_path,
+        "push.paths is missing required SSR E2E dependency `" + req + "`",
+      )
+    }
+    if !pr_paths.contains(req) {
+      fail_lint(
+        wf_path,
+        "pull_request.paths is missing required SSR E2E dependency `" +
+        req +
+        "`",
+      )
+    }
   }
 }
 
@@ -196,9 +750,13 @@ async fn main {
   for path in workflows {
     check_workflow(path, @fs.read_text(path))
   }
+  let (public_count, name_to_dir) = check_public_package_changelogs()
+  check_ssr_e2e_workflow_paths(name_to_dir)
   println(
-    "Workflow & gitattributes lint passed (" +
+    "Workflow, gitattributes & release governance lint passed (" +
     workflows.length().to_string() +
-    " workflows)",
+    " workflows, " +
+    public_count.to_string() +
+    " public package changelogs)",
   )
 }

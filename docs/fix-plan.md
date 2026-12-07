@@ -217,7 +217,7 @@
 
 ## 3. Wave B：工程治理与 CI 门禁补齐
 
-### - [ ] `TASK-11` [P1] 补齐新公开包 `CHANGELOG.md`、规范校验 `moonset` 状态并补全 SSR E2E 触发路径（`GOV-01` + `GOV-02`）
+### - [x] `TASK-11` [P1] 补齐新公开包 `CHANGELOG.md`、规范校验 `moonset` 状态并补全 SSR E2E 触发路径（`GOV-01` + `GOV-02`）
 - **定位**：
   - `packages/ssr/CHANGELOG.md`（新增）
   - `packages/ssr-rabbita/CHANGELOG.md`（新增）
