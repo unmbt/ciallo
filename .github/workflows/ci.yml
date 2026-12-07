@@ -301,7 +301,10 @@ jobs:
           set -euo pipefail
           moon test --target native packages/driver-pg
           moon build packages/migrate/cmd/ciallo-migrate --target native
-          MIG_BIN="_build/native/debug/build/unmbt/ciallo-migrate/cmd/ciallo-migrate/ciallo-migrate"
+          MIG_BIN="_build/native/debug/build/unmbt/ciallo-migrate/cmd/ciallo-migrate/ciallo-migrate.exe"
+          if [ ! -f "$MIG_BIN" ]; then
+            MIG_BIN="_build/native/debug/build/unmbt/ciallo-migrate/cmd/ciallo-migrate/ciallo-migrate"
+          fi
           "$MIG_BIN" apply --url "$CIALLO_TEST_PG_URL" --dir examples/shared-api/persistence/migrations
           "$MIG_BIN" verify --url "$CIALLO_TEST_PG_URL" --dir examples/shared-api/persistence/migrations
           "$MIG_BIN" down --url "$CIALLO_TEST_PG_URL" --dir examples/shared-api/persistence/migrations --steps 1
@@ -328,6 +331,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - run: moon update
+      - name: Build ciallo-gen Wasm CLI
+        run: moon build packages/gen/cmd/ciallo-gen --target wasm
       - name: Build and verify Cloudflare Worker bundle inside real workerd (Miniflare)
         shell: bash
         run: |

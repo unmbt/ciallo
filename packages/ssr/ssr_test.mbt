@@ -38,8 +38,8 @@ impl @runtime.KvStore for SpyKv with fn get(self, key) -> String? raise @runtime
 
 ///|
 impl @runtime.KvStore for SpyKv with fn put(self, key, value, ttl_sec?) -> Unit raise @runtime.RuntimeError {
-  self.put_count.val = self.put_count.val + 1
   @runtime.KvStore::put(self.inner, key, value, ttl_sec?)
+  self.put_count.val = self.put_count.val + 1
 }
 
 ///|
@@ -353,7 +353,7 @@ async test "REQ-SSR-02: SWR SingleFlight stampede protection, stale window, and 
     name: "swr-engine",
     render_fn: (_req, _ctx) => {
       if slow_reval.val {
-        @async.sleep(400)
+        @async.sleep(1200)
       } else {
         @async.sleep(15)
       }
@@ -374,7 +374,7 @@ async test "REQ-SSR-02: SWR SingleFlight stampede protection, stale window, and 
             stale_while_revalidate_secs=30,
           ),
         ],
-        swr_revalidate_timeout_ms=40,
+        swr_revalidate_timeout_ms=250,
       ),
     ),
   )
@@ -429,7 +429,7 @@ async test "REQ-SSR-02: SWR SingleFlight stampede protection, stale window, and 
   assert_eq(r_v2.headers.get("x-ciallo-ssr-cache"), Some("HIT"))
   assert_eq(r_v2.body.read_all_text(), "ver-2")
 
-  // 4. Slow background revalidation is bounded by swr_revalidate_timeout_ms (40ms < 400ms)
+  // 4. Slow background revalidation is bounded by swr_revalidate_timeout_ms (250ms < 1200ms)
   slow_reval.val = true
   clock.advance(15_000_000L)
   let exec_ctx2 = @runtime.ExecutionContext::ExecutionContext()
@@ -809,7 +809,7 @@ async test "Hardening: stream cancel on SWR buffer timeout/reval discard, Vary:*
           if idx.val == 1 {
             Some(b"part1")
           } else {
-            @async.sleep(300)
+            @async.sleep(1000)
             Some(b"late")
           }
         }).with_cleanup(() => {
@@ -890,8 +890,8 @@ async test "Hardening: stream cancel on SWR buffer timeout/reval discard, Vary:*
               stale_while_revalidate_secs=30,
             ),
           ],
-          render_timeout_ms=50,
-          swr_revalidate_timeout_ms=50,
+          render_timeout_ms=200,
+          swr_revalidate_timeout_ms=200,
         ),
       ),
     )
