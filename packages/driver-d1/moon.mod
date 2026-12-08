@@ -1,6 +1,6 @@
 name = "unmbt/ciallo-driver-d1"
 
-version = "0.2.0"
+version = "0.2.1"
 
 readme = "README.mbt.md"
 
@@ -17,6 +17,6 @@ preferred_target = "js"
 supported_targets = "-all+js"
 
 import {
-  "unmbt/ciallo-data@0.2.0",
-  "unmbt/ciallo-orm@0.2.0",
+  "unmbt/ciallo-data@0.2.1",
+  "unmbt/ciallo-orm@0.3.0",
 }
