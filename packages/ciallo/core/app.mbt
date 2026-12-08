@@ -1622,11 +1622,12 @@ pub fn[Resp : ToJson + @schema.Schema] App::get_typed(
 }
 
 ///|
-pub fn[Req : FromJson + @schema.Schema, Resp : ToJson + @schema.Schema] App::post_typed(
+fn[Req : FromJson + @schema.Schema, Resp : ToJson + @schema.Schema] App::body_typed_route(
   self : App,
+  meth : @http.Method,
   path : StringView,
-  status? : Int32,
-  options~ : RouteOptions = RouteOptions::RouteOptions(),
+  status : Int32?,
+  options : RouteOptions,
   handler : async (Context, Req) -> Resp,
 ) -> App raise AppBuildError {
   let (enriched_resp, eff_status) = enrich_resp_options(
@@ -1634,16 +1635,36 @@ pub fn[Req : FromJson + @schema.Schema, Resp : ToJson + @schema.Schema] App::pos
     options,
     status,
   )
-  let req_schema = @schema.Schema::schema_ref((None : Req?))
-  let enriched : RouteOptions = {
-    ..enriched_resp,
-    body_schema: Some(req_schema),
+  let is_no_content_req = @schema.Schema::schema_id((None : Req?)) ==
+    Some("ciallo.NoContent")
+  let enriched : RouteOptions = if is_no_content_req {
+    { ..enriched_resp, body_schema: None, }
+  } else {
+    let req_schema = @schema.Schema::schema_ref((None : Req?))
+    { ..enriched_resp, body_schema: Some(req_schema), }
   }
-  self.route(@http.Method::Post, path, options=enriched, ctx => {
-    let req_body : Req = ctx.json_as()
+  self.route(meth, path, options=enriched, ctx => {
+    let req_body : Req = if is_no_content_req {
+      @json.from_json(Json::null()) catch {
+        _ => ctx.json_as()
+      }
+    } else {
+      ctx.json_as()
+    }
     let dto = handler(ctx, req_body)
     build_typed_response(ctx, dto, eff_status)
   })
+}
+
+///|
+pub fn[Req : FromJson + @schema.Schema, Resp : ToJson + @schema.Schema] App::post_typed(
+  self : App,
+  path : StringView,
+  status? : Int32,
+  options~ : RouteOptions = RouteOptions::RouteOptions(),
+  handler : async (Context, Req) -> Resp,
+) -> App raise AppBuildError {
+  self.body_typed_route(@http.Method::Post, path, status, options, handler)
 }
 
 ///|
@@ -1654,21 +1675,7 @@ pub fn[Req : FromJson + @schema.Schema, Resp : ToJson + @schema.Schema] App::put
   options~ : RouteOptions = RouteOptions::RouteOptions(),
   handler : async (Context, Req) -> Resp,
 ) -> App raise AppBuildError {
-  let (enriched_resp, eff_status) = enrich_resp_options(
-    (None : Resp?),
-    options,
-    status,
-  )
-  let req_schema = @schema.Schema::schema_ref((None : Req?))
-  let enriched : RouteOptions = {
-    ..enriched_resp,
-    body_schema: Some(req_schema),
-  }
-  self.route(@http.Method::Put, path, options=enriched, ctx => {
-    let req_body : Req = ctx.json_as()
-    let dto = handler(ctx, req_body)
-    build_typed_response(ctx, dto, eff_status)
-  })
+  self.body_typed_route(@http.Method::Put, path, status, options, handler)
 }
 
 ///|
@@ -1679,21 +1686,7 @@ pub fn[Req : FromJson + @schema.Schema, Resp : ToJson + @schema.Schema] App::pat
   options~ : RouteOptions = RouteOptions::RouteOptions(),
   handler : async (Context, Req) -> Resp,
 ) -> App raise AppBuildError {
-  let (enriched_resp, eff_status) = enrich_resp_options(
-    (None : Resp?),
-    options,
-    status,
-  )
-  let req_schema = @schema.Schema::schema_ref((None : Req?))
-  let enriched : RouteOptions = {
-    ..enriched_resp,
-    body_schema: Some(req_schema),
-  }
-  self.route(@http.Method::Patch, path, options=enriched, ctx => {
-    let req_body : Req = ctx.json_as()
-    let dto = handler(ctx, req_body)
-    build_typed_response(ctx, dto, eff_status)
-  })
+  self.body_typed_route(@http.Method::Patch, path, status, options, handler)
 }
 
 ///|

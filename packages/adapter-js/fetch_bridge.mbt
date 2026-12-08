@@ -104,7 +104,11 @@ extern "js" fn js_make_bytes_response(
   #|   for (let i = 0; i + 1 < headersFlat.length; i += 2) {
   #|     h.append(headersFlat[i], headersFlat[i + 1]);
   #|   }
-  #|   return new Response(bytes, { status, headers: h });
+  #|   const init = { status, headers: h };
+  #|   if (h.has("content-encoding")) {
+  #|     init.encodeBody = "manual";
+  #|   }
+  #|   return new Response(bytes, init);
   #| }
 
 ///|
@@ -118,32 +122,57 @@ extern "js" fn js_make_stream_response(
   #|   for (let i = 0; i + 1 < headersFlat.length; i += 2) {
   #|     h.append(headersFlat[i], headersFlat[i + 1]);
   #|   }
-  #|   return new Response(stream, { status, headers: h });
+  #|   const init = { status, headers: h };
+  #|   if (h.has("content-encoding")) {
+  #|     init.encodeBody = "manual";
+  #|   }
+  #|   return new Response(stream, init);
   #| }
 
 ///|
-extern "js" fn js_wrap_cancellable_stream(
-  inner : @js_async.JsReadableStream,
+#external
+priv type JsPullChunk
+
+///|
+extern "js" fn js_pull_done() -> JsPullChunk =
+  #| () => ({ done: true, value: null })
+
+///|
+extern "js" fn js_pull_value(chunk : Bytes) -> JsPullChunk =
+  #| (chunk) => ({ done: false, value: chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk) })
+
+///|
+extern "js" fn js_make_pull_stream(
+  pull_next : () -> @js_async.Promise[JsPullChunk],
   on_cancel : () -> Unit,
 ) -> @js_async.JsReadableStream =
-  #| (inner, onCancel) => {
-  #|   const reader = inner.getReader();
+  #| (pullNext, onCancel) => {
+  #|   let closed = false;
+  #|   const finish = () => {
+  #|     if (!closed) {
+  #|       closed = true;
+  #|       try { onCancel(); } catch (_) {}
+  #|     }
+  #|   };
   #|   return new ReadableStream({
   #|     async pull(controller) {
+  #|       if (closed) return;
   #|       try {
-  #|         const { done, value } = await reader.read();
-  #|         if (done) {
-  #|           controller.close();
+  #|         const res = await pullNext();
+  #|         if (closed) return;
+  #|         if (!res || res.done) {
+  #|           finish();
+  #|           try { controller.close(); } catch (_) {}
   #|         } else {
-  #|           controller.enqueue(value);
+  #|           controller.enqueue(res.value);
   #|         }
   #|       } catch (err) {
+  #|         finish();
   #|         try { controller.error(err); } catch (_) {}
   #|       }
   #|     },
-  #|     async cancel(reason) {
-  #|       try { onCancel(); } catch (_) {}
-  #|       try { await reader.cancel(reason); } catch (_) {}
+  #|     cancel() {
+  #|       finish();
   #|     },
   #|   });
   #| }
@@ -679,51 +708,50 @@ pub fn to_fetch_handler(
         @http.Body::Text(s) => js_make_text_response(resp.status, flat, s)
         @http.Body::Bytes(b) => js_make_bytes_response(resp.status, flat, b)
         @http.Body::Stream(stream) => {
-          let (js_stream, writer) = @js_async.JsReadableStream::new_pipe()
           let cancelled = Ref(false)
-          // Transfer request-body reader cleanup ownership to the streaming pump so
+          // Transfer request-body reader cleanup ownership to the streaming response so
           // pass-through streaming responses are not prematurely closed on handler return.
           let pump_reader = reader_ref.val
           reader_ref.val = None
-          let cancel_once = () => {
+          let cleanup_once = () => {
             if !cancelled.val {
               cancelled.val = true
               (stream.cancel)("stream_closed")
-            }
-          }
-          let wrapped_stream = js_wrap_cancellable_stream(js_stream, () => {
-            cancel_once()
-          })
-          let pump = @js_async.Promise::from_async(() => {
-            defer {
-              writer.close()
-              cancel_once()
               match pump_reader {
                 Some(r) => r.close()
                 None => ()
               }
             }
-            for ;; {
-              if cancelled.val {
-                break
-              }
-              let next = (stream.next_chunk)() catch { _ => break }
-              match next {
-                Some(chunk) =>
-                  if !chunk.is_empty() {
-                    if cancelled.val {
+          }
+          let pull_next = () => {
+            @js_async.Promise::from_async(() => {
+              let mut result = js_pull_done()
+              while !cancelled.val {
+                let next = (stream.next_chunk)() catch {
+                  _ => {
+                    cleanup_once()
+                    break
+                  }
+                }
+                match next {
+                  Some(chunk) =>
+                    if !chunk.is_empty() {
+                      if !cancelled.val {
+                        result = js_pull_value(chunk)
+                      }
                       break
                     }
-                    @io.BinaryWriter::write(writer, chunk) catch {
-                      _ => break
-                    }
+                  None => {
+                    cleanup_once()
+                    break
                   }
-                None => break
+                }
               }
-            }
-          })
-          js_wait_until(js_ctx, pump)
-          js_make_stream_response(resp.status, flat, wrapped_stream)
+              result
+            })
+          }
+          let pull_stream = js_make_pull_stream(pull_next, cleanup_once)
+          js_make_stream_response(resp.status, flat, pull_stream)
         }
       }
     })

@@ -22,6 +22,9 @@
 */
 #define SQLITE_CORE 1
 #define SQLITE_AMALGAMATION 1
+#ifndef SQLITE_ENABLE_FTS5
+# define SQLITE_ENABLE_FTS5 1
+#endif
 #ifndef SQLITE_PRIVATE
 # define SQLITE_PRIVATE static
 #endif
