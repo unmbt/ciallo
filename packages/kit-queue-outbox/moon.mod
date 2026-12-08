@@ -1,6 +1,6 @@
 name = "unmbt/ciallo-queue-outbox"
 
-version = "0.3.0"
+version = "0.4.0"
 
 readme = "README.mbt.md"
 
@@ -17,9 +17,9 @@ preferred_target = "native"
 supported_targets = "-all+native+js+wasm"
 
 import {
-  "unmbt/ciallo@0.3.0",
-  "unmbt/ciallo-id@0.3.0",
-  "unmbt/ciallo-queue@0.3.0",
-  "unmbt/ciallo-data@0.2.0",
-  "unmbt/ciallo-orm@0.2.0",
+  "unmbt/ciallo@0.4.0",
+  "unmbt/ciallo-id@0.4.0",
+  "unmbt/ciallo-queue@0.4.0",
+  "unmbt/ciallo-data@0.2.1",
+  "unmbt/ciallo-orm@0.3.0",
 }

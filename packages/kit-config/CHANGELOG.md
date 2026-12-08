@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1 - 2026-12-08
+
+### Patch Changes
+
+- [`809d0e8`](https://github.com/unmbt/ciallo/commit/809d0e8de604e8e0aaa3069ca8aa591a0b3f86e0) Thanks [@Wyatex](https://github.com/Wyatex)! - Wave B release governance and CI alignment (TASK-11): add initial CHANGELOG.md files for unmbt/ciallo-ssr, unmbt/ciallo-ssr-rabbita, unmbt/ciallo-ssr-qjs, unmbt/ciallo-queue-redis, and unmbt/ciallo-queue-outbox; align unmbt/ciallo-config supported_targets changeset coverage with its linked kit group.
+- Updated dependencies [[`2e22cb6`](https://github.com/unmbt/ciallo/commit/2e22cb6460cf2469796c0a215889fe4ece63592d), [`f025e13`](https://github.com/unmbt/ciallo/commit/f025e132073650144a1b8c86a518c66382aac91f), [`c67e5db`](https://github.com/unmbt/ciallo/commit/c67e5dbf0728bd5083a7c1e5c45a45021323c137), [`870bada`](https://github.com/unmbt/ciallo/commit/870badaea988e0e967a8cbdf08ab62e5717392c1), [`85c9b27`](https://github.com/unmbt/ciallo/commit/85c9b277206a821e30271d8f57703f0945f3076c), [`cd24958`](https://github.com/unmbt/ciallo/commit/cd249584fee19f3b54359cda5fde7d3d2b53d906), [`ad7d73e`](https://github.com/unmbt/ciallo/commit/ad7d73ed5aceac58e96b2508607884eaa6af7dbc), [`25f1023`](https://github.com/unmbt/ciallo/commit/25f102361b4a19803461bc1abfd2612990719a15), [`b099f60`](https://github.com/unmbt/ciallo/commit/b099f60b1df2e5d8607564c1b7bc904ac9590815), [`76c24d0`](https://github.com/unmbt/ciallo/commit/76c24d02a05311ad73cc7dfd0126ce140ffb011e)]:
+  - unmbt/ciallo@0.4.0
+  - unmbt/webstd@0.3.0
+
 ## 0.3.0 - 2026-12-03
 
 ### Patch Changes
