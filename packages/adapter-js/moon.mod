@@ -19,4 +19,5 @@ supported_targets = "-all+js"
 import {
   "unmbt/webstd@0.3.0",
   "unmbt/ciallo@0.4.0",
+  "unmbt/ciallo-static@0.4.0",
 }

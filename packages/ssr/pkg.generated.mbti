@@ -11,6 +11,8 @@ import {
 }
 
 // Values
+pub let asset_source_key : @runtime.ContextKey[&@ciallo-static.AssetSource]
+
 pub async fn proxy_ws_peers(&@runtime.WsPeer, &@runtime.WsPeer) -> Unit
 
 // Errors
@@ -39,10 +41,12 @@ pub struct SsrBundle {
   engine : &SsrEngine
   assets : &@ciallo-static.AssetSource?
   kv : &@runtime.KvStore?
+  lifecycle : &@runtime.Lifecycle?
+  health_check : &@runtime.HealthCheck?
   options : SsrOptions
   // private fields
 }
-pub fn SsrBundle::SsrBundle(engine~ : &SsrEngine, assets? : &@ciallo-static.AssetSource, kv? : &@runtime.KvStore, options? : SsrOptions) -> Self
+pub fn SsrBundle::SsrBundle(engine~ : &SsrEngine, assets? : &@ciallo-static.AssetSource, kv? : &@runtime.KvStore, lifecycle? : &@runtime.Lifecycle, health_check? : &@runtime.HealthCheck, options? : SsrOptions) -> Self
 pub async fn SsrBundle::revalidate_path(Self, StringView) -> Int32 noraise
 pub async fn SsrBundle::revalidate_tag(Self, StringView) -> Int32 noraise
 pub impl @core.CapabilityBundle for SsrBundle

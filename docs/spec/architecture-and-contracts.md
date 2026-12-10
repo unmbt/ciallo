@@ -1686,6 +1686,29 @@ pub type JsEnv
 #external
 pub type JsExecutionContext
 
+#external
+pub type JsFetcher
+
+declare pub fn JsEnv::has(self : JsEnv, key : String) -> Bool
+declare pub fn JsEnv::get_var(self : JsEnv, key : String) -> String?
+declare pub fn JsEnv::copy_vars(
+  self : JsEnv,
+  builder : @runtime.EnvBuilder,
+  keys : Array[String],
+) -> @runtime.EnvBuilder
+declare pub fn JsEnv::get_fetcher(self : JsEnv, key : String) -> JsFetcher?
+declare pub fn[T] JsEnv::get_binding_raw(self : JsEnv, key : String) -> T?
+
+pub struct CfAssetsSource {
+  fetcher : JsFetcher
+}
+pub fn CfAssetsSource::CfAssetsSource(fetcher : JsFetcher) -> CfAssetsSource { ... }
+declare pub fn CfAssetsSource::from_js_env(
+  env : JsEnv,
+  key~ : String = "ASSETS",
+) -> CfAssetsSource?
+declare pub impl @static.AssetSource for CfAssetsSource
+
 #derive(Debug, Eq)
 pub(all) struct JsServeOptions {
   host : String
@@ -2018,3 +2041,35 @@ declare pub fn Logger::stderr(
 > - `pub using @core { type AppBuildError, type HttpError, type ProblemDetails, remote_addr_key, type Scope, type PluginMeta, type LifecyclePhase, type TraceEvent, type TraceSummary, trait FromParam, trait IntoResponse, trait CapabilityBundle, type Context, type RouteOptions, type AppOptions, type App }`
 >
 > 下游业务模块仅需导入 `"unmbt/ciallo"` 即可通过 `@ciallo.*` 完成跨端开发；需要独立复用 Web 标准的社区项目只需单独导入 `"unmbt/webstd"`；部署入口按平台引入 `"unmbt/ciallo-native"` 或 `"unmbt/ciallo-js"`。
+
+### 3.11 `v0.5` Wave 1 SSR 契约增补（`unmbt/ciallo-ssr` / `unmbt/ciallo-ssr-qjs`）
+
+```moonbit
+// --- unmbt/ciallo-ssr (packages/ssr, -all+native+js+wasm) ---
+/// 请求级静态资产源注入键（当 SsrBundle 未静态配置 assets 时，允许 Cloudflare Workers 通过 EnvBuilder::bind 绑定 CfAssetsSource）
+declare pub let asset_source_key : @runtime.ContextKey[&@static.AssetSource]
+
+/// --target js 专用：内置幂等 AsyncLocalStorage + globalThis.fetch Loopback 自动代理
+declare pub fn JsNativeModuleEngine::from_esm_handler(
+  handler : JsFetchHandler,
+  patch_global_fetch~ : Bool = true,
+) -> JsNativeModuleEngine
+
+pub fn SsrBundle::SsrBundle(
+  engine~ : &SsrEngine,
+  assets? : &@static.AssetSource,
+  kv? : &@runtime.KvStore,
+  lifecycle? : &@runtime.Lifecycle,
+  health_check? : &@runtime.HealthCheck,
+  options~ : SsrOptions = SsrOptions::SsrOptions(),
+) -> SsrBundle { ... }
+
+// --- unmbt/ciallo-ssr-qjs (packages/ssr-qjs, -all+native) ---
+/// 一步挂载 QjsSsrEngine 的 SsrEngine + Lifecycle + HealthCheck
+declare pub fn QjsSsrEngine::ssr_bundle(
+  self : QjsSsrEngine,
+  assets? : &@static.AssetSource,
+  kv? : &@runtime.KvStore,
+  options~ : @ssr.SsrOptions = @ssr.SsrOptions::SsrOptions(),
+) -> @ssr.SsrBundle
+```

@@ -9,6 +9,7 @@ import {
 
 #cfg(target = "native")
 import {
+  "moonbitlang/core/async/fs",
   "moonbitlang/core/encoding/utf8",
   "unmbt/ciallo-data/telemetry",
 }
@@ -24,11 +25,6 @@ import {
 import {
   "unmbt/ciallo-driver-sqlite" @sqlite,
   "unmbt/ciallo-orm/query",
-} for "test"
-
-#cfg(target = "native")
-import {
-  "moonbitlang/core/async/fs",
 } for "test"
 
 #cfg(target = "native")
@@ -50,6 +46,8 @@ options(
     "native_perf_test.mbt": [ "native" ],
     "native_bench_wbtest.mbt": [ "native" ],
     "stmt_cache_wbtest.mbt": [ "native" ],
+    "parent_dir_native_test.mbt": [ "native" ],
     "js_conn.mbt": [ "js" ],
+    "parent_dir_js_test.mbt": [ "js" ],
   },
 )

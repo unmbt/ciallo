@@ -43,6 +43,8 @@ pub fn build_api_plugin() -> @ciallo.App raise @ciallo.AppBuildError {
 /// Native or `JsNativeModuleEngine` on JS/Edge).
 pub fn build_fullstack_app(
   ssr_engine~ : &@ssr.SsrEngine,
+  ssr_lifecycle? : &@ciallo.Lifecycle,
+  ssr_health_check? : &@ciallo.HealthCheck,
   kv~ : &@ciallo.KvStore = @ciallo.MemoryKv::MemoryKv(),
 ) -> @ciallo.App raise @ciallo.AppBuildError {
   @ciallo.App::App()
@@ -53,6 +55,8 @@ pub fn build_fullstack_app(
       engine=ssr_engine,
       assets=embedded_public_assets(),
       kv~,
+      lifecycle?=ssr_lifecycle,
+      health_check?=ssr_health_check,
       options=@ssr.SsrOptions::SsrOptions(route_rules=[
         @ssr.SsrRouteRule::prerender("/about"),
         @ssr.SsrRouteRule::swr(

@@ -48,8 +48,9 @@ extern "js" fn js_invoke_esm_handler(
     JsNativeResponse,
   ],
   wait_until_fn : (@js_async.Promise[Unit]) -> Unit,
+  patch_global_fetch : Bool,
 ) -> @js_async.Promise[JsNativeResponse] =
-  #| async (handler, url, method, headersFlat, hasBody, bodyBytes, signal, loopbackFn, waitUntilFn) => {
+  #| async (handler, url, method, headersFlat, hasBody, bodyBytes, signal, loopbackFn, waitUntilFn, patchGlobalFetch) => {
   #|   const fn = typeof handler === "function"
   #|     ? handler
   #|     : (handler && typeof handler.fetch === "function" ? handler.fetch : null);
@@ -69,7 +70,7 @@ extern "js" fn js_invoke_esm_handler(
   #|     let subReq;
   #|     if (input instanceof Request) {
   #|       subReq = reqInit !== undefined ? new Request(input, reqInit) : input;
-  #|     } else if (typeof input === "string" && input.startsWith("/") && !input.startsWith("//")) {
+  #|     } else if (typeof input === "string" && input.startsWith("/") && !input.startsWith("//") && !input.startsWith("/\\")) {
   #|       subReq = new Request("http://ciallo.internal" + input, reqInit);
   #|     } else {
   #|       subReq = new Request(input, reqInit);
@@ -82,8 +83,100 @@ extern "js" fn js_invoke_esm_handler(
   #|       subHasBody = true;
   #|       subBytes = new Uint8Array(await subReq.arrayBuffer());
   #|     }
+  #|     const alsForLb = globalThis.__cialloLoopbackAls;
+  #|     if (alsForLb && typeof alsForLb.exit === "function") {
+  #|       const callerStore = alsForLb.getStore();
+  #|       return await new Promise((resolve, reject) => {
+  #|         const restoreCaller = (cb) => {
+  #|           if (callerStore !== undefined) {
+  #|             return alsForLb.run(callerStore, cb);
+  #|           }
+  #|           return alsForLb.exit(cb);
+  #|         };
+  #|         alsForLb.exit(() => {
+  #|           Promise.resolve()
+  #|             .then(() => loopbackFn(subReq.url, subReq.method, subHeaders, subHasBody, subBytes))
+  #|             .then(
+  #|               (val) => restoreCaller(() => resolve(val)),
+  #|               (err) => restoreCaller(() => reject(err)),
+  #|             );
+  #|         });
+  #|       });
+  #|     }
   #|     return await loopbackFn(subReq.url, subReq.method, subHeaders, subHasBody, subBytes);
   #|   };
+  #|   let loopbackAls = null;
+  #|   if (patchGlobalFetch) {
+  #|     if (globalThis.__cialloLoopbackAls) {
+  #|       loopbackAls = globalThis.__cialloLoopbackAls;
+  #|     } else {
+  #|       if (!globalThis.__cialloLoopbackAlsPromise) {
+  #|         globalThis.__cialloLoopbackAlsPromise = (async () => {
+  #|           try {
+  #|             let ALS = typeof globalThis.AsyncLocalStorage === "function"
+  #|               ? globalThis.AsyncLocalStorage
+  #|               : null;
+  #|             if (!ALS) {
+  #|               const mod = await import("node:async_hooks");
+  #|               if (mod && typeof mod.AsyncLocalStorage === "function") {
+  #|                 ALS = mod.AsyncLocalStorage;
+  #|                 if (globalThis.AsyncLocalStorage === undefined) {
+  #|                   globalThis.AsyncLocalStorage = ALS;
+  #|                 }
+  #|               }
+  #|             }
+  #|             if (ALS) {
+  #|               if (!globalThis.__cialloLoopbackAls) {
+  #|                 globalThis.__cialloLoopbackAls = new ALS();
+  #|               }
+  #|               return globalThis.__cialloLoopbackAls;
+  #|             }
+  #|           } catch (_) {}
+  #|           return null;
+  #|         })();
+  #|       }
+  #|       loopbackAls = await globalThis.__cialloLoopbackAlsPromise;
+  #|     }
+  #|     if (loopbackAls && typeof globalThis.fetch === "function" && !globalThis.fetch.__cialloFetchWrapper) {
+  #|       const origFetch = globalThis.fetch;
+  #|       const isLoopbackTarget = (input) => {
+  #|         let rawUrl = "";
+  #|         if (typeof input === "string") {
+  #|           rawUrl = input;
+  #|         } else if (input instanceof URL) {
+  #|           rawUrl = input.href;
+  #|         } else if (input instanceof Request) {
+  #|           rawUrl = input.url;
+  #|         } else {
+  #|           return false;
+  #|         }
+  #|         if (!rawUrl) return false;
+  #|         if (rawUrl.startsWith("/")) {
+  #|           return !rawUrl.startsWith("//") && !rawUrl.startsWith("/\\");
+  #|         }
+  #|         if (/^https?:\/\//i.test(rawUrl)) {
+  #|           try {
+  #|             const parsed = new URL(rawUrl);
+  #|             return parsed.host.toLowerCase() === "ciallo.internal";
+  #|           } catch (_) {
+  #|             return false;
+  #|           }
+  #|         }
+  #|         return false;
+  #|       };
+  #|       const wrappedFetch = function cialloFetch(input, reqInit) {
+  #|         const als = globalThis.__cialloLoopbackAls;
+  #|         const lb = als ? als.getStore() : undefined;
+  #|         if (lb && isLoopbackTarget(input)) {
+  #|           return lb(input, reqInit);
+  #|         }
+  #|         return Reflect.apply(origFetch, globalThis, arguments);
+  #|       };
+  #|       wrappedFetch.__cialloFetchWrapper = true;
+  #|       globalThis.fetch = wrappedFetch;
+  #|       globalThis.__cialloFetchPatched = true;
+  #|     }
+  #|   }
   #|   const env = { fetch: loopbackFetch, CIALLO_LOOPBACK: { fetch: loopbackFetch } };
   #|   const ctx = {
   #|     waitUntil(promise) {
@@ -91,9 +184,79 @@ extern "js" fn js_invoke_esm_handler(
   #|     },
   #|     passThroughOnException() {},
   #|   };
-  #|   const resp = await fn.call(handler, req, env, ctx);
+  #|   const resp = loopbackAls
+  #|     ? await new Promise((resolve, reject) => {
+  #|         const outerStore = loopbackAls.getStore();
+  #|         const restoreOuter = (cb) => {
+  #|           if (outerStore !== undefined) {
+  #|             return loopbackAls.run(outerStore, cb);
+  #|           }
+  #|           if (typeof loopbackAls.exit === "function") {
+  #|             return loopbackAls.exit(cb);
+  #|           }
+  #|           return cb();
+  #|         };
+  #|         loopbackAls.run(loopbackFetch, () => {
+  #|           Promise.resolve()
+  #|             .then(() => fn.call(handler, req, env, ctx))
+  #|             .then(
+  #|               (val) => restoreOuter(() => resolve(val)),
+  #|               (err) => restoreOuter(() => reject(err)),
+  #|             );
+  #|         });
+  #|       })
+  #|     : await (
+  #|         globalThis.__cialloLoopbackAls && typeof globalThis.__cialloLoopbackAls.exit === "function"
+  #|           ? globalThis.__cialloLoopbackAls.exit(() => fn.call(handler, req, env, ctx))
+  #|           : fn.call(handler, req, env, ctx)
+  #|       );
   #|   if (!(resp instanceof Response)) {
   #|     throw new TypeError("JsNativeModuleEngine: ESM handler did not return a Web Response");
+  #|   }
+  #|   if (
+  #|     loopbackAls &&
+  #|     resp.body != null &&
+  #|     typeof resp.body.getReader === "function" &&
+  #|     !(resp.status === 204 || resp.status === 304 || (resp.status >= 100 && resp.status < 200))
+  #|   ) {
+  #|     let rawReader = null;
+  #|     const getReader = () => {
+  #|       if (!rawReader) rawReader = resp.body.getReader();
+  #|       return rawReader;
+  #|     };
+  #|     const runWithLb = (op) => new Promise((resolve, reject) => {
+  #|       const outer = loopbackAls.getStore();
+  #|       const restore = (cb) => {
+  #|         if (outer !== undefined) return loopbackAls.run(outer, cb);
+  #|         if (typeof loopbackAls.exit === "function") return loopbackAls.exit(cb);
+  #|         return cb();
+  #|       };
+  #|       loopbackAls.run(loopbackFetch, () => {
+  #|         Promise.resolve()
+  #|           .then(op)
+  #|           .then(
+  #|             (val) => restore(() => resolve(val)),
+  #|             (err) => restore(() => reject(err)),
+  #|           );
+  #|       });
+  #|     });
+  #|     const wrappedBody = new ReadableStream({
+  #|       async pull(controller) {
+  #|         const { done, value } = await runWithLb(() => getReader().read());
+  #|         if (done) {
+  #|           controller.close();
+  #|         } else {
+  #|           controller.enqueue(value);
+  #|         }
+  #|       },
+  #|       async cancel(reason) {
+  #|         await runWithLb(() => (rawReader ? rawReader.cancel(reason) : resp.body.cancel(reason)));
+  #|       },
+  #|     });
+  #|     if (!globalThis.__cialloWrappedBodies) {
+  #|       globalThis.__cialloWrappedBodies = new WeakMap();
+  #|     }
+  #|     globalThis.__cialloWrappedBodies.set(resp, wrappedBody);
   #|   }
   #|   return resp;
   #| }
@@ -137,7 +300,7 @@ extern "js" fn js_resp_has_body(resp : JsNativeResponse) -> Bool =
 extern "js" fn js_resp_body_stream(
   resp : JsNativeResponse,
 ) -> @js_async.JsReadableStream =
-  #| (resp) => resp.body
+  #| (resp) => (globalThis.__cialloWrappedBodies && globalThis.__cialloWrappedBodies.get(resp)) || resp.body
 
 ///|
 fn flatten_headers(headers : @http.Headers) -> FixedArray[String] {
@@ -186,13 +349,15 @@ async fn webstd_resp_to_js_native(resp : @http.Response) -> JsNativeResponse {
 /// with zero JSON serialization overhead and `FixedArray`/`Bytes` FFI boundaries.
 pub struct JsNativeModuleEngine {
   priv handler : JsFetchHandler
+  priv patch_global_fetch : Bool
 }
 
 ///|
 pub fn JsNativeModuleEngine::from_esm_handler(
   handler : JsFetchHandler,
+  patch_global_fetch~ : Bool = true,
 ) -> JsNativeModuleEngine {
-  { handler, }
+  { handler, patch_global_fetch, }
 }
 
 ///|
@@ -292,6 +457,7 @@ pub impl SsrEngine for JsNativeModuleEngine with fn render(self, req, ctx) -> @h
     abort_controller.signal(),
     loopback_fn,
     wait_until_fn,
+    self.patch_global_fetch,
   ).wait(abort_controller~) catch {
     err =>
       match loopback_err.val {

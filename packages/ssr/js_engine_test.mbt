@@ -142,3 +142,243 @@ async test "REQ-SSR-04 (js): JsNativeModuleEngine bridges WinterTC ESM module, s
   assert_eq(r_fn.status, 200)
   assert_eq(r_fn.body.read_all_text(), "fn:/hello-fn")
 }
+
+///|
+extern "js" fn js_install_external_fetch_spy() -> Unit =
+  #| () => {
+  #|   globalThis.__cialloTestSavedFetch = globalThis.fetch;
+  #|   globalThis.__cialloTestExternalCalls = [];
+  #|   globalThis.fetch = async (input, _init) => {
+  #|     const url = typeof input === "string"
+  #|       ? input
+  #|       : (input instanceof URL ? input.href : String(input?.url ?? ""));
+  #|     globalThis.__cialloTestExternalCalls.push(url);
+  #|     return new Response("external:" + url, { status: 200 });
+  #|   };
+  #| }
+
+///|
+extern "js" fn js_restore_external_fetch_spy() -> Unit =
+  #| () => {
+  #|   if (globalThis.__cialloTestSavedFetch) {
+  #|     globalThis.fetch = globalThis.__cialloTestSavedFetch;
+  #|     delete globalThis.__cialloTestSavedFetch;
+  #|   }
+  #| }
+
+///|
+extern "js" fn js_take_external_fetch_calls() -> FixedArray[String] =
+  #| () => {
+  #|   const list = Array.isArray(globalThis.__cialloTestExternalCalls)
+  #|     ? globalThis.__cialloTestExternalCalls.slice()
+  #|     : [];
+  #|   globalThis.__cialloTestExternalCalls = [];
+  #|   return list;
+  #| }
+
+///|
+extern "js" fn js_make_global_fetch_test_handler() -> @ssr.JsFetchHandler =
+  #| () => ({
+  #|   async fetch(req, env) {
+  #|     const url = new URL(req.url);
+  #|     if (url.pathname === "/whoami-global") {
+  #|       const delay = Number(url.searchParams.get("delay") || "0");
+  #|       if (delay > 0) {
+  #|         await new Promise((r) => setTimeout(r, delay));
+  #|       }
+  #|       const r1 = await globalThis.fetch("/api/whoami");
+  #|       const t1 = await r1.text();
+  #|       const r2 = await globalThis.fetch("http://ciallo.internal/api/whoami");
+  #|       const t2 = await r2.text();
+  #|       return new Response(t1 + "|" + t2, { status: 200 });
+  #|     }
+  #|     if (url.pathname === "/external-and-spoof") {
+  #|       const ext = await globalThis.fetch("https://external.example/data");
+  #|       const spoof = await globalThis.fetch("http://ciallo.internal.evil.com/leak");
+  #|       return new Response((await ext.text()) + ";" + (await spoof.text()), { status: 200 });
+  #|     }
+  #|     if (url.pathname === "/no-patch") {
+  #|       const g = await globalThis.fetch("/api/whoami");
+  #|       const e = await env.fetch("/api/whoami");
+  #|       return new Response((await g.text()) + "|" + (await e.text()), { status: 200 });
+  #|     }
+  #|     if (url.pathname === "/byte-stream-loopback") {
+  #|       const enc = new TextEncoder();
+  #|       let step = 0;
+  #|       const stream = new ReadableStream({
+  #|         type: "bytes",
+  #|         async pull(controller) {
+  #|           step += 1;
+  #|           if (step === 1) {
+  #|             const r = await globalThis.fetch("/api/whoami");
+  #|             controller.enqueue(enc.encode("c1=" + (await r.text()) + ";"));
+  #|           } else if (step === 2) {
+  #|             const r = await globalThis.fetch("http://ciallo.internal/api/whoami");
+  #|             controller.enqueue(enc.encode("c2=" + (await r.text())));
+  #|           } else {
+  #|             controller.close();
+  #|           }
+  #|         },
+  #|       });
+  #|       return new Response(stream, { status: 200 });
+  #|     }
+  #|     if (url.pathname === "/duck-typed") {
+  #|       const r = await globalThis.fetch({ url: "/api/whoami" });
+  #|       return new Response(await r.text(), { status: 200 });
+  #|     }
+  #|     return new Response("unknown", { status: 404 });
+  #|   },
+  #| })
+
+///|
+extern "js" fn js_is_loopback_als_empty() -> Bool =
+  #| () => !(globalThis.__cialloLoopbackAls && globalThis.__cialloLoopbackAls.getStore() !== undefined)
+
+///|
+extern "js" fn js_fetch_patched_flag() -> Bool =
+  #| () => Boolean(globalThis.__cialloFetchPatched)
+
+///|
+async test "TASK-01 (js): JsNativeModuleEngine auto-patches globalThis.fetch via AsyncLocalStorage with zero concurrent cross-talk and external passthrough" {
+  js_install_external_fetch_spy()
+  defer js_restore_external_fetch_spy()
+
+  let api_als_was_empty : Ref[Bool] = { val: false, }
+  let engine = @ssr.JsNativeModuleEngine::from_esm_handler(
+    js_make_global_fetch_test_handler(),
+  )
+  let app = @core.App::App()
+    .get("/api/whoami", ctx => {
+      api_als_was_empty.val = js_is_loopback_als_empty()
+      let sid = ctx.cookie("sid").unwrap_or("anon")
+      let tag = ctx.header("x-tag").unwrap_or("none")
+      @http.Response::text("\{sid}:\{tag}")
+    })
+    .use_bundle(@ssr.SsrBundle::SsrBundle(engine~))
+
+  // 1. Two concurrent SSR renders with staggered delays and different cookies/headers must never cross-talk
+  let res_alice : Ref[String] = { val: "", }
+  let res_bob : Ref[String] = { val: "", }
+  @async.with_task_group(group => {
+    ignore(
+      group.spawn(() => {
+        let h = @http.Headers::Headers()
+        h.set("cookie", "sid=alice")
+        let r = app.fetch(
+          @http.Request::Request(
+            meth=@http.Method::Get,
+            url="/whoami-global?delay=30",
+            headers=h,
+          ),
+        )
+        assert_eq(r.status, 200)
+        res_alice.val = r.body.read_all_text()
+      }),
+    )
+    ignore(
+      group.spawn(() => {
+        let h = @http.Headers::Headers()
+        h.set("cookie", "sid=bob")
+        let r = app.fetch(
+          @http.Request::Request(
+            meth=@http.Method::Get,
+            url="/whoami-global?delay=5",
+            headers=h,
+          ),
+        )
+        assert_eq(r.status, 200)
+        res_bob.val = r.body.read_all_text()
+      }),
+    )
+  })
+  assert_eq(res_alice.val, "alice:none|alice:none")
+  assert_eq(res_bob.val, "bob:none|bob:none")
+  assert_true(api_als_was_empty.val)
+  assert_true(js_fetch_patched_flag())
+  assert_eq(js_take_external_fetch_calls().length(), 0)
+
+  // 1b. Lazy Web Byte Stream (type: "bytes", highWaterMark: 0 like React 19 renderToReadableStream)
+  //     retains per-request loopback ALS inside pull() across concurrent streams!
+  let bs_alice : Ref[String] = { val: "", }
+  let bs_bob : Ref[String] = { val: "", }
+  @async.with_task_group(group => {
+    ignore(
+      group.spawn(() => {
+        let h = @http.Headers::Headers()
+        h.set("cookie", "sid=stream-alice")
+        let r = app.fetch(
+          @http.Request::Request(
+            meth=@http.Method::Get,
+            url="/byte-stream-loopback",
+            headers=h,
+          ),
+        )
+        assert_eq(r.status, 200)
+        bs_alice.val = r.body.read_all_text()
+      }),
+    )
+    ignore(
+      group.spawn(() => {
+        let h = @http.Headers::Headers()
+        h.set("cookie", "sid=stream-bob")
+        let r = app.fetch(
+          @http.Request::Request(
+            meth=@http.Method::Get,
+            url="/byte-stream-loopback",
+            headers=h,
+          ),
+        )
+        assert_eq(r.status, 200)
+        bs_bob.val = r.body.read_all_text()
+      }),
+    )
+  })
+  assert_eq(bs_alice.val, "c1=stream-alice:none;c2=stream-alice:none")
+  assert_eq(bs_bob.val, "c1=stream-bob:none;c2=stream-bob:none")
+  assert_true(js_is_loopback_als_empty())
+  assert_eq(js_take_external_fetch_calls().length(), 0)
+
+  // 1c. Duck-typed { url: "/api/whoami" } is NOT intercepted as Request and falls through to origFetch
+  let r_duck = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/duck-typed"),
+  )
+  assert_eq(r_duck.status, 200)
+  assert_eq(r_duck.body.read_all_text(), "external:/api/whoami")
+  ignore(js_take_external_fetch_calls())
+
+  // 2. External URLs and host-spoofed `ciallo.internal.evil.com` pass through to original fetch
+  let r_ext = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/external-and-spoof"),
+  )
+  assert_eq(r_ext.status, 200)
+  assert_eq(
+    r_ext.body.read_all_text(),
+    "external:https://external.example/data;external:http://ciallo.internal.evil.com/leak",
+  )
+  let ext_calls = js_take_external_fetch_calls()
+  assert_eq(ext_calls.length(), 2)
+  assert_eq(ext_calls[0], "https://external.example/data")
+  assert_eq(ext_calls[1], "http://ciallo.internal.evil.com/leak")
+
+  // 3. patch_global_fetch=false leaves globalThis.fetch untouched while env.fetch still loops back
+  let no_patch_engine = @ssr.JsNativeModuleEngine::from_esm_handler(
+    js_make_global_fetch_test_handler(),
+    patch_global_fetch=false,
+  )
+  let no_patch_app = @core.App::App()
+    .get("/api/whoami", ctx => {
+      @http.Response::text(ctx.cookie("sid").unwrap_or("anon"))
+    })
+    .use_bundle(@ssr.SsrBundle::SsrBundle(engine=no_patch_engine))
+  let h_np = @http.Headers::Headers()
+  h_np.set("cookie", "sid=carol")
+  let r_np = no_patch_app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="/no-patch",
+      headers=h_np,
+    ),
+  )
+  assert_eq(r_np.status, 200)
+  assert_eq(r_np.body.read_all_text(), "external:/api/whoami|carol")
+}

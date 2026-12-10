@@ -16,6 +16,8 @@ pub fn[Table] avg_f64(@ast.Col[Table, Int64]) -> @ast.Projection[Double?]
 
 pub fn build_on_conflict(Array[String], update_cols? : Array[String], target_where? : @ast.Expr) -> @ast.OnConflict
 
+pub fn[T] chunk_by_bind_limit(Array[T], max_bind_params~ : Int32, reserve? : Int32) -> Array[Array[T]]
+
 pub fn[Table, Val] col_proj(@ast.Col[Table, Val], alias_? : String) -> @ast.Projection[Val]
 
 pub fn compile_delete(@dialect.DialectKind, @ast.DeleteAst) -> @dialect.CompiledSql
@@ -77,6 +79,8 @@ pub fn[A] select1(@ast.Projection[A]) -> @query.SelectBuilder1[A]
 pub fn[A, B] select2(@ast.Projection[A], @ast.Projection[B]) -> @query.SelectBuilder2[A, B]
 
 pub fn[A, B, C] select3(@ast.Projection[A], @ast.Projection[B], @ast.Projection[C]) -> @query.SelectBuilder3[A, B, C]
+
+pub fn sql_placeholders(Int32, dialect? : @dialect.DialectKind, start_index? : Int32) -> String
 
 pub fn[Table] sum_i64(@ast.Col[Table, Int64]) -> @ast.Projection[Int64?]
 

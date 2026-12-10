@@ -162,3 +162,35 @@ async test "SqliteDriver preserves REAL 1.0, handles leading SQL comments and no
     other => fail("expected Double(1.0), got \{Repr(other)}")
   }
 }
+
+///|
+test "TASK-06: sqlite_parent_dir handles Unix, Windows, memory, bare, and URI paths" {
+  assert_eq(@sqlite.sqlite_parent_dir(""), None)
+  assert_eq(@sqlite.sqlite_parent_dir(":memory:"), None)
+  assert_eq(@sqlite.sqlite_parent_dir("file:a/b/c.db?mode=rwc"), None)
+  assert_eq(@sqlite.sqlite_parent_dir("local.db"), None)
+  assert_eq(@sqlite.sqlite_parent_dir("./local.db"), None)
+  assert_eq(@sqlite.sqlite_parent_dir("../local.db"), None)
+  assert_eq(@sqlite.sqlite_parent_dir("/root.db"), None)
+  assert_eq(@sqlite.sqlite_parent_dir("//root.db"), None)
+  assert_eq(@sqlite.sqlite_parent_dir("C:\\root.db"), None)
+  assert_eq(@sqlite.sqlite_parent_dir("C:\\\\root.db"), None)
+  assert_eq(@sqlite.sqlite_parent_dir("C:/root.db"), None)
+  assert_eq(@sqlite.sqlite_parent_dir("data/sub/"), None)
+  assert_eq(@sqlite.sqlite_parent_dir("data\\sub\\"), None)
+  assert_eq(@sqlite.sqlite_parent_dir("\\\\server\\test.db"), None)
+  assert_eq(@sqlite.sqlite_parent_dir("\\\\server\\share\\test.db"), None)
+  assert_eq(
+    @sqlite.sqlite_parent_dir("\\\\server\\share\\sub\\test.db"),
+    Some("\\\\server\\share\\sub"),
+  )
+  assert_eq(@sqlite.sqlite_parent_dir("data/sub/app.db"), Some("data/sub"))
+  assert_eq(
+    @sqlite.sqlite_parent_dir("/var/lib/ciallo/app.db"),
+    Some("/var/lib/ciallo"),
+  )
+  assert_eq(
+    @sqlite.sqlite_parent_dir("C:\\data\\sub\\app.db"),
+    Some("C:\\data\\sub"),
+  )
+}

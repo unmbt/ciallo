@@ -248,8 +248,12 @@ async fn main {
 
   let engine = build_engine(pool_size=4, min_idle=1)
   let assets = embedded_public_assets()
-  let app = try! @vinext_demo.build_fullstack_app(ssr_engine=engine, assets~)
-  ignore(try! app.register_lifecycle(engine))
+  let app = try! @vinext_demo.build_fullstack_app(
+    ssr_engine=engine,
+    assets~,
+    ssr_lifecycle=engine,
+    ssr_health_check=engine,
+  )
   @ciallo_native.serve(
     app,
     options=@ciallo_native.NativeServerOptions::NativeServerOptions(port~),

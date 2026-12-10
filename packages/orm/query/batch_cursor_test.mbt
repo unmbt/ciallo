@@ -40,6 +40,93 @@ test "dialect_max_params and effective_insert_batch_size cap rows by dialect lim
 }
 
 ///|
+test "TASK-06: chunk_by_bind_limit and sql_placeholders handle edge cases across dialects" {
+  let empty : Array[Int32] = []
+  assert_eq(@query.chunk_by_bind_limit(empty, max_bind_params=100).length(), 0)
+
+  let ids : Array[Int32] = [1, 2, 3, 4, 5, 6, 7]
+  let chunks = @query.chunk_by_bind_limit(ids, max_bind_params=5, reserve=2)
+  assert_eq(chunks.length(), 3)
+  assert_eq(chunks[0], [1, 2, 3])
+  assert_eq(chunks[1], [4, 5, 6])
+  assert_eq(chunks[2], [7])
+
+  // reserve >= max_bind_params clamps chunk size to 1
+  let clamped = @query.chunk_by_bind_limit(
+    [10, 20, 30],
+    max_bind_params=5,
+    reserve=10,
+  )
+  assert_eq(clamped.length(), 3)
+  assert_eq(clamped[0], [10])
+  assert_eq(clamped[1], [20])
+  assert_eq(clamped[2], [30])
+
+  // Negative reserve treated as 0
+  let neg_res = @query.chunk_by_bind_limit(
+    [1, 2, 3],
+    max_bind_params=2,
+    reserve=-5,
+  )
+  assert_eq(neg_res.length(), 2)
+  assert_eq(neg_res[0], [1, 2])
+  assert_eq(neg_res[1], [3])
+
+  // sql_placeholders across SQLite, MySQL, Postgres (with start_index and zero/negative count)
+  assert_eq(@query.sql_placeholders(0), "")
+  assert_eq(@query.sql_placeholders(-3), "")
+  assert_eq(@query.sql_placeholders(1), "?")
+  assert_eq(@query.sql_placeholders(4), "?, ?, ?, ?")
+  assert_eq(
+    @query.sql_placeholders(3, dialect=@dialect.DialectKind::MySql),
+    "?, ?, ?",
+  )
+  assert_eq(
+    @query.sql_placeholders(3, dialect=@dialect.DialectKind::Postgres),
+    "$1, $2, $3",
+  )
+  assert_eq(
+    @query.sql_placeholders(
+      3,
+      dialect=@dialect.DialectKind::Postgres,
+      start_index=4,
+    ),
+    "$4, $5, $6",
+  )
+  assert_eq(
+    @query.sql_placeholders(
+      2,
+      dialect=@dialect.DialectKind::Postgres,
+      start_index=0,
+    ),
+    "$1, $2",
+  )
+
+  // Int32 overflow/underflow safety
+  let underflow = @query.chunk_by_bind_limit(
+    [1, 2, 3],
+    max_bind_params=-2,
+    reserve=2147483647,
+  )
+  assert_eq(underflow.length(), 3)
+  assert_eq(underflow[0], [1])
+  let huge_cap = @query.chunk_by_bind_limit(
+    [1, 2, 3],
+    max_bind_params=2147483647,
+  )
+  assert_eq(huge_cap.length(), 1)
+  assert_eq(huge_cap[0], [1, 2, 3])
+  assert_eq(
+    @query.sql_placeholders(
+      2,
+      dialect=@dialect.DialectKind::Postgres,
+      start_index=2147483647,
+    ),
+    "$2147483647, $2147483648",
+  )
+}
+
+///|
 async test "Db::insert_many splits batches and Db::upsert emits ON CONFLICT DO UPDATE / DO NOTHING" {
   let mock = @driver.MemoryMockDriver::MemoryMockDriver(
     dialect=@dialect.DialectKind::Postgres,

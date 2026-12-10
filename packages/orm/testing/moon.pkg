@@ -1,14 +1,14 @@
 import {
+  "moonbitlang/core/async",
+  "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-orm/dialect" @orm_dialect,
+  "unmbt/ciallo-orm/driver" @orm_driver,
   "unmbt/ciallo-orm/query" @orm_query,
+  "unmbt/ciallo-orm/schema" @orm_schema,
 }
 
 import {
-  "moonbitlang/core/async",
-  "unmbt/ciallo-data/codec",
   "unmbt/ciallo-orm/ast" @orm_ast,
-  "unmbt/ciallo-orm/dialect" @orm_dialect,
-  "unmbt/ciallo-orm/driver" @orm_driver,
-  "unmbt/ciallo-orm/schema" @orm_schema,
   "unmbt/ciallo-orm/testing" @orm_testing,
 } for "test"
 

@@ -405,6 +405,18 @@ async fn open_sqlite_conn(
   read_only : Bool,
 ) -> SqliteConn raise @codec.DataError {
   @async.pause()
+  if !read_only && !config.is_memory() && config.create_parent_dirs {
+    match sqlite_parent_dir(config.path) {
+      Some(parent) =>
+        @fs.mkdir(parent, permission=0o755, recursive=true, allow_existing=true) catch {
+          err =>
+            raise @codec.DataError::ConnectionFailed(
+              "failed to create parent directory '\{parent}' for sqlite database '\{config.path}': \{err}",
+            )
+        }
+      None => ()
+    }
+  }
   let flags = if read_only && !config.is_memory() {
     SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_FULLMUTEX
   } else {

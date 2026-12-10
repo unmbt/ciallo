@@ -16,6 +16,8 @@ pub fn is_read_only_sql(StringView) -> Bool
 
 pub fn map_sqlite_error(Int32, String) -> @codec.DataError
 
+pub fn sqlite_parent_dir(String) -> String?
+
 // Errors
 
 // Types and methods
@@ -28,8 +30,9 @@ pub(all) struct SqliteConfig {
   busy_timeout_ms : Int32
   reader_pool_size : Int32
   acquire_timeout_ms : Int32
+  create_parent_dirs : Bool
 }
-pub fn SqliteConfig::SqliteConfig(path? : String, wal_mode? : Bool, synchronous? : String, foreign_keys? : Bool, busy_timeout_ms? : Int32, reader_pool_size? : Int32, acquire_timeout_ms? : Int32) -> Self
+pub fn SqliteConfig::SqliteConfig(path? : String, wal_mode? : Bool, synchronous? : String, foreign_keys? : Bool, busy_timeout_ms? : Int32, reader_pool_size? : Int32, acquire_timeout_ms? : Int32, create_parent_dirs? : Bool) -> Self
 pub fn SqliteConfig::in_memory() -> Self
 pub fn SqliteConfig::is_memory(Self) -> Bool
 

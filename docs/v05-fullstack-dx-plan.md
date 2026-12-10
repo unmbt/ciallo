@@ -70,7 +70,7 @@
 
 ## 2. Wave 1：纯 MoonBit 底座增强与双端无缝收敛
 
-### - [ ] `TASK-01` [P0] `JsNativeModuleEngine` 内置 `AsyncLocalStorage` 请求级 `globalThis.fetch` Loopback 自动代理
+### - [x] `TASK-01` [P0] `JsNativeModuleEngine` 内置 `AsyncLocalStorage` 请求级 `globalThis.fetch` Loopback 自动代理
 
 - **定位**：`packages/ssr/js_engine.mbt`
 - **现状痛点**：
@@ -96,7 +96,7 @@
 
 ---
 
-### - [ ] `TASK-02` [P0] `unmbt/ciallo-orm/testing` 新增 `D1GuardDriver`（本地测试拦截 D1 约束）
+### - [x] `TASK-02` [P0] `unmbt/ciallo-orm/testing` 新增 `D1GuardDriver`（本地测试拦截 D1 约束）
 
 - **定位**：`packages/orm/testing/d1_guard.mbt`（新建）、`packages/orm/testing/moon.pkg`
 - **现状痛点**：
@@ -122,7 +122,7 @@
 
 ---
 
-### - [ ] `TASK-03` [P1] `OrmBundle` 支持单例 DB 与请求级 Env DB（Cloudflare D1）双模注入
+### - [x] `TASK-03` [P1] `OrmBundle` 支持单例 DB 与请求级 Env DB（Cloudflare D1）双模注入
 
 - **定位**：`packages/orm/plugin/plugin.mbt`、`packages/orm/plugin/plugin_test.mbt`
 - **现状痛点**：
@@ -149,7 +149,7 @@
 
 ---
 
-### - [ ] `TASK-04` [P1] `adapter-js` 补齐 `JsEnv` 绑定/变量读取与 `CfAssetsSource`，`driver-d1` 补齐 Env 构造辅助
+### - [x] `TASK-04` [P1] `adapter-js` 补齐 `JsEnv` 绑定/变量读取与 `CfAssetsSource`，`driver-d1` 补齐 Env 构造辅助
 
 - **定位**：`packages/adapter-js/`、`packages/driver-d1/`
 - **现状痛点**：
@@ -172,7 +172,7 @@
 
 ---
 
-### - [ ] `TASK-05` [P1] `SsrBundle` / `QjsSsrEngine` 支持引擎 `Lifecycle` 与 `HealthCheck` 自动注册
+### - [x] `TASK-05` [P1] `SsrBundle` / `QjsSsrEngine` 支持引擎 `Lifecycle` 与 `HealthCheck` 自动注册
 
 - **定位**：`packages/ssr/ssr.mbt`、`packages/ssr-qjs/ssr_qjs.mbt`
 - **现状痛点**：
@@ -206,7 +206,7 @@
 
 ---
 
-### - [ ] `TASK-06` [P2] `driver-sqlite` 自动建父目录 + `orm/query` 通用参数分片辅助
+### - [x] `TASK-06` [P2] `driver-sqlite` 自动建父目录 + `orm/query` 通用参数分片辅助
 
 - **定位**：`packages/driver-sqlite/{config.mbt,native_conn.mbt,js_conn.mbt}`、`packages/orm/query/batch_and_cursor.mbt`
 - **现状痛点**：

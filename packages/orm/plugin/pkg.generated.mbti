@@ -10,7 +10,9 @@ import {
 }
 
 // Values
-pub fn bundle(@query.Db, name? : String, seed? : String, on_close? : async () -> Unit) -> &@core.CapabilityBundle
+pub fn bundle(@query.Db, name? : String, seed? : String, on_close? : async () -> Unit, actor_id_extractor? : (@core.Context) -> String?) -> &@core.CapabilityBundle
+
+pub fn bundle_per_request(name? : String, seed? : String, actor_id_extractor? : (@core.Context) -> String?) -> &@core.CapabilityBundle
 
 pub async fn data_error_mapper(@core.Context, Error) -> @http.Response?
 
@@ -21,6 +23,11 @@ pub fn map_data_error(@codec.DataError, trace_id? : String, instance? : String) 
 // Errors
 
 // Types and methods
+pub struct OrmBundle {
+  // private fields
+}
+pub fn OrmBundle::OrmBundle(db? : @query.Db, name? : String, seed? : String, on_close? : async () -> Unit, actor_id_extractor? : (@core.Context) -> String?) -> Self
+pub impl @core.CapabilityBundle for OrmBundle
 
 // Type aliases
 

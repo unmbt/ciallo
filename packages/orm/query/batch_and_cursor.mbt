@@ -28,6 +28,77 @@ pub fn effective_insert_batch_size(
 }
 
 ///|
+/// Splits `items` into contiguous chunks sized to fit within a driver's `max_bind_params`
+/// statement limit after reserving `reserve` bind slots for other parameters in the same query.
+/// Always enforces a minimum chunk size of `1` and returns `[]` for empty input.
+pub fn[T] chunk_by_bind_limit(
+  items : Array[T],
+  max_bind_params~ : Int32,
+  reserve~ : Int32 = 0,
+) -> Array[Array[T]] {
+  if items.is_empty() {
+    return []
+  }
+  let eff_reserve = if reserve < 0 { 0 } else { reserve }
+  let step = if max_bind_params <= 1 || eff_reserve >= max_bind_params {
+    1
+  } else {
+    max_bind_params - eff_reserve
+  }
+  let total = items.length()
+  let out : Array[Array[T]] = []
+  let mut offset = 0
+  while offset < total {
+    let remaining = total - offset
+    let take = if step < remaining { step } else { remaining }
+    let end = offset + take
+    let chunk : Array[T] = Array(capacity=take)
+    for i in offset..<end {
+      chunk.push(items[i])
+    }
+    out.push(chunk)
+    offset = end
+  }
+  out
+}
+
+///|
+/// Generates a comma-separated SQL placeholder list for `IN (...)` clauses across dialects:
+/// - SQLite / MySQL: `"?, ?, ?"`
+/// - PostgreSQL: `"$1, $2, $3"` (starting at `start_index`, clamped to `>= 1`)
+/// Returns `""` when `count <= 0`.
+pub fn sql_placeholders(
+  count : Int32,
+  dialect~ : @dialect.DialectKind = @dialect.DialectKind::Sqlite,
+  start_index~ : Int32 = 1,
+) -> String {
+  if count <= 0 {
+    return ""
+  }
+  let sb = StringBuilder()
+  match dialect {
+    @dialect.DialectKind::Postgres => {
+      let base = (if start_index < 1 { 1 } else { start_index }).to_int64()
+      for i in 0..<count {
+        if i > 0 {
+          sb.write_string(", ")
+        }
+        sb.write_char('$')
+        sb.write_string((base + i.to_int64()).to_string())
+      }
+    }
+    @dialect.DialectKind::Sqlite | @dialect.DialectKind::MySql =>
+      for i in 0..<count {
+        if i > 0 {
+          sb.write_string(", ")
+        }
+        sb.write_char('?')
+      }
+  }
+  sb.to_string()
+}
+
+///|
 /// Batch multi-row `INSERT` / `UPSERT` (`ON CONFLICT`) executor working over any `SqlExecutor` (`Db` or `DbTx`).
 /// Automatically splits rows into dialect-safe parameter chunks (SQLite 32,766 / PG 65,535).
 #callsite(autofill(loc))

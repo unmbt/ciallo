@@ -4,6 +4,41 @@
 pub type D1Database
 
 ///|
+#external
+priv type RawJsEnv
+
+///|
+fn[E] as_raw_js_env(env : E) -> RawJsEnv = "%identity"
+
+///|
+extern "js" fn js_env_has_d1(env : RawJsEnv, key : String) -> Bool =
+  #| (env, key) => {
+  #|   if (env == null || (typeof env !== "object" && typeof env !== "function")) return false;
+  #|   if (key in Object.prototype && !Object.prototype.hasOwnProperty.call(env, key)) return false;
+  #|   const b = env[key];
+  #|   return Boolean(b && typeof b === "object" && typeof b.prepare === "function");
+  #| }
+
+///|
+extern "js" fn js_env_get_d1_unchecked(
+  env : RawJsEnv,
+  key : String,
+) -> D1Database =
+  #| (env, key) => env[key]
+
+///|
+/// Extracts a Cloudflare `D1Database` binding from an arbitrary host JS `env` object
+/// (such as `@ciallo_js.JsEnv`) without requiring a module dependency on `unmbt/ciallo-js`.
+pub fn[E] D1Database::from_env(env : E, key~ : String = "DB") -> D1Database? {
+  let raw = as_raw_js_env(env)
+  if js_env_has_d1(raw, key) {
+    Some(js_env_get_d1_unchecked(raw, key))
+  } else {
+    None
+  }
+}
+
+///|
 extern "js" fn js_d1_query(
   db : D1Database,
   sql : String,
@@ -353,6 +388,20 @@ pub fn D1Driver::D1Driver(
   use_bigint_for_large_i64~ : Bool = false,
 ) -> D1Driver {
   { db, use_bigint_for_large_i64, }
+}
+
+///|
+/// Extracts a Cloudflare `D1Database` binding at `key` (default `"DB"`) from any host JS `env`
+/// object (e.g. `@ciallo_js.JsEnv`) and wraps it in a `D1Driver` with zero boilerplate FFI.
+pub fn[E] D1Driver::from_env(
+  env : E,
+  key~ : String = "DB",
+  use_bigint_for_large_i64~ : Bool = false,
+) -> D1Driver? {
+  match D1Database::from_env(env, key~) {
+    Some(db) => Some(D1Driver::D1Driver(db, use_bigint_for_large_i64~))
+    None => None
+  }
 }
 
 ///|

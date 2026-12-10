@@ -1659,3 +1659,22 @@ pub impl @runtime.HealthCheck for QjsSsrEngine with fn check(self) -> @runtime.H
 
 ///|
 pub extend QjsSsrEngine with @runtime.HealthCheck::{check_name, check}
+
+///|
+/// Builds an `@ssr.SsrBundle` pre-wired with this engine's `SsrEngine`,
+/// `Lifecycle` (warm-up / background drain / graceful shutdown), and `HealthCheck` (`/readyz`).
+pub fn QjsSsrEngine::ssr_bundle(
+  self : QjsSsrEngine,
+  assets? : &@static.AssetSource,
+  kv? : &@runtime.KvStore,
+  options~ : @ssr.SsrOptions = @ssr.SsrOptions::SsrOptions(),
+) -> @ssr.SsrBundle {
+  @ssr.SsrBundle::SsrBundle(
+    engine=self as &@ssr.SsrEngine,
+    assets?,
+    kv?,
+    lifecycle=self as &@runtime.Lifecycle,
+    health_check=self as &@runtime.HealthCheck,
+    options~,
+  )
+}

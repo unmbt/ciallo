@@ -91,6 +91,8 @@ pub using @query {
   preload_belongs_to,
   dialect_max_params,
   effective_insert_batch_size,
+  chunk_by_bind_limit,
+  sql_placeholders,
   insert_many_exec,
   build_on_conflict,
   type CursorKeySpec,

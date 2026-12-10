@@ -11,6 +11,7 @@ import {
   "unmbt/ciallo/runtime",
   "unmbt/ciallo-data/codec",
   "unmbt/ciallo-data/pool",
+  "unmbt/ciallo-static" @static,
   "unmbt/ciallo-ssr" @ssr,
   "unmbt/quickjs/core" @qjs,
 }

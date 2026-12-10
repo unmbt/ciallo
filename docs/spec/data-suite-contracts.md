@@ -532,6 +532,20 @@ pub async fn[E : @driver.SqlExecutor, T : @schema.FromRow] raw_query(
   params? : Array[(String, @schema.SqlValue)],
   loc~ : SourceLoc,
 ) -> Array[T] raise @codec.DataError { ... }
+
+/// 按驱动单语句最大绑定参数上限自动分片（扣除同语句其他绑定参数占用的 reserve 配额，下限兜底 1）
+declare pub fn[T] chunk_by_bind_limit(
+  items : Array[T],
+  max_bind_params~ : Int32,
+  reserve~ : Int32 = 0,
+) -> Array[Array[T]]
+
+/// 生成跨方言 IN (...) 参数占位符串（SQLite/MySQL: "?, ?", Postgres: "$1, $2"）
+declare pub fn sql_placeholders(
+  count : Int32,
+  dialect~ : @dialect.DialectKind = @dialect.DialectKind::Sqlite,
+  start_index~ : Int32 = 1,
+) -> String
 ```
 
 ### 3.3 统一生成器 `unmbt/ciallo-gen` 的 ORM 代码生成与 `unmbt/ciallo-migrate` 迁移闭环
@@ -1021,3 +1035,54 @@ pub async fn[Doc, Out : @bson.FromBson] Collection::aggregate(
 - **出参安全双保险（双轨脱敏 + O(1) `schema_id` 门禁）**：在 `*_typed` 强类型路由返回公开 DTO 或在动态路由通过 `ctx.ok(UserOut::from(user))` 且通过 `schema_id` 比对时走编译期零开销快路径；若返回动态 JSON 或误传不匹配类型，只要路由配置了 `RouteOptions::response_schema`，`MapResponse` 仍会通过 `normalize_json` 精确剥离 `password_hash` 等敏感字段。
 - **可移植 `KvStore` 替换与 `ciallo-testing` 事务回滚测试**：单测与原型期依赖 `@ciallo.KvStore` + `@ciallo.MemoryKv`，生产只需经 `unmbt/ciallo-redis-plugin` 注入 `RedisKvStore`；数据库集成测试借助 `ciallo-testing` 的 `with_rollback_tx(db, async fn(tx) { ... })`（借鉴 `sqlx::test`）自动包裹在事务内并在用例结束时强制回滚，实现毫秒级并行无污染真实库测试。
 - **租户上下文穿透**：在 `BeforeHandle` 鉴权后通过强类型键写入 `ctx.set(tenant_id_key, tid)`，查询构造时传入 `QueryContext`，`TenantHook` 自动向每条 SQL 注入 `AND tenant_id = ?`。
+
+### 6.4 `v0.5` Wave 1 数据套件 DX 契约增补（`orm/{testing,plugin}` / `driver-d1` / `driver-sqlite`）
+
+```moonbit
+// --- unmbt/ciallo-orm/testing (packages/orm/testing, -all+native+js+wasm) ---
+/// 本地测试代理驱动：严格复刻 Cloudflare D1 的 100 参数上限、禁止事务内写查询/RETURNING、禁止写后读及 Savepoint 水位回滚契约
+pub struct D1GuardDriver { ... }
+pub fn D1GuardDriver::D1GuardDriver(inner : &@orm_driver.SqlDriver) -> D1GuardDriver { ... }
+declare pub impl @orm_driver.SqlDriver for D1GuardDriver
+
+// --- unmbt/ciallo-orm/plugin (packages/orm/plugin) ---
+/// 支持单例 DB（Native/Node/Bun）与请求级 Env DB（Cloudflare D1）双模装配
+pub struct OrmBundle { ... }
+pub fn OrmBundle::OrmBundle(
+  db? : @query.Db,
+  name~ : String = "ciallo-orm",
+  seed? : String,
+  on_close? : async () -> Unit,
+  actor_id_extractor? : (@core.Context) -> String?,
+) -> OrmBundle { ... }
+declare pub impl @core.CapabilityBundle for OrmBundle
+
+/// 向后兼容的单例 DB 工厂方法
+declare pub fn bundle(
+  db : @query.Db,
+  name~ : String = "ciallo-orm",
+  seed? : String,
+  on_close? : async () -> Unit,
+  actor_id_extractor? : (@core.Context) -> String?,
+) -> &@core.CapabilityBundle
+
+/// 纯请求级 Env 绑定模式工厂方法（无单例 Db，仅注册 data_error_mapper 与 on_before_handle 上下文注入）
+declare pub fn bundle_per_request(
+  name~ : String = "ciallo-orm",
+  seed? : String,
+  actor_id_extractor? : (@core.Context) -> String?,
+) -> &@core.CapabilityBundle
+
+// --- unmbt/ciallo-driver-d1 (packages/driver-d1, -all+js) ---
+/// 零依赖 adapter-js，直接从任意宿主 JS Env 对象提取 D1Database / D1Driver
+declare pub fn[E] D1Database::from_env(env : E, key~ : String = "DB") -> D1Database?
+declare pub fn[E] D1Driver::from_env(
+  env : E,
+  key~ : String = "DB",
+  use_bigint_for_large_i64~ : Bool = false,
+) -> D1Driver?
+
+// --- unmbt/ciallo-driver-sqlite (packages/driver-sqlite, -all+native+js) ---
+/// SqliteConfig 新增 create_parent_dirs~ : Bool = true（非内存、非只读文件库自动递归建父目录）
+declare pub fn sqlite_parent_dir(path : String) -> String?
+```

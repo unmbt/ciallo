@@ -44,3 +44,8 @@ pub fn worker_fetch(req : @ciallo_js.JsRequest, env : @ciallo_js.JsEnv, ctx : @c
 }
 ```
 > `serve()` uses dynamic `await import("node:http")` only when called on Node.js, so Cloudflare Workers bundles using `to_fetch_handler` remain 100% free of static `node:*` imports.
+
+## `JsEnv` Bindings & Cloudflare `[assets]`
+- Read string vars safely via `js_env.has(key)`, `js_env.get_var(key)`, and `js_env.copy_vars(builder, keys)` (ignores `Object.prototype` properties and non-strings).
+- Extract Cloudflare Fetcher / Service Bindings via `js_env.get_fetcher("ASSETS")` or arbitrary opaque `#external` bindings via `js_env.get_binding_raw(key)`.
+- Wrap `env.ASSETS` as an `@static.AssetSource` via `CfAssetsSource::from_js_env(js_env)` (404 returns `None` to fall through to `SsrBundle` / app fallback).

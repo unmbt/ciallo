@@ -17,8 +17,11 @@ pub fn build_native_engine(
 async fn main {
   @async.pause()
   let engine = build_native_engine()
-  let app = try! @ssr_demo.build_fullstack_app(ssr_engine=engine)
-  ignore(try! app.register_lifecycle(engine))
+  let app = try! @ssr_demo.build_fullstack_app(
+    ssr_engine=engine,
+    ssr_lifecycle=engine,
+    ssr_health_check=engine,
+  )
   @ciallo_native.serve(
     app,
     options=@ciallo_native.NativeServerOptions::NativeServerOptions(port=8080),

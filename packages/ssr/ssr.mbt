@@ -148,10 +148,22 @@ pub fn SsrOptions::SsrOptions(
 }
 
 ///|
+
+///|
+/// Per-request static asset source binding key (e.g. Cloudflare Workers `env.ASSETS`
+/// wrapped in `@ciallo_js.CfAssetsSource`) used when `SsrBundle` has no static `assets`.
+pub let asset_source_key : @runtime.ContextKey[&@static.AssetSource] = @runtime.ContextKey::new(
+  "ciallo.ssr.asset_source",
+  missing_status=404,
+)
+
+///|
 pub struct SsrBundle {
   engine : &SsrEngine
   assets : &@static.AssetSource?
   kv : &@runtime.KvStore?
+  lifecycle : &@runtime.Lifecycle?
+  health_check : &@runtime.HealthCheck?
   options : SsrOptions
   priv single_flight : @data.SingleFlight[SwrOutcome]
   priv prerender_mem : BoundedPrerenderCache
@@ -163,12 +175,16 @@ pub fn SsrBundle::SsrBundle(
   engine~ : &SsrEngine,
   assets? : &@static.AssetSource,
   kv? : &@runtime.KvStore,
+  lifecycle? : &@runtime.Lifecycle,
+  health_check? : &@runtime.HealthCheck,
   options~ : SsrOptions = SsrOptions::SsrOptions(),
 ) -> SsrBundle {
   {
     engine,
     assets,
     kv,
+    lifecycle,
+    health_check,
     options,
     single_flight: @data.SingleFlight::SingleFlight(),
     prerender_mem: BoundedPrerenderCache::new(),
@@ -330,6 +346,7 @@ async fn render_with_timeout(
 ///|
 async fn SsrBundle::serve_spa_shell(
   self : SsrBundle,
+  ctx : @core.Context,
   req : @http.Request,
   shell_asset : String,
 ) -> @http.Response {
@@ -342,9 +359,13 @@ async fn SsrBundle::serve_spa_shell(
   let source = match self.assets {
     Some(s) => s
     None =>
-      raise @core.HttpError::not_found(
-        "SPA shell asset '\{shell_asset}' unavailable: no AssetSource configured",
-      )
+      match ctx.get(asset_source_key) {
+        Some(s) => s
+        None =>
+          raise @core.HttpError::not_found(
+            "SPA shell asset '\{shell_asset}' unavailable: no AssetSource configured",
+          )
+      }
   }
   let norm = match @static.safe_normalize_path(shell_asset[:]) {
     Some(p) => p
@@ -388,7 +409,8 @@ async fn SsrBundle::handle_fallback(
   let norm_url : @url.Url = { ..req.url, path: norm_path, }
   let (mode, vary_headers) = match_route_rule(norm_url, self.options)
   match mode {
-    SsrRenderMode::Spa(shell_asset~) => self.serve_spa_shell(req, shell_asset)
+    SsrRenderMode::Spa(shell_asset~) =>
+      self.serve_spa_shell(ctx, req, shell_asset)
     SsrRenderMode::Dynamic => {
       let (ssr_ctx, loopback_cookies) = build_render_context(
         ctx,
@@ -444,10 +466,10 @@ pub impl @core.CapabilityBundle for SsrBundle with fn meta(self) -> @core.Plugin
 
 ///|
 pub impl @core.CapabilityBundle for SsrBundle with fn install(self, app) -> Unit raise @core.AppBuildError {
+  let static_opts = self.options.static_options
+  let api_prefixes = self.options.api_prefixes
   match self.assets {
-    Some(source) => {
-      let static_opts = self.options.static_options
-      let api_prefixes = self.options.api_prefixes
+    Some(source) =>
       ignore(
         app.on_request(ctx => {
           let req = ctx.request()
@@ -457,7 +479,28 @@ pub impl @core.CapabilityBundle for SsrBundle with fn install(self, app) -> Unit
           @static.serve_static_request(req, source, options=static_opts)
         }),
       )
-    }
+    None =>
+      ignore(
+        app.on_request(ctx => {
+          match ctx.get(asset_source_key) {
+            Some(source) => {
+              let req = ctx.request()
+              if is_api_path(req.url.path, api_prefixes) {
+                return None
+              }
+              @static.serve_static_request(req, source, options=static_opts)
+            }
+            None => None
+          }
+        }),
+      )
+  }
+  match self.lifecycle {
+    Some(lc) => ignore(app.register_lifecycle(lc))
+    None => ()
+  }
+  match self.health_check {
+    Some(hc) => ignore(app.register_health_check(hc))
     None => ()
   }
   ignore(app.fallback(ctx => self.handle_fallback(ctx)))

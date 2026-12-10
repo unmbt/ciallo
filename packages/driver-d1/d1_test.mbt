@@ -250,3 +250,28 @@ async test "D1 stmt.raw preserves duplicate JOIN columns, decodes BLOBs as Bytes
   assert_true(missing_err)
   tx.commit()
 }
+
+///|
+#external
+priv type MockCfEnv
+
+///|
+extern "js" fn js_make_d1_env(db : @d1.D1Database) -> MockCfEnv =
+  #| (db) => ({ DB: db, NOT_D1: { foo: 1 }, STR_VAR: "hello" })
+
+///|
+async test "TASK-04: D1Database::from_env and D1Driver::from_env extract D1 binding without adapter-js dependency" {
+  let env = js_make_d1_env(js_mock_raw_d1_db())
+  assert_true(@d1.D1Database::from_env(env) is Some(_))
+  assert_true(@d1.D1Database::from_env(env, key="NOT_D1") is None)
+  assert_true(@d1.D1Database::from_env(env, key="STR_VAR") is None)
+  assert_true(@d1.D1Database::from_env(env, key="MISSING") is None)
+  assert_true(@d1.D1Database::from_env(env, key="toString") is None)
+
+  let driver = match @d1.D1Driver::from_env(env) {
+    Some(d) => d
+    None => fail("expected D1Driver from env.DB")
+  }
+  let rows = @driver.SqlDriver::query_rows(driver, "SELECT 1", [])
+  assert_eq(rows.length(), 1)
+}

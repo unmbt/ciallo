@@ -167,6 +167,8 @@ pub fn build_api_plugin() -> @ciallo.App raise @ciallo.AppBuildError {
 pub fn build_fullstack_app(
   ssr_engine~ : &@ssr.SsrEngine,
   assets? : &@static.AssetSource,
+  ssr_lifecycle? : &@ciallo.Lifecycle,
+  ssr_health_check? : &@ciallo.HealthCheck,
   kv~ : &@ciallo.KvStore = @ciallo.MemoryKv::MemoryKv(),
 ) -> @ciallo.App raise @ciallo.AppBuildError {
   let api = build_api_plugin()
@@ -216,6 +218,8 @@ pub fn build_fullstack_app(
       engine=ssr_engine,
       assets?,
       kv~,
+      lifecycle?=ssr_lifecycle,
+      health_check?=ssr_health_check,
       options=@ssr.SsrOptions::SsrOptions(route_rules=[
         @ssr.SsrRouteRule::swr(
           "/",

@@ -17,7 +17,7 @@ pub fn api_info() -> @openapi.OpenApiInfo
 
 pub fn build_api_plugin() -> @core.App raise @core.AppBuildError
 
-pub fn build_fullstack_app(ssr_engine~ : &@ciallo-ssr.SsrEngine, kv? : &@runtime.KvStore) -> @core.App raise @core.AppBuildError
+pub fn build_fullstack_app(ssr_engine~ : &@ciallo-ssr.SsrEngine, ssr_lifecycle? : &@runtime.Lifecycle, ssr_health_check? : &@runtime.HealthCheck, kv? : &@runtime.KvStore) -> @core.App raise @core.AppBuildError
 
 pub fn embedded_public_assets() -> @vfs.MemoryAssetSource
 

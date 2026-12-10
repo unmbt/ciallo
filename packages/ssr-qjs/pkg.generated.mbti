@@ -5,6 +5,7 @@ import {
   "moonbitlang/core/debug",
   "unmbt/ciallo-data/pool",
   "unmbt/ciallo-ssr",
+  "unmbt/ciallo-static",
   "unmbt/ciallo/runtime",
   "unmbt/webstd/http",
 }
@@ -55,6 +56,7 @@ pub async fn QjsSsrEngine::on_stop(Self) -> Unit
 pub fn QjsSsrEngine::pool_stats(Self) -> @pool.PoolStats
 pub async fn QjsSsrEngine::render(Self, @http.Request, @ciallo-ssr.SsrRenderContext) -> @http.Response raise @ciallo-ssr.SsrError
 pub async fn QjsSsrEngine::run_background(Self) -> Unit
+pub fn QjsSsrEngine::ssr_bundle(Self, assets? : &@ciallo-static.AssetSource, kv? : &@runtime.KvStore, options? : @ciallo-ssr.SsrOptions) -> @ciallo-ssr.SsrBundle
 pub impl @ciallo-ssr.SsrEngine for QjsSsrEngine
 pub impl @runtime.HealthCheck for QjsSsrEngine
 pub impl @runtime.Lifecycle for QjsSsrEngine

@@ -9,6 +9,7 @@ pub(all) struct SqliteConfig {
   busy_timeout_ms : Int32
   reader_pool_size : Int32
   acquire_timeout_ms : Int32
+  create_parent_dirs : Bool
 }
 
 ///|
@@ -20,6 +21,7 @@ pub fn SqliteConfig::SqliteConfig(
   busy_timeout_ms~ : Int32 = 5000,
   reader_pool_size~ : Int32 = 4,
   acquire_timeout_ms~ : Int32 = 5000,
+  create_parent_dirs~ : Bool = true,
 ) -> SqliteConfig {
   {
     path,
@@ -29,6 +31,7 @@ pub fn SqliteConfig::SqliteConfig(
     busy_timeout_ms,
     reader_pool_size,
     acquire_timeout_ms,
+    create_parent_dirs,
   }
 }
 
@@ -38,12 +41,84 @@ pub fn SqliteConfig::in_memory() -> SqliteConfig {
     path=":memory:",
     wal_mode=false,
     reader_pool_size=1,
+    create_parent_dirs=false,
   )
 }
 
 ///|
 pub fn SqliteConfig::is_memory(self : SqliteConfig) -> Bool {
   self.path == ":memory:" || self.path.is_empty()
+}
+
+///|
+/// Extracts the filesystem parent directory of a regular SQLite database path
+/// (handling both `/` and `\` separators). Returns `None` for `:memory:`, empty paths,
+/// SQLite `file:` URIs, trailing-slash directory paths, bare filenames, filesystem/drive
+/// roots, and UNC server/share roots (`\\server` or `\\server\share`).
+pub fn sqlite_parent_dir(path : String) -> String? {
+  if path.is_empty() || path == ":memory:" || path.has_prefix("file:") {
+    return None
+  }
+  let len = path.length()
+  let last_cu = path.code_unit_at(len - 1)
+  if last_cu == '/' || last_cu == '\\' {
+    return None
+  }
+  let mut last_sep = -1
+  for i in 0..<len {
+    let cu = path.code_unit_at(i)
+    if cu == '/' || cu == '\\' {
+      last_sep = i
+    }
+  }
+  if last_sep <= 0 {
+    return None
+  }
+  // Collapse trailing separators on parent dir so "C:\\\\test.db" -> "C:" and "//test.db" -> ""
+  let mut dir_end = last_sep
+  while dir_end > 0 {
+    let c = path.code_unit_at(dir_end - 1)
+    if c == '/' || c == '\\' {
+      dir_end -= 1
+    } else {
+      break
+    }
+  }
+  if dir_end <= 0 {
+    return None
+  }
+  let dir = path[:dir_end].to_owned()
+  if dir == "." || dir == ".." {
+    return None
+  }
+  // Skip Windows drive root like "C:" from "C:\test.db", "C:\\test.db", or "C:/test.db"
+  if dir.length() == 2 && dir.code_unit_at(1) == ':' {
+    return None
+  }
+  // Skip UNC server/share roots ("\\server" or "\\server\share" or "//server/share")
+  if path.has_prefix("\\\\") || path.has_prefix("//") {
+    let mut segs : Int32 = 0
+    let mut idx = 0
+    let dlen = dir.length()
+    while idx < dlen {
+      while idx < dlen &&
+            (dir.code_unit_at(idx) == '/' || dir.code_unit_at(idx) == '\\') {
+        idx += 1
+      }
+      if idx < dlen {
+        segs += 1
+        while idx < dlen &&
+              dir.code_unit_at(idx) != '/' &&
+              dir.code_unit_at(idx) != '\\' {
+          idx += 1
+        }
+      }
+    }
+    if segs <= 2 {
+      return None
+    }
+  }
+  Some(dir)
 }
 
 ///|

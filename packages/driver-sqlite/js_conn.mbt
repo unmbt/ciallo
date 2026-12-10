@@ -13,9 +13,22 @@ extern "js" fn js_sqlite_open(
   synchronous : String,
   foreign_keys : Bool,
   busy_timeout_ms : Int32,
+  create_parent_dirs : Bool,
 ) -> @js_async.Promise[JsSqliteHandle] =
-  #| async (path, readOnly, walMode, synchronous, foreignKeys, busyTimeoutMs) => {
+  #| async (path, readOnly, walMode, synchronous, foreignKeys, busyTimeoutMs, createParentDirs) => {
   #|   const isMemory = !path || path === ":memory:";
+  #|   if (!readOnly && !isMemory && createParentDirs && !path.startsWith("file:") && !path.endsWith("/") && !path.endsWith("\\")) {
+  #|     const nodePath = await import("node:path");
+  #|     const nodeFsp = await import("node:fs/promises");
+  #|     const dir = nodePath.dirname(path);
+  #|     const trimmedDir = dir.replace(/[\\/]+$/, "");
+  #|     const isDriveRoot = /^[A-Za-z]:$/.test(trimmedDir);
+  #|     const isUncRoot = (path.startsWith("\\\\") || path.startsWith("//")) &&
+  #|       trimmedDir.replace(/^[\\/]+/, "").split(/[\\/]+/).filter(Boolean).length <= 2;
+  #|     if (dir && trimmedDir && dir !== "." && dir !== ".." && dir !== path && !isDriveRoot && !isUncRoot) {
+  #|       await nodeFsp.mkdir(dir, { recursive: true });
+  #|     }
+  #|   }
   #|   const isBusyErr = (e) => {
   #|     const code = Number(e?.errcode ?? e?.errno ?? 0);
   #|     const msg = String(e?.message ?? "").toLowerCase();
@@ -330,6 +343,7 @@ async fn open_sqlite_conn(
     config.synchronous,
     config.foreign_keys,
     config.busy_timeout_ms,
+    config.create_parent_dirs,
   ).wait() catch {
     err =>
       raise @codec.DataError::ConnectionFailed(

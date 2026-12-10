@@ -5,6 +5,8 @@ import {
   "moonbitlang/core/async/js_async",
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
+  "unmbt/ciallo-static",
+  "unmbt/ciallo-static/vfs",
   "unmbt/ciallo/core",
   "unmbt/ciallo/runtime",
   "unmbt/webstd/http",
@@ -26,6 +28,13 @@ pub fn to_scheduled_handler(async (CfScheduledTrigger, @runtime.Env, @runtime.Ex
 // Errors
 
 // Types and methods
+pub struct CfAssetsSource {
+  fetcher : JsFetcher
+}
+pub fn CfAssetsSource::CfAssetsSource(JsFetcher) -> Self
+pub fn CfAssetsSource::from_js_env(JsEnv, key? : String) -> Self?
+pub impl @ciallo-static.AssetSource for CfAssetsSource
+
 #derive(Eq, @debug.Debug)
 pub(all) struct CfQueueEntry {
   id : String
@@ -48,9 +57,17 @@ pub impl @runtime.HttpClient for FetchHttpClient
 
 #external
 pub type JsEnv
+pub fn JsEnv::copy_vars(Self, @runtime.EnvBuilder, Array[String]) -> @runtime.EnvBuilder
+pub fn[T] JsEnv::get_binding_raw(Self, String) -> T?
+pub fn JsEnv::get_fetcher(Self, String) -> JsFetcher?
+pub fn JsEnv::get_var(Self, String) -> String?
+pub fn JsEnv::has(Self, String) -> Bool
 
 #external
 pub type JsExecutionContext
+
+#external
+pub type JsFetcher
 
 pub struct JsHttpServer {
   // private fields
