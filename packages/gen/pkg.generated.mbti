@@ -8,6 +8,8 @@ import {
 }
 
 // Values
+pub fn collect_migration_files(Array[(String, String)]) -> Array[@ciallo-migrate.MigrationFile] raise GenError
+
 pub fn extract_orm_snapshot(String, file_name? : String) -> @ciallo-migrate.SchemaSnapshot raise GenError
 
 pub fn extract_orm_snapshot_from_files(Array[(String, String)]) -> @ciallo-migrate.SchemaSnapshot raise GenError
@@ -15,6 +17,8 @@ pub fn extract_orm_snapshot_from_files(Array[(String, String)]) -> @ciallo-migra
 pub fn generate_eden_mbt(@json.Json) -> String raise GenError
 
 pub fn generate_eden_ts(@json.Json) -> String raise GenError
+
+pub fn generate_migrations_embed_source(Array[@ciallo-migrate.MigrationFile], fn_name? : String, migrate_alias? : String) -> String raise GenError
 
 pub fn generate_orm_source(String, file_name? : String) -> String raise GenError
 

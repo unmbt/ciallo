@@ -589,6 +589,7 @@ pub fn App::freeze(self : App) -> App {
         }
         let shared_locals = ctx.ensure_locals()
         let child_trace = ctx.trace_ctx().child_span(child_app.clock)
+        let child_mount_prefix = join_prefix(ctx.mount_prefix(), mount_prefix)
         let (resp, child_ws_upgraded, child_cleanup_runner) = child_app.fetch_mounted(
           sub_req,
           env=ctx.env,
@@ -596,6 +597,7 @@ pub fn App::freeze(self : App) -> App {
           providers=effective_providers,
           shared_locals~,
           inherited_trace_ctx=child_trace,
+          mount_prefix=child_mount_prefix,
         )
         if child_ws_upgraded {
           ctx.set_defer_cleanups_to_ws()

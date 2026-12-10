@@ -190,46 +190,18 @@ pub fn build_fullstack_app(
   kv~ : &@ciallo.KvStore = @ciallo.MemoryKv::MemoryKv(),
 ) -> @ciallo.App raise @ciallo.AppBuildError {
   let api = build_api_plugin()
-  let openapi_json = api.openapi_document(api_info()).to_json().stringify()
-  let docs_html = @ciallo.scalar_html(
-    title="Ciallo + Vinext React 19 API Docs",
-    spec_url="/openapi.json",
-  )
 
   let app = @ciallo.App::App()
     .use_bundle(@compress.CompressBundle::CompressBundle())
     .use_plugin(api)
-
-  ignore(
-    app.get(
-      "/openapi.json",
-      _ctx => {
-        let headers = @http.Headers::Headers()
-        headers.set("content-type", "application/json; charset=utf-8")
-        @http.Response::Response(
-          status=200,
-          headers~,
-          body=@http.Body::Text(openapi_json),
-        )
-      },
-      options=@ciallo.RouteOptions::RouteOptions(hide_from_openapi=true),
-    ),
-  )
-  ignore(
-    app.get(
-      "/docs",
-      _ctx => {
-        let headers = @http.Headers::Headers()
-        headers.set("content-type", "text/html; charset=utf-8")
-        @http.Response::Response(
-          status=200,
-          headers~,
-          body=@http.Body::Text(docs_html),
-        )
-      },
-      options=@ciallo.RouteOptions::RouteOptions(hide_from_openapi=true),
-    ),
-  )
+    .use_bundle(
+      @ciallo.OpenApiDocsBundle::OpenApiDocsBundle(
+        options=@ciallo.OpenApiDocsOptions::OpenApiDocsOptions(
+          info=api_info(),
+          title="Ciallo + Vinext React 19 API Docs",
+        ),
+      ),
+    )
 
   app.use_bundle(
     @ssr.SsrBundle::SsrBundle(

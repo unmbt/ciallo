@@ -25,6 +25,7 @@ members = [
   "./packages/kit-queue-redis",
   "./packages/kit-queue-outbox",
   "./packages/kit-static",
+  "./packages/kit-blob",
   "./packages/kit-compress",
   "./packages/mcp",
   "./packages/adapter-wasi",

@@ -190,6 +190,23 @@ pub(all) enum LifecyclePhase {
   OnError
 }
 
+pub struct OpenApiDocsBundle {
+  // private fields
+}
+pub fn OpenApiDocsBundle::OpenApiDocsBundle(options~ : OpenApiDocsOptions, name? : String, seed? : String) -> Self
+pub impl CapabilityBundle for OpenApiDocsBundle
+
+#derive(Eq, @debug.Debug)
+pub(all) struct OpenApiDocsOptions {
+  info : @openapi.OpenApiInfo
+  spec_path : String
+  docs_path : String
+  title : String?
+  script_url : String?
+  enabled : Bool
+}
+pub fn OpenApiDocsOptions::OpenApiDocsOptions(info~ : @openapi.OpenApiInfo, spec_path? : String, docs_path? : String, title? : String, script_url? : String, enabled? : Bool) -> Self
+
 #derive(Eq, Hash, @debug.Debug)
 pub(all) struct PluginMeta {
   name : String

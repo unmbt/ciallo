@@ -18,5 +18,5 @@ Compile-time AST code generator (`wasm` + `native` CLI via `moonx` or `dev_build
   - Compile-time DI topological sorting with cycle detection, distinct same-type parameters, `raise` constructors, and optional defaults.
 - `ciallo-gen eden --from <openapi.json> --target <ts|mbt> -o <output> [--check]`
   - Preserves strongly-typed path & query parameters (`Int32`, `Double`, `Bool`, `Array[T]`) in both TypeScript and MoonBit SDKs, supports `allOf` intersections, `multipart/form-data` (`FormData`) / `application/x-www-form-urlencoded` (`URLSearchParams`), `Int64String`, `Nullable[T]`, `NoContent`, and streaming SSE / NDJSON (`AsyncGenerator<T>` / `EdenStream[T]`).
-- `ciallo-gen migrate diff|verify-offline ...`
-  - Generates deterministic SQL migration diffs and verifies offline checksum ledgers. For live PostgreSQL / SQLite execution (`status|apply|down|verify|seed`), use the native `unmbt/ciallo-migrate/cmd/ciallo-migrate` CLI with `--url`.
+- `ciallo-gen migrate diff|embed|verify-offline ...`
+  - Generates deterministic SQL migration diffs, embeds SQL directories (`<ver>_<name>.sql` or `.up.sql`/`.down.sql`) into `moon fmt`-clean MoonBit `Array[@migrate.MigrationFile]` source with `--check` drift detection, and verifies offline checksum ledgers. For live PostgreSQL / SQLite execution (`status|apply|down|verify|seed`), use the native `unmbt/ciallo-migrate/cmd/ciallo-migrate` CLI with `--url`.

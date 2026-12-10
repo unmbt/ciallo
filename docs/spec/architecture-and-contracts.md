@@ -2073,3 +2073,97 @@ declare pub fn QjsSsrEngine::ssr_bundle(
   options~ : @ssr.SsrOptions = @ssr.SsrOptions::SsrOptions(),
 ) -> @ssr.SsrBundle
 ```
+
+### 3.12 `v0.5` Wave 2 全栈体验契约增补（`unmbt/ciallo-blob` / `unmbt/ciallo` / `unmbt/ciallo-gen` / `ciallo-qjs-pack`）
+
+```moonbit
+// --- unmbt/ciallo-blob (packages/kit-blob, Tier 2, -all+native+js+wasm) ---
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) suberror BlobError {
+  InvalidKey(String)
+  TooLarge(Int64)
+  UnsupportedMime(String)
+  StorageFailure(String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct BlobObject {
+  content_type : String
+  data : Bytes
+}
+pub fn BlobObject::BlobObject(content_type~ : String = "application/octet-stream", data~ : Bytes) -> BlobObject { ... }
+
+pub(open) trait BlobStore {
+  async fn put(Self, key~ : String, content_type~ : String, data~ : Bytes) -> Unit raise BlobError
+  async fn get(Self, key~ : String) -> BlobObject? raise BlobError
+  async fn delete(Self, key~ : String) -> Unit raise BlobError
+}
+
+declare pub let blob_store_key : @runtime.ContextKey[&BlobStore]
+declare pub fn validate_blob_key(key : String) -> Unit raise BlobError
+declare pub fn map_blob_error(err : BlobError, trace_id? : String, instance? : String) -> @http.Response
+declare pub async fn blob_error_mapper(ctx : @core.Context, err : Error) -> @http.Response?
+
+pub struct MemoryBlobStore { ... }
+pub fn MemoryBlobStore::MemoryBlobStore(max_bytes? : Int64) -> MemoryBlobStore { ... }
+declare pub fn MemoryBlobStore::len(self : MemoryBlobStore) -> Int32
+declare pub fn MemoryBlobStore::contains(self : MemoryBlobStore, key : String) -> Bool
+declare pub impl BlobStore for MemoryBlobStore
+
+pub struct FsBlobStore { ... }
+pub fn FsBlobStore::FsBlobStore(root_dir~ : String, max_bytes? : Int64) -> FsBlobStore { ... }
+declare pub impl BlobStore for FsBlobStore
+
+// --target js 专用（r2_js.mbt）：零 ciallo-js 依赖提取 Cloudflare R2 Bucket
+#external
+pub type JsR2Bucket
+declare pub fn[E] JsR2Bucket::from_env(env : E, key~ : String = "BLOBS") -> JsR2Bucket?
+pub struct R2BlobStore { ... }
+pub fn R2BlobStore::R2BlobStore(bucket : JsR2Bucket, max_bytes? : Int64) -> R2BlobStore { ... }
+declare pub fn[E] R2BlobStore::from_js_env(env : E, key~ : String = "BLOBS", max_bytes? : Int64) -> R2BlobStore?
+declare pub impl BlobStore for R2BlobStore
+
+pub struct BlobBundle { ... }
+pub fn BlobBundle::BlobBundle(store? : &BlobStore, name~ : String = "ciallo-blob", seed? : String) -> BlobBundle { ... }
+declare pub impl @core.CapabilityBundle for BlobBundle
+declare pub fn bundle(store : &BlobStore, name~ : String = "ciallo-blob", seed? : String) -> &@core.CapabilityBundle
+declare pub fn bundle_per_request(name~ : String = "ciallo-blob", seed? : String) -> &@core.CapabilityBundle
+
+// --- unmbt/ciallo/core (re-exported by unmbt/ciallo) ---
+#derive(Debug, Eq)
+pub(all) struct OpenApiDocsOptions {
+  info : @openapi.OpenApiInfo
+  spec_path : String
+  docs_path : String
+  title : String?
+  script_url : String?
+  enabled : Bool
+}
+pub fn OpenApiDocsOptions::OpenApiDocsOptions(
+  info~ : @openapi.OpenApiInfo,
+  spec_path~ : String = "/openapi.json",
+  docs_path~ : String = "/docs",
+  title? : String,
+  script_url? : String,
+  enabled~ : Bool = true,
+) -> OpenApiDocsOptions { ... }
+
+pub struct OpenApiDocsBundle { ... }
+pub fn OpenApiDocsBundle::OpenApiDocsBundle(
+  options~ : OpenApiDocsOptions,
+  name~ : String = "ciallo-openapi-docs",
+  seed? : String,
+) -> OpenApiDocsBundle { ... }
+declare pub impl CapabilityBundle for OpenApiDocsBundle
+
+// --- unmbt/ciallo-gen (packages/gen) ---
+declare pub fn collect_migration_files(
+  entries : Array[(String, String)],
+) -> Array[@migrate.MigrationFile] raise GenError
+declare pub fn generate_migrations_embed_source(
+  migrations : Array[@migrate.MigrationFile],
+  fn_name~ : String = "app_migrations",
+  migrate_alias~ : String = "migrate",
+) -> String raise GenError
+```

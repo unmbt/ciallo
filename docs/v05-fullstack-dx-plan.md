@@ -2,7 +2,7 @@
 
 > **基线版本**：基于 `v0.4.0` 已发版基线（`unmbt/ciallo@0.4.0`、`unmbt/ciallo-ssr@0.4.0`、`unmbt/ciallo-ssr-qjs@0.4.0`、`unmbt/ciallo-orm@0.3.0`、`unmbt/ciallo-js@0.3.1`、`unmbt/ciallo-driver-sqlite@0.2.1`、`unmbt/ciallo-driver-d1@0.2.1`、`unmbt/ciallo-gen@0.4.0` 等，以 `.moonset/release-state.json` 为准）  
 > **问题来源**：`unmbt/flow-board`（Native + SQLite / Bun + Node + SQLite / Cloudflare Workers + D1 + R2 / React 19 + Vinext SSR）与 `examples/fullstack-vinext` 双端同源全栈实践中暴露出的大量重复下游胶水代码  
-> **当前状态**：`Proposed`（待逐 Wave 补齐 `docs/spec/` `declare` 契约与对应 ADR 后进入实现）
+> **当前状态**：`In Progress`（Wave 1 与 Wave 2 已完成并补齐 `ADR-019` 与 `docs/spec/` 契约；待推进 Wave 3）
 
 ---
 
@@ -226,7 +226,7 @@
 
 ## 3. Wave 2：新微包与代码生成 / OpenAPI 体验补齐
 
-### - [ ] `TASK-07` [P1] 新增 Tier 2 微包 `packages/kit-blob`（`unmbt/ciallo-blob`）
+### - [x] `TASK-07` [P1] 新增 Tier 2 微包 `packages/kit-blob`（`unmbt/ciallo-blob`）
 
 - **定位**：新建 `packages/kit-blob/`（`moon.mod` 包名 `unmbt/ciallo-blob`，纳入 `moon.work` 与 `.changeset`，配齐 `README.mbt.md` 与 `SKILL.md`）
 - **现状痛点**：
@@ -251,7 +251,7 @@
 
 ---
 
-### - [ ] `TASK-08` [P1] `ciallo-gen` 新增 `migrate embed` 子命令（SQL 单一事实源生成）
+### - [x] `TASK-08` [P1] `ciallo-gen` 新增 `migrate embed` 子命令（SQL 单一事实源生成）
 
 - **定位**：`packages/gen/cmd/ciallo-gen/main.mbt`、`packages/gen/`
 - **现状痛点**：
@@ -274,7 +274,7 @@
 
 ---
 
-### - [ ] `TASK-09` [P2] `packages/ciallo` 提供 `OpenApiDocsBundle`（一键挂载 `/openapi.json` 与 `/docs`）
+### - [x] `TASK-09` [P2] `packages/ciallo` 提供 `OpenApiDocsBundle`（一键挂载 `/openapi.json` 与 `/docs`）
 
 - **定位**：`packages/ciallo/openapi/`、`packages/ciallo/exports.mbt`
 - **现状痛点**：
@@ -297,7 +297,7 @@
 
 ---
 
-### - [ ] `TASK-10` [P2] `ciallo-qjs-pack` 支持单命令联合打包 `server + client` 资产
+### - [x] `TASK-10` [P2] `ciallo-qjs-pack` 支持单命令联合打包 `server + client` 资产
 
 - **定位**：`packages/ssr-qjs/cmd/ciallo-qjs-pack/main.mbt`
 - **现状痛点**：

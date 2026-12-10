@@ -183,7 +183,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          moon test --build-only --target js packages/adapter-js packages/driver-sqlite packages/mcp/stdio packages/ssr packages/ssr-rabbita examples/fullstack-rabbita examples/fullstack-ssr/cmd/worker-js
+          moon test --build-only --target js packages/adapter-js packages/driver-sqlite packages/kit-blob packages/mcp/stdio packages/ssr packages/ssr-rabbita examples/fullstack-rabbita examples/fullstack-ssr/cmd/worker-js
           moon run scripts/run-bun-tests.mbtx
       - name: Smoke-test Cloudflare Worker ESM bundles under Bun
         shell: bash

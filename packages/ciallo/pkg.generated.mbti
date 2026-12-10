@@ -116,6 +116,10 @@ pub using @schema {type Nullable}
 
 pub using @schema {type ObjectField}
 
+pub using @core {type OpenApiDocsBundle}
+
+pub using @core {type OpenApiDocsOptions}
+
 pub using @openapi {type OpenApiDocument}
 
 pub using @openapi {type OpenApiError}

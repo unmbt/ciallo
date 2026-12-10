@@ -12,7 +12,7 @@ test "ciallo-gen CLI parsing via unmbt/cac: help, version, probe-io, schema, ede
     _ => abort("expected help for --help")
   }
   match parse_gen_cli(["--version"]) {
-    Ok(GenCliAction::PrintText(txt)) => assert_true(txt.contains("0.3.0"))
+    Ok(GenCliAction::PrintText(txt)) => assert_true(txt.contains("0.4.0"))
     _ => abort("expected version for --version")
   }
   match parse_gen_cli(["--probe-io", "tmp/dir"]) {
@@ -115,6 +115,46 @@ test "ciallo-gen migrate subcommands via unmbt/cac and error validation" {
 
   match
     parse_gen_cli([
+      "migrate", "embed", "--dir", "migrations", "-o", "packages/repo/migrations.gen.mbt",
+      "--fn-name", "my_migrations", "--migrate-alias", "mig", "--check",
+    ]) {
+    Ok(
+      GenCliAction::MigrateEmbed(
+        dir_path="migrations",
+        out_path="packages/repo/migrations.gen.mbt",
+        fn_name="my_migrations",
+        migrate_alias="mig",
+        check_only=true,
+      ),
+    ) => ()
+    _ => abort("expected MigrateEmbed")
+  }
+
+  match
+    parse_gen_cli([
+      "migrate", "embed", "--dir", "migrations", "-o", "out.gen.mbt",
+    ]) {
+    Ok(
+      GenCliAction::MigrateEmbed(
+        dir_path="migrations",
+        out_path="out.gen.mbt",
+        fn_name="app_migrations",
+        migrate_alias="migrate",
+        check_only=false,
+      ),
+    ) => ()
+    _ => abort("expected MigrateEmbed with defaults")
+  }
+
+  assert_true(
+    parse_gen_cli(["migrate", "embed", "--dir", "migrations"]) is Err(_),
+  )
+  assert_true(
+    parse_gen_cli(["migrate", "embed", "-o", "out.gen.mbt"]) is Err(_),
+  )
+
+  match
+    parse_gen_cli([
       "migrate", "verify-offline", "--dir", "migrations", "--state", "ledger.json",
     ]) {
     Ok(
@@ -138,6 +178,7 @@ test "ciallo-gen migrate subcommands via unmbt/cac and error validation" {
     Ok(GenCliAction::PrintText(txt)) => {
       assert_true(txt.contains("ciallo-gen migrate"))
       assert_true(txt.contains("diff"))
+      assert_true(txt.contains("embed"))
       assert_true(txt.contains("verify-offline"))
     }
     _ => abort("expected migrate help")
@@ -158,4 +199,61 @@ test "ciallo-gen migrate subcommands via unmbt/cac and error validation" {
   )
   assert_true(parse_gen_cli(["migrate"]) is Err(_))
   assert_true(parse_gen_cli(["migrate", "bogus"]) is Err(_))
+}
+
+///|
+async test "ciallo-gen migrate embed end-to-end generation and --check drift detection" {
+  let base = "_build/tmp_ciallo_gen_migrate_embed_wbtest"
+  let mig_dir = "\{base}/migrations"
+  let out_file = "\{base}/migrations.gen.mbt"
+  @fs.remove(base, recursive=true, allow_missing=true) catch {
+    _ => ()
+  }
+  defer @async.protect_from_cancel(() => {
+    @fs.remove(base, recursive=true, allow_missing=true) catch {
+      _ => ()
+    }
+  })
+  @fs.mkdir(mig_dir, permission=0o755, recursive=true, allow_existing=true)
+  @fs.write_text(
+    "\{mig_dir}/0001_init.sql",
+    "CREATE TABLE users (id TEXT PRIMARY KEY);\n",
+  )
+  @fs.write_text(
+    "\{mig_dir}/0002_tasks.up.sql",
+    "CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT 'hi');\n",
+  )
+  @fs.write_text("\{mig_dir}/0002_tasks.down.sql", "DROP TABLE tasks;\n")
+
+  // Initial --check fails with missing file
+  match
+    run_migrate_embed(mig_dir, out_file, "app_migrations", "migrate", true) {
+    Err(msg) => assert_true(msg.contains("missing file"))
+    Ok(_) => abort("expected missing file error before initial generation")
+  }
+
+  // Generate file
+  match
+    run_migrate_embed(mig_dir, out_file, "app_migrations", "migrate", false) {
+    Ok(_) => ()
+    Err(msg) => abort("unexpected generate error: \{msg}")
+  }
+
+  // --check passes when up-to-date
+  match
+    run_migrate_embed(mig_dir, out_file, "app_migrations", "migrate", true) {
+    Ok(_) => ()
+    Err(msg) => abort("expected --check pass: \{msg}")
+  }
+
+  // Modify SQL -> --check detects drift
+  @fs.write_text(
+    "\{mig_dir}/0001_init.sql",
+    "CREATE TABLE users (id TEXT PRIMARY KEY, email TEXT);\n",
+  )
+  match
+    run_migrate_embed(mig_dir, out_file, "app_migrations", "migrate", true) {
+    Err(msg) => assert_true(msg.contains("drift detected"))
+    Ok(_) => abort("expected drift detected error after SQL edit")
+  }
 }

@@ -43,30 +43,20 @@ export function buildAndPackVinext({ checkIdempotency = false } = {}) {
 
   const packBin = resolvePackBin();
   const nativeDir = resolve(DEMO_DIR, "cmd/server-native");
-  const esmArgs = [
-    "--dir",
+  const packArgs = [
+    "--server-dir",
     resolve(DEMO_DIR, "dist/server"),
+    "--client-dir",
+    resolve(DEMO_DIR, "dist/client"),
+    "--out-dir",
+    nativeDir,
     "--entry",
     "/index.js",
-    "--out",
-    resolve(nativeDir, "qjs_bundle.gen.mbt"),
-    "--c-out",
-    resolve(nativeDir, "qjs_bundle.gen.c"),
     "--c-prefix",
     "ciallo_vinext",
   ];
-  run(packBin, esmArgs);
-  if (checkIdempotency) run(packBin, [...esmArgs, "--check"]);
-
-  const assetArgs = [
-    "--assets-only",
-    "--dir",
-    resolve(DEMO_DIR, "dist/client"),
-    "--out",
-    resolve(nativeDir, "assets.gen.mbt"),
-  ];
-  run(packBin, assetArgs);
-  if (checkIdempotency) run(packBin, [...assetArgs, "--check"]);
+  run(packBin, packArgs);
+  if (checkIdempotency) run(packBin, [...packArgs, "--check"]);
 }
 
 if (import.meta.main) {

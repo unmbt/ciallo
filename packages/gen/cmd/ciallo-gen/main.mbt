@@ -1,20 +1,100 @@
 ///|
+fn out_parent_dir(path : String) -> String? {
+  let sb = StringBuilder(capacity=path.length())
+  for ch in path {
+    if ch == '\\' {
+      sb.write_char('/')
+    } else {
+      sb.write_char(ch)
+    }
+  }
+  let mut norm = sb.to_string()
+  while norm.length() > 1 && norm.has_suffix("/") {
+    norm = norm[:norm.length() - 1].to_owned()
+  }
+  match norm.rev_find("/") {
+    Some(idx) if idx > 0 => {
+      let parent = norm[:idx].to_owned()
+      if parent.length() == 2 && parent.code_unit_at(1) == ':' {
+        None
+      } else {
+        Some(parent)
+      }
+    }
+    _ => None
+  }
+}
+
+///|
+async fn write_or_check_result(
+  out_path : String,
+  generated : String,
+  check_only : Bool,
+) -> Result[Unit, String] {
+  if check_only {
+    let existing = @fs.read_text(out_path) catch {
+      _ => return Err("ciallo-gen --check failed: missing file '\{out_path}'")
+    }
+    if existing != generated {
+      return Err("ciallo-gen --check failed: drift detected in '\{out_path}'")
+    }
+    println("ciallo-gen: up-to-date \{out_path}")
+    Ok(())
+  } else {
+    match out_parent_dir(out_path) {
+      Some(parent) =>
+        @fs.mkdir(parent, permission=0o755, recursive=true, allow_existing=true) catch {
+          err =>
+            return Err(
+              "ciallo-gen failed to create parent directory '\{parent}': \{err}",
+            )
+        }
+      None => ()
+    }
+    @fs.write_text(out_path, generated) catch {
+      err => return Err("ciallo-gen failed to write '\{out_path}': \{err}")
+    }
+    Ok(())
+  }
+}
+
+///|
 async fn write_or_check(
   out_path : String,
   generated : String,
   check_only : Bool,
 ) -> Unit {
-  if check_only {
-    let existing = @fs.read_text(out_path) catch {
-      _ => abort("ciallo-gen --check failed: missing file '\{out_path}'")
-    }
-    if existing != generated {
-      abort("ciallo-gen --check failed: drift detected in '\{out_path}'")
-    }
-    println("ciallo-gen: up-to-date \{out_path}")
-  } else {
-    @fs.write_text(out_path, generated)
+  match write_or_check_result(out_path, generated, check_only) {
+    Ok(_) => ()
+    Err(msg) => abort(msg)
   }
+}
+
+///|
+async fn run_migrate_embed(
+  dir_path : String,
+  out_path : String,
+  fn_name : String,
+  migrate_alias : String,
+  check_only : Bool,
+) -> Result[Unit, String] {
+  let raw_entries = read_sql_input_files(dir_path) catch {
+    err =>
+      return Err(
+        "ciallo-gen migrate embed failed to read '\{dir_path}': \{err}",
+      )
+  }
+  let migrations = @ciallo_gen.collect_migration_files(raw_entries) catch {
+    err => return Err("ciallo-gen migrate embed error: \{Repr(err)}")
+  }
+  let generated = @ciallo_gen.generate_migrations_embed_source(
+    migrations,
+    fn_name~,
+    migrate_alias~,
+  ) catch {
+    err => return Err("ciallo-gen migrate embed error: \{Repr(err)}")
+  }
+  write_or_check_result(out_path, generated, check_only)
 }
 
 ///|
@@ -27,7 +107,22 @@ fn parse_dialect_arg(raw : String) -> @dialect.DialectKind {
 }
 
 ///|
-/// Loads `<version>_<name>.up.sql` (and optional matching `.down.sql`) files from `dir` in sorted order.
+/// Reads all `.sql` files in a migration directory in sorted filename order.
+async fn read_sql_input_files(dir : String) -> Array[(String, String)] {
+  let entries = @fs.readdir(dir, sort=true)
+  let out : Array[(String, String)] = []
+  for name in entries {
+    if name.has_suffix(".sql") {
+      let content = @fs.read_text("\{dir}/\{name}")
+      out.push((name, content))
+    }
+  }
+  out
+}
+
+///|
+/// Loads `<version>_<name>.up.sql` (and optional matching `.down.sql`) files from `dir`
+/// in sorted order, preserving raw bytes to match `ciallo-migrate` checksums.
 async fn load_migrations_from_dir(
   dir : String,
 ) -> Array[@migrate.MigrationFile] {
@@ -155,6 +250,13 @@ priv enum GenCliAction {
     snapshot_out~ : String,
     check_only~ : Bool,
   )
+  MigrateEmbed(
+    dir_path~ : String,
+    out_path~ : String,
+    fn_name~ : String,
+    migrate_alias~ : String,
+    check_only~ : Bool,
+  )
   MigrateVerifyOffline(dir_path~ : String, state_path~ : String)
 }
 
@@ -236,17 +338,20 @@ fn build_gen_root_cli() -> @cac.CAC {
   cli
   .command(
     "migrate <subcommand>",
-    description="Offline migration schema diff & ledger verification (diff | verify-offline; use ciallo-migrate for live DB execution)",
+    description="Offline migration schema diff, SQL embedding & ledger verification (diff | embed | verify-offline; use ciallo-migrate for live DB execution)",
   )
   .example(
     "ciallo-gen migrate diff --schema models.mbt --dialect pg -o 0001_init.up.sql",
+  )
+  .example(
+    "ciallo-gen migrate embed --dir migrations -o packages/repo/migrations.gen.mbt --check",
   )
   .example(
     "ciallo-gen migrate verify-offline --dir migrations --state ledger.json",
   )
   |> ignore
 
-  cli.help().version("0.3.0", custom_flags="-V, --version") |> ignore
+  cli.help().version("0.4.0", custom_flags="-V, --version") |> ignore
   cli
 }
 
@@ -312,6 +417,36 @@ fn build_migrate_cli() -> @cac.CAC {
     option_type=@cac.OptionType::String,
   )
   .option("--check", "Verify generated files match disk without writing")
+  |> ignore
+
+  cli
+  .command(
+    "embed",
+    description="Generate MoonBit source embedding SQL migrations from a directory (supports <ver>_<name>.sql and .up.sql/.down.sql)",
+  )
+  .option(
+    "--dir <directory>",
+    "Migrations directory containing .sql files",
+    option_type=@cac.OptionType::String,
+  )
+  .option(
+    "-o, --out <output>",
+    "Output generated MoonBit .mbt file path",
+    option_type=@cac.OptionType::String,
+  )
+  .option(
+    "--fn-name <name>",
+    "Generated MoonBit function name (default: app_migrations)",
+    default=Json::string("app_migrations"),
+    option_type=@cac.OptionType::String,
+  )
+  .option(
+    "--migrate-alias <alias>",
+    "Package alias for unmbt/ciallo-migrate (default: migrate)",
+    default=Json::string("migrate"),
+    option_type=@cac.OptionType::String,
+  )
+  .option("--check", "Verify generated file matches disk without writing")
   |> ignore
 
   cli
@@ -415,6 +550,24 @@ fn parse_migrate_cli(argv : Array[String]) -> Result[GenCliAction, String] {
             ),
           )
         }
+        "embed" => {
+          let dir_path = ctx.string("dir").unwrap_or("")
+          let out_path = ctx.string("out").unwrap_or("")
+          if dir_path.is_empty() || out_path.is_empty() {
+            return Err(
+              "ciallo-gen migrate embed requires --dir <directory> and -o <output.gen.mbt>",
+            )
+          }
+          Ok(
+            GenCliAction::MigrateEmbed(
+              dir_path~,
+              out_path~,
+              fn_name=ctx.string("fnName").unwrap_or("app_migrations"),
+              migrate_alias=ctx.string("migrateAlias").unwrap_or("migrate"),
+              check_only=ctx.bool("check"),
+            ),
+          )
+        }
         "verify-offline" => {
           let dir_path = ctx.string("dir").unwrap_or("")
           if dir_path.is_empty() {
@@ -434,7 +587,7 @@ fn parse_migrate_cli(argv : Array[String]) -> Result[GenCliAction, String] {
         _ =>
           if ctx.args.is_empty() {
             Err(
-              "ciallo-gen migrate requires subcommand: diff | verify-offline (for live DB execution use `ciallo-migrate status|apply|down|verify|seed --url ...`)",
+              "ciallo-gen migrate requires subcommand: diff | embed | verify-offline (for live DB execution use `ciallo-migrate status|apply|down|verify|seed --url ...`)",
             )
           } else {
             Err("unknown ciallo-gen migrate subcommand: \{ctx.args[0]}")
@@ -694,6 +847,14 @@ async fn main {
         )
       }
     }
+    MigrateEmbed(dir_path~, out_path~, fn_name~, migrate_alias~, check_only~) =>
+      match
+        run_migrate_embed(
+          dir_path, out_path, fn_name, migrate_alias, check_only,
+        ) {
+        Ok(_) => ()
+        Err(msg) => abort(msg)
+      }
     MigrateVerifyOffline(dir_path~, state_path~) => {
       let count = verify_offline_ledger(dir_path, state_path)
       println("ciallo-gen migrate verify-offline: OK (\{count} migration(s))")

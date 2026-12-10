@@ -14,3 +14,4 @@ Cross-runtime MoonBit web framework (`router`, `schema`, `openapi` across all 4 
 - Prefer typed routes (`get_typed`, `post_typed`, `patch_typed`, `delete_typed` returning `NoContent`, `get_sse_typed`, `post_sse_typed`, `post_ndjson_typed`) and `.with_query((None : QueryDto?))`.
 - Use `ContextKey[T]` for request locals (`ctx.set`/`ctx.require`) and app providers (`app.provide`/`ctx.state`); build immutable `Env` via `EnvBuilder`.
 - `App` freezes on first `fetch()` or explicit `freeze()`; mutations afterward raise `AppBuildError::AlreadyFrozen`.
+- Mount `OpenApiDocsBundle` (`OpenApiDocsOptions(info~, enabled~)`) via `app.use_bundle(...)` to expose lazily-cached `GET /openapi.json` and Scalar `GET /docs` regardless of route/mount registration order.

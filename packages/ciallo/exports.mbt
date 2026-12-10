@@ -117,6 +117,8 @@ pub using @core {
   trait CapabilityBundle,
   type Context,
   type RouteOptions,
+  type OpenApiDocsOptions,
+  type OpenApiDocsBundle,
   type AppOptions,
   type App,
   type Next,

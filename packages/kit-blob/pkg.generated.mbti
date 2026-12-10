@@ -1,0 +1,69 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-blob"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/ciallo/core",
+  "unmbt/ciallo/runtime",
+  "unmbt/webstd/http",
+}
+
+// Values
+pub async fn blob_error_mapper(@core.Context, Error) -> @http.Response?
+
+pub let blob_store_key : @runtime.ContextKey[&BlobStore]
+
+pub fn bundle(&BlobStore, name? : String, seed? : String) -> &@core.CapabilityBundle
+
+pub fn bundle_per_request(name? : String, seed? : String) -> &@core.CapabilityBundle
+
+pub fn map_blob_error(BlobError, trace_id? : String, instance? : String) -> @http.Response
+
+pub fn validate_blob_key(String) -> Unit raise BlobError
+
+// Errors
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) suberror BlobError {
+  InvalidKey(String)
+  TooLarge(Int64)
+  UnsupportedMime(String)
+  StorageFailure(String)
+}
+
+// Types and methods
+pub struct BlobBundle {
+  // private fields
+}
+pub fn BlobBundle::BlobBundle(store? : &BlobStore, name? : String, seed? : String) -> Self
+pub impl @core.CapabilityBundle for BlobBundle
+
+#derive(Eq, @debug.Debug)
+pub(all) struct BlobObject {
+  content_type : String
+  data : Bytes
+}
+pub fn BlobObject::BlobObject(content_type? : String, data~ : Bytes) -> Self
+
+pub struct FsBlobStore {
+  // private fields
+}
+pub fn FsBlobStore::FsBlobStore(root_dir~ : String, max_bytes? : Int64) -> Self
+pub impl BlobStore for FsBlobStore
+
+pub struct MemoryBlobStore {
+  // private fields
+}
+pub fn MemoryBlobStore::MemoryBlobStore(max_bytes? : Int64) -> Self
+pub fn MemoryBlobStore::contains(Self, String) -> Bool
+pub fn MemoryBlobStore::len(Self) -> Int32
+pub impl BlobStore for MemoryBlobStore
+
+// Type aliases
+
+// Traits
+pub(open) trait BlobStore {
+  async fn put(Self, key~ : String, content_type~ : String, data~ : Bytes) -> Unit raise BlobError
+  async fn get(Self, key~ : String) -> BlobObject? raise BlobError
+  async fn delete(Self, key~ : String) -> Unit raise BlobError
+}

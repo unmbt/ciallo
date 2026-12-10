@@ -43,6 +43,7 @@ priv struct ColdContext {
   mut ast_projected_body : String?
   mut ast_normalized_body : String?
   mut cleanup_hooks : Array[() -> Unit]?
+  mount_prefix : String
 }
 
 ///|
@@ -60,6 +61,7 @@ fn ColdContext::new() -> ColdContext {
     ast_projected_body: None,
     ast_normalized_body: None,
     cleanup_hooks: None,
+    mount_prefix: "",
   }
 }
 
@@ -90,10 +92,12 @@ fn Context::new(
   initial_locals~ : @runtime.ContextStore? = None,
   initial_trace_ctx~ : @runtime.TraceContext? = None,
   is_mounted_child~ : Bool = false,
+  mount_prefix~ : String = "",
 ) -> Context {
-  let cold : ColdContext? = match initial_trace_ctx {
-    None => None
-    Some(tc) => Some({ ..ColdContext::new(), cached_trace_ctx: Some(tc), })
+  let cold : ColdContext? = match (initial_trace_ctx, mount_prefix.is_empty()) {
+    (None, true) => None
+    (tc, _) =>
+      Some({ ..ColdContext::new(), cached_trace_ctx: tc, mount_prefix, })
   }
   {
     app,
@@ -112,6 +116,14 @@ fn Context::new(
       0U
     },
     cold,
+  }
+}
+
+///|
+fn Context::mount_prefix(self : Context) -> String {
+  match self.cold {
+    Some(c) => c.mount_prefix
+    None => ""
   }
 }
 

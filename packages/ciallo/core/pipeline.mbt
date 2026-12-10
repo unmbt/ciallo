@@ -248,6 +248,7 @@ pub async fn App::fetch(
     shared_locals=None,
     inherited_trace_ctx=None,
     is_mounted_child=false,
+    mount_prefix="",
   ).0
 }
 
@@ -260,6 +261,7 @@ async fn App::fetch_mounted(
   providers~ : @runtime.ContextStore,
   shared_locals~ : @runtime.ContextStore,
   inherited_trace_ctx~ : @runtime.TraceContext,
+  mount_prefix~ : String,
 ) -> (@http.Response, Bool, () -> Unit) {
   self.fetch_internal(
     req,
@@ -269,6 +271,7 @@ async fn App::fetch_mounted(
     shared_locals=Some(shared_locals),
     inherited_trace_ctx=Some(inherited_trace_ctx),
     is_mounted_child=true,
+    mount_prefix~,
   )
 }
 
@@ -282,6 +285,7 @@ async fn App::fetch_internal(
   shared_locals~ : @runtime.ContextStore?,
   inherited_trace_ctx~ : @runtime.TraceContext?,
   is_mounted_child~ : Bool,
+  mount_prefix~ : String,
 ) -> (@http.Response, Bool, () -> Unit) {
   if !self.frozen {
     ignore(self.freeze())
@@ -306,6 +310,7 @@ async fn App::fetch_internal(
     initial_locals=shared_locals,
     initial_trace_ctx=inherited_trace_ctx,
     is_mounted_child~,
+    mount_prefix~,
   )
   let mut ws_upgraded = false
   defer (if !ctx.is_defer_cleanups_to_ws() || !ws_upgraded {
