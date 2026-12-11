@@ -1,8 +1,8 @@
-# unmbt/ciallo v0.5 全栈研发体验收敛与下游样板上收计划（Fullstack DX Plan）
+# unmbt/ciallo v0.5 全栈研发体验深化计划（Fullstack DX Plan — Round 2）
 
-> **基线版本**：基于 `v0.4.0` 已发版基线（`unmbt/ciallo@0.4.0`、`unmbt/ciallo-ssr@0.4.0`、`unmbt/ciallo-ssr-qjs@0.4.0`、`unmbt/ciallo-orm@0.3.0`、`unmbt/ciallo-js@0.3.1`、`unmbt/ciallo-driver-sqlite@0.2.1`、`unmbt/ciallo-driver-d1@0.2.1`、`unmbt/ciallo-gen@0.4.0` 等，以 `.moonset/release-state.json` 为准）  
-> **问题来源**：`unmbt/flow-board`（Native + SQLite / Bun + Node + SQLite / Cloudflare Workers + D1 + R2 / React 19 + Vinext SSR）与 `examples/fullstack-vinext` 双端同源全栈实践中暴露出的大量重复下游胶水代码  
-> **当前状态**：`Completed`（Wave 1、Wave 2 与 Wave 3 已全部完成并补齐 `ADR-019`、`ADR-020` 与 `docs/spec/` 契约）
+> **基线状态**：已承接此前三波全栈 DX 增强（`JsNativeModuleEngine` ALS Loopback、`D1GuardDriver`、双模 `OrmBundle`、`JsEnv` / `CfAssetsSource`、`QjsSsrEngine::ssr_bundle`、SQLite 自动建父目录、`unmbt/ciallo-blob`、`ciallo-gen migrate embed`、`OpenApiDocsBundle`、联合 `ciallo-qjs-pack`、`@unmbt/vite-plugin-ciallo`、`@unmbt/ciallo-testing` 与 `eden --with-runtime`），并在 `unmbt/flow-board` 四运行时（Native+SQLite / Bun / Node / Cloudflare Workers+D1+R2）全链路联调通过  
+> **问题来源**：`unmbt/flow-board` 完成第一轮减负与真机浏览器实测后，进一步暴露出的**类型安全断层**（如手写 `apiFetch<TaskCardDto>` 与后端 `TaskDetailResp` 错配引发页面崩溃）以及剩余高频框架胶水代码  
+> **当前状态**：`Planned`
 
 ---
 
@@ -10,380 +10,321 @@
 
 ### 0.1 痛点综述
 
-随着 `unmbt/ciallo` 在 `v0.4` 补齐双轨三端 SSR（`ciallo-ssr` / `ciallo-ssr-rabbita` / `ciallo-ssr-qjs`）并与 `v0.2` 数据套件（`driver-sqlite` / `driver-d1` / `orm` / `migrate`）组合落地真实全栈应用（`flow-board`），下游业务仓库出现了四类与业务完全无关、但每个全栈项目都会重复复制粘贴的“框架适配层”代码：
+完成第一轮基础设施上收后，`flow-board` 已清空 8 个纯胶水文件，但对照真实开发与浏览器联调体验，仍存在 6 类所有全栈项目都会反复遇到的体验断层与样板代码：
 
-1. **轨道 B（React/Vinext WinterTC SSR）编译与运行时胶水**：
-   - `flow-board/frontend/vite.config.ts` 中的 `cialloWintertcShims()` + `cialloBundleSsrReact()`（约 180 行）与 `examples/fullstack-vinext/vite.config.ts` 一字不差；
-   - `flow-board/cmd/worker-cf/patch-fetch.mjs` + `ssrAdapter`、`cmd/server-js/server.mjs` 与 `examples/fullstack-vinext/scripts/serve-bun.mjs` 都在重复用 `AsyncLocalStorage` 劫持 `globalThis.fetch` 以支持 `http://ciallo.internal` / 相对路径内调。
-2. **双数据库运行时（Native SQLite 单例 vs CF D1 请求级 Env）适配样板**：
-   - 业务仓不得不在 `packages/app/app.mbt` 手写 `OrmBundle` 的替代分支（有单例 `db` 挂 `bundle`，无则仅挂 `data_error_mapper` 并在 `on_before_handle` 解析 `ctx.get(db_key)` / 注入 `traceparent` / `route` / `actor_id`）；
-   - 业务仓不得不自建 `D1GuardDriver`（222 行）才能在 `moon test` 阶段拦截 D1 的 100 参数上限、禁止事务内 `RETURNING`、禁止写后读等问题。
-3. **三端平台基础设施重复实现**：
-   - 对象存储 `BlobStore`（Native `@fs` / JS `node:fs/promises` / CF R2 / Memory）在 `cmd/*` 和 `packages/ports` 写了 4 份；
-   - Cloudflare `JsEnv` 读取环境变量/绑定、`ASSETS` 静态资产路由、SQLite 自动创建父目录、`QjsSsrEngine` 手动 `register_lifecycle`、`/openapi.json` + `/docs` 挂载、SQL 迁移文件手工内联拷贝（`migrations.mbt`）均由下游承担。
-4. **本地测试与前端集成胶水**：
-   - `scripts/cf-runtime-harness.mjs`（`createD1Shim`、`createMemoryR2Bucket`、`createStaticAssetsShim`、`applyMigrationsToD1Shim`）与 `scripts/run-e2e.mjs` 中的 `CookieClient`（CookieJar + CSRF + `Sec-Fetch-Site`）和子进程探活完全通用；
-   - `frontend/lib/http.ts`（CSRF 自动注入 + RFC 9457 `ProblemDetails` 解析）与 `frontend/lib/ssr-fetch.ts`（RSC 调 `http://ciallo.internal` 透传 `cookie`）也是所有 Vinext 全栈项目的标准运行时。
+1. **前端强类型 Eden Client 落地断层（P0 — 直接导致线上/运行期崩溃）**：
+   - `ciallo-gen eden --target ts --with-runtime` 已生成完整的强类型 `createCialloClient`，但业务组件仍被迫手写无类型校验的 `apiFetch<T>(...)`（导致 `PATCH /api/v1/tasks/:id` 实际返回 `TaskDetailResp` 却被误标成 `TaskCardDto`，运行期渲染直接白屏）；
+   - 根因在于生成的 Client 缺少三块“最后一公里”能力：
+     - 非 2xx 强制 `throw CialloHttpError`，缺少面向 UI 组件的判别联合 `safe` 调用形态（`{ ok: true, status, data } | { ok: false, status, problem }`）；
+     - `ClientOptions` 仅从 `document.cookie` 读 CSRF，缺少 `csrfEndpoint` 自动兜底拉取与缓存；
+     - `multipart/form-data` 上传与二进制下载接口被生成为 `Promise<unknown>` 且硬调 `resp.json()`，无法直接传入 `FormData` 或获取 `Response` / `Blob`。
+2. **Session + CSRF 签发与轮换未闭环（P0）**：
+   - `CsrfBundle` 目前仅负责“请求拦截校验”，但业务路由（如 `flow-board/packages/app/routes_auth.mbt`）仍不得不层层透传 `csrf_secret`、`csrf_cookie`、`secure_cookies`，手写 ~40 行 `issue_csrf_for_ctx`（查 `session_key.peek_id()`、验旧 token、造 nonce、签 cookie），且每次登录/注册 `sess.regenerate()` 后易漏掉旋转 CSRF；
+   - `app.mbt` 仍需手写 `normalize_32_bytes`（把任意长度密钥 SHA-256 归一化为 32 字节供 `SessionOptions.keys`）以及 `__Host-` Cookie 前缀切换。
+3. **Web 路由高频样板缺少一级辅助（P1）**：
+   - `Context` 有 `param -> String?` 与 `param_as`，但缺 `require_param -> String raise HttpError`，业务仓需自建 `require_param`；
+   - 单文件 multipart 上传（`routes_sync_search_blobs.mbt` L131-198）需手写 ~70 行分片循环、排空剩余分片、`sanitize_filename` 与 413 映射；
+   - 安全附件下载需反复手拼 `X-Content-Type-Options: nosniff`、`Content-Disposition: attachment; filename="..."` 与文件名清洗；
+   - `require_auth_guard` 本质是通用的“校验指定 `ContextKey[T]` 存在并附加 `Cache-Control`”守卫。
+4. **ORM `IN (...)` 命名参数批量拼接繁琐（P1）**：
+   - `chunk_by_bind_limit` 与 `sql_placeholders` 已合入，但 `raw_exec` 仅支持命名参数（`:p1`），导致 `collab_repo.mbt`、`task_repo.mbt` 中仍有 10+ 处手写 `named_placeholders(chunk.length(), start=3)` + 循环 `params.push(...)`，以及 `db_helpers.mbt` 里的 `text_params` / `exec_query` 包装。
+5. **全栈单测起手式重复（P1）**：
+   - 每个全栈项目都要在 `app_test.mbt` 重写 ~30 行 `MockSsrEngine`；
+   - 8 个测试文件重复写同一段 12 行“开内存 SQLite → 套 `D1GuardDriver` → 执行 `apply_migrations` → `defer sqlite.close()`”。
+6. **跨平台构建/生成脚本与工具分发耦合（P2）**：
+   - `scripts/{gen-contracts,build-native,build-js,build-cf}.mjs` 4 个脚本重复封装 Windows `spawnSync` 与查找 `../ciallo/_build/...` 产物的路径，[flow-board/moon.mod](../../flow-board/moon.mod) 亦硬编码了 `../ciallo/_build/wasm/.../ciallo-gen.wasm`；
+   - `js/` 伴生 npm 包目前尚无自动化发版工作流，阻碍下游彻底脱离同级 `../ciallo` 目录独立运行。
 
 ### 0.2 明确留在下游的部分（边界守卫 / Non-Goals）
 
-为防止框架过度膨胀或污染领域层，以下部分**严禁上收**，必须留在下游业务仓库（如 `flow-board`）：
+以下业务域内容**严禁上收**，必须留在下游业务仓库（如 `flow-board`）：
 
-- 业务领域模型（`domain`）、业务 DTO（`contract`）、业务服务（`service`）、仓储 SQL 实现（`repo/*_repo.mbt`）、业务路由（`app/routes_*.mbt`）以及业务级端口（如 `AuthActor`、`RealtimeHub`）；
-- `cmd/*` 中的应用级薄装配（如 `--port`/`--db`/`--blobs` CLI 参数解析、业务环境变量名 `FLOWBOARD_ENV`、`build_app` 组装与定时维护任务）；
-- 面向具体项目的编译生成产物（`qjs_bundle.gen.{mbt,c}`、`assets.gen.mbt`、`migrations.gen.mbt`、`api.client.ts`）；
-- 下游业务级 E2E 流程断言与业务数据迁移 SQL 本身。
+- 业务领域模型与规则（`packages/domain/`：RBAC 矩阵、LexoRank 排序）；
+- 业务表 SQL、业务仓储与业务 FTS5 投影（`packages/repo/{*_repo,fts}.mbt`）；
+- 业务级端口与实现（`packages/ports/{AuthActor,RealtimeHub}`、`SqlLeaseRealtimeHub`）；
+- 前端业务组件与业务输入解析器（`frontend/components/*`、`frontend/lib/quick-parse.ts`）。
 
 ---
 
 ## 1. 总体分批路线与任务矩阵
 
-按**“先纯 MoonBit 零新增发版生态 → 再补新微包与生成命令 → 最后补 JS/TS 伴生生态”**的顺序分 3 个 Wave 推进：
+按 **“先消除运行期类型/安全隐患 → 再收敛路由/ORM/测试高频样板 → 最后补齐统一 CLI 与 npm 发版闭环”** 分 3 个 Wave 推进：
 
-| Wave | Task | 优先级 | 归属 `ciallo` 模块/目录 | 消除的下游样板 |
+| Wave | Task | 优先级 | 归属 `ciallo` 模块/目录 | 消除的下游痛点与样板 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Wave 1** | `TASK-01` | **P0** | `packages/ssr`（`js_engine.mbt`） | `patch-fetch.mjs`、`ssrAdapter`、`serve-bun.mjs` 全局 `fetch` 补丁 |
-| **Wave 1** | `TASK-02` | **P0** | `packages/orm/testing` | `packages/repo/d1_guard.mbt`（222 行） |
-| **Wave 1** | `TASK-03` | **P1** | `packages/orm/plugin` | `app.mbt` 中 `db?` 双模判断与 `QueryContext` 重复注入逻辑 |
-| **Wave 1** | `TASK-04` | **P1** | `packages/adapter-js`、`packages/driver-d1` | `cmd/worker-cf/d1_env.mbt` 手写 FFI、`worker.mjs` 手写 `env.ASSETS` 路由 |
-| **Wave 1** | `TASK-05` | **P1** | `packages/ssr`、`packages/ssr-qjs` | `cmd/server-native/main.mbt` 手动 `built.register_lifecycle(engine)` |
-| **Wave 1** | `TASK-06` | **P2** | `packages/driver-sqlite`、`packages/orm/query` | Native/JS 手动建父目录、`packages/repo/batch.mbt` 分片工具 |
-| **Wave 2** | `TASK-07` | **P1** | 新增 `packages/kit-blob`（`unmbt/ciallo-blob`） | `fs_blob_store.mbt`、`js_fs_blob_store.mbt`、`r2_blob_store.mbt`、`MemoryBlobStore` |
-| **Wave 2** | `TASK-08` | **P1** | `packages/gen`（`ciallo-gen`） | `packages/repo/migrations.mbt` 手抄 SQL 与漂移风险 |
-| **Wave 2** | `TASK-09` | **P2** | `packages/ciallo` | `app.mbt` 手写 `/openapi.json` + `/docs` 路由样板 |
-| **Wave 2** | `TASK-10` | **P2** | `packages/ssr-qjs/cmd/ciallo-qjs-pack` | `scripts/build-native.mjs` 中拆成两次调用打包与平台判断 |
-| **Wave 3** | `TASK-11` | **P0** | 新增 `js/vite-plugin-ciallo`（`@unmbt/vite-plugin-ciallo`） | `vite.config.ts` 中约 180 行 WinterTC shim 与 SSR bundle 插件 |
-| **Wave 3** | `TASK-12` | **P0/P2** | 新增 `js/ciallo-testing`（`@unmbt/ciallo-testing`）+ `packages/gen/eden_ts.mbt` | `cf-runtime-harness.mjs`、`CookieClient`、`frontend/lib/{http,ssr-fetch}.ts` |
+| **Wave 1** | `TASK-01` | **P0** | `packages/gen/eden_ts.mbt` | 前端手写 `apiFetch<T>` 导致契约错配白屏；补 `safe` Client、`csrfEndpoint`、multipart/binary 支持 |
+| **Wave 1** | `TASK-02` | **P0** | `packages/kit-security/{http_guards.mbt,session.mbt}` | `routes_auth.mbt` 40 行手写 CSRF 签发/轮换、`app.mbt` `normalize_32_bytes` 与 `__Host-` 前缀样板 |
+| **Wave 2** | `TASK-03` | **P1** | `packages/ciallo/core/`、`packages/ciallo/exports.mbt` | 手写 `require_param`、70 行 multipart 上传循环、附件下载安全头样板、`require_auth_guard` |
+| **Wave 2** | `TASK-04` | **P1** | `packages/orm/query/{batch_and_cursor.mbt,query.mbt}` | `collab_repo.mbt` / `task_repo.mbt` 10+ 处 `named_placeholders` + `p1..pN` 循环与 `text_params` |
+| **Wave 2** | `TASK-05` | **P1** | `packages/ssr/`、`packages/migrate/` | `app_test.mbt` 手写 `MockSsrEngine`；8 个测试文件重复写内存 SQLite + `D1GuardDriver` + 迁移初始化 |
+| **Wave 3** | `TASK-06` | **P2** | `js/ciallo-cli/`（或扩展 `packages/gen`）+ `.github/workflows/` | 4 个重复 `.mjs` 构建脚本、硬编码 `../ciallo/_build/...` 路径，以及 `js/` npm 伴生包自动化发版缺失 |
 
 ### 全局执行与验收红线（每个 Task 必须满足）
 
-1. 严格遵守 [AGENTS.md](../AGENTS.md) 中的 MoonBit v1.0.0-rc1+ 语法红线（`Int32`/`UInt32`/`T?` 规范拼写、`Type::Type(...)` 构造器、`pub(open) trait` 带 `fn`、`extern "js"` 边界仅用 `FixedArray[T]` / `Bytes`、禁止 Tier 2 反向污染 Tier 0/1）。
-2. 每个 Task 的公共 API 变更须先同步到 `docs/spec/`，重大分层新增（如 `kit-blob`、`js/` 伴生包）须补对应 ADR。
-3. 变更完成后在受影响模块全量通过：
+1. 严格遵守 [AGENTS.md](../AGENTS.md) 中的 MoonBit v1.0.0-rc1+ 语法红线（`Int32`/`UInt32`/`T?`、`Type::Type(...)`、`pub(open) trait` 带 `fn`、`extern "js"` 边界仅用 `FixedArray[T]` / `Bytes`、严禁 Tier 2 反向依赖 Tier 0/1，严禁破坏模块 DAG）。
+2. 公共 API 变更须先同步到 `docs/spec/`；新增独立包或工具链工作流须补齐对应 ADR（从 `ADR-021` 起递增编号）。
+3. 每个受影响模块全量通过：
    - `moon fmt --check`
    - `moon info`
    - `moon check --deny-warn`
    - `moon test`（覆盖模块声明的全部目标，JS 目标同时跑 Node.js 与 Bun）
-4. 面向公开 MoonBit 模块的改动通过 `.changeset/*.md` 记录，**严禁手改版本号或 `.moonset/release-state.json`**。
+4. 面向公开 MoonBit 模块的改动通过 `.changeset/*.md` 记录，**严禁手改版本号或 `.moonset/release-state.json`**；`js/` 下 npm 包仍维持 **pnpm workspace** 独立治理。
 
 ---
 
-## 2. Wave 1：纯 MoonBit 底座增强与双端无缝收敛
+## 2. Wave 1：端到端类型安全与认证/CSRF 闭环（P0）
 
-### - [x] `TASK-01` [P0] `JsNativeModuleEngine` 内置 `AsyncLocalStorage` 请求级 `globalThis.fetch` Loopback 自动代理
+### - [ ] `TASK-01` [P0] `ciallo-gen eden --target ts` 增强：`safe` Result Client、`csrfEndpoint` 自动兜底与 Multipart/Binary 支持
 
-- **定位**：`packages/ssr/js_engine.mbt`
+- **定位**：`packages/gen/eden_ts.mbt`、`packages/gen/eden_ts_test.mbt`、`packages/ciallo/openapi/`（如需补齐 multipart/binary OpenAPI 响应标注辅助）
 - **现状痛点**：
-  - Native 侧 `packages/ssr-qjs/bootstrap.mbt` 已内置了全局 `fetch` 对 `http://ciallo.internal` 与相对路径 `/` 的拦截；
-  - 但 JS 侧 `JsNativeModuleEngine::render` 仅将 `loopbackFetch` 传入 `env.fetch` / `env.CIALLO_LOOPBACK.fetch`，未通过 `AsyncLocalStorage` 代理 `globalThis.fetch`；
-  - 导致 `examples/fullstack-vinext/scripts/serve-bun.mjs`、`flow-board/cmd/worker-cf/patch-fetch.mjs`、`flow-board/cmd/server-js/server.mjs` 全部不得不重复手写 `AsyncLocalStorage` 与全局 `fetch` monkey-patch 包装 `ssrAdapter`。
+  - `createCialloClient` 默认在非 2xx 时抛出 `CialloHttpError`，导致 React/UI 组件仍倾向手写无类型校验的 `apiFetch<T>`，进而产生 `PATCH /api/v1/tasks/:id` 把 `TaskDetailResp` 误当 `TaskCardDto` 的静默类型错误；
+  - `ClientOptions` 仅读取浏览器已有的 CSRF Cookie，首次未建 Cookie 时无法像 `http.ts` 一样自动请求 `csrfEndpoint` 获取并缓存；
+  - `uploadAttachment`（`multipart/form-data`）与 `downloadAttachment`（二进制字节流）均生成为 `Promise<unknown>` 并调用 `resp.json()`，无法直接通过生成客户端调用。
 - **接口设计与改造步骤**：
-  1. 在 `JsNativeModuleEngine` 增加开关配置（保持默认向后兼容）：
+  1. **Result 风格安全调用形态（`--with-runtime` 模式）**：
+     - 导出通用判别联合类型与包装函数：
+       ```ts
+       export type ApiResult<T> =
+         | { ok: true; status: number; data: T }
+         | { ok: false; status: number; problem: ProblemDetails };
+       ```
+     - 在 `createClient` 返回对象上提供 `safe` 命名空间（或在 `ClientOptions` 支持 `safe` 包装器 `createSafeClient` / `client.safe.<op>(...)`），底层统一捕获 `CialloHttpError` 及网络错误并兜底为标准 `ProblemDetails`，**100% 复用生成的入参与返回值类型**，使组件调用 `client.safe.updateTask({ params: { taskId }, body })` 在编译期即锁定 `res.data` 为 `TaskDetailResp`。
+  2. **`csrfEndpoint` 自动拉取与缓存**：
+     - `ClientOptions` 新增可选配置：
+       ```ts
+       csrfEndpoint?: string;
+       csrfTokenField?: string; // 默认 "csrf_token"
+       ```
+     - 发送不安全方法（`POST`/`PUT`/`PATCH`/`DELETE`）且未显式传 `csrfHeaderName` 时：先查 `getCsrfToken` → 再查 `readBrowserCookie(csrfCookieNames)` → 再查内存缓存 → 若配置了 `csrfEndpoint` 则自动 `GET` 一次并缓存 token（带并发去重 Promise，避免并发请求重复拉取）。
+     - 同步提供 `setCachedCsrfToken(token: string)` 供 `/bootstrap` 等场景直接预热。
+  3. **Multipart 上传与二进制/非 JSON 响应处理**：
+     - `requestRaw` 支持 `body instanceof FormData`（不强设 `content-type: application/json`，交由浏览器/Fetch 自动附加 boundary）；
+     - 解析 OpenAPI `requestBody.content`：若为 `multipart/form-data` 生成 `body: FormData`；若 `responses` 的 `2xx` 内容类型为非 JSON（如 `application/octet-stream`、无 `application/json` 或声明 `format: binary`），生成返回 `Promise<Response>`（或 `Promise<Blob>`）而非强调 `resp.json()`。
+     - 保持 `with_runtime=false` 默认输出向后兼容（字节级不变）。
+- **验收标准**：
+  - `packages/gen` 补充快照与边界单测，覆盖 `client.safe.*` 类型签名、`csrfEndpoint` 自动拉取与并发去重、`FormData` 请求体与二进制响应；
+  - `flow-board/frontend` 将 `TaskDetailDrawer.tsx`、`BoardWorkspace.tsx` 等核心调用切换至生成的 `client.safe.*`，消除手写 `apiFetch<T>` 强转，并通过 `tsc --noEmit` 与全套 E2E。
+
+---
+
+### - [ ] `TASK-02` [P0] `unmbt/ciallo-security` 补齐 `CsrfBundle` 上下文签发/轮换与 Session 密钥/Cookie 辅助
+
+- **定位**：`packages/kit-security/{http_guards.mbt,session.mbt}`、`packages/kit-security/session_sid_csrf_proxy_test.mbt`
+- **现状痛点**：
+  - `CsrfBundle` 只拦截不签发，下游 auth 路由（`flow-board/packages/app/routes_auth.mbt`）必须到处透传 `csrf_secret`、`csrf_cookie`、`secure_cookies` 并手写 40 行 `issue_csrf_for_ctx`；
+  - `SessionOptions` 严格要求 32 字节密钥，每个应用都得手写 `normalize_32_bytes` 和 `if secure_cookies { "__Host-..." } else { "..." }`。
+- **接口设计与改造步骤**：
+  1. **`CsrfBundle` 注入请求级 `CsrfIssuer`（或直接提供上下文函数）**：
+     - 在 `packages/kit-security` 新增 `pub struct CsrfIssuer` 与 `pub let csrf_issuer_key : @runtime.ContextKey[CsrfIssuer]`（由 `CsrfBundle::install` 通过 `app.provide` 自动注册，读取 `CsrfOptions` 中的 `secret`、`cookie_name`、`bind_session`、`cookie_secure` / `same_site`）；
+     - 提供两个开箱便捷函数：
+       ```moonbit
+       pub fn ensure_csrf(
+         ctx : @core.Context,
+         force_rotate~ : Bool = false,
+       ) -> String raise @core.HttpError
+
+       pub fn rotate_csrf(ctx : @core.Context) -> String raise @core.HttpError
+       ```
+     - 行为契约：
+       - 若 `CsrfOptions.bind_session == true`，自动从 `ctx.get(session_key)` 读取 `sess.peek_id().unwrap_or("")`；
+       - `!force_rotate` 时先校验 `ctx.cookie(cookie_name)` 是否合法且匹配当前 `session_id`，合法则直接复用返回，避免重复写 `Set-Cookie`；
+       - 否则用 `kit-security` 内置的跨目标 CSPRNG（`entropy_*.mbt`）生成高熵随机 nonce，签发 token 并写入 `ctx.set_cookie(...)` 返回（不再需要下游手动传 `clock` 或 `ULID` 生成器）；
+       - 为 `CsrfOptions` 补齐可选字段 `cookie_secure~ : Bool = false`、`cookie_same_site~ : @http.SameSite = @http.SameSite::Lax`（保持现有调用点 100% 兼容）。
+  2. **Session 密钥归一化与 `__Host-` Cookie 命名辅助**：
+     - `pub fn derive_session_key(raw : BytesView) -> @config.Secret[Bytes]`：长度恰好 32 字节直接封装，否则通过 SHA-256 派生 32 字节密钥；
+     - `pub fn host_cookie_name(base : String, secure~ : Bool) -> String`：`secure=true` 返回 `"__Host-\{base}"`（若已含前缀不重复拼接），`secure=false` 返回 `base`。
+- **验收标准**：
+  - `packages/kit-security` 单测覆盖：① 匿名请求 `ensure_csrf` 首次签发 + 二次幂等复用；② `sess.regenerate()` 后 `rotate_csrf` 强制旋转且旧 token 失效；③ 未配置 `CsrfBundle` 时调用 `ensure_csrf` 返回明确 `500`；④ `derive_session_key` 32B 直通与非 32B SHA-256 派生；⑤ `host_cookie_name` 幂等性；
+  - 通过 `native`、`js`、`wasm` 三目标 `moon test --deny-warn`。
+
+---
+
+## 3. Wave 2：核心路由、ORM 批量 SQL 与全栈测试体验收敛（P1）
+
+### - [ ] `TASK-03` [P1] `packages/ciallo/core` 补齐 `require_param`、`read_uploaded_file`、`attachment_response` 与 `require_key_guard`
+
+- **定位**：`packages/ciallo/core/{context.mbt,guards.mbt}`、`packages/ciallo/exports.mbt`
+- **现状痛点**：
+  - 业务路由中高频出现 4 类样板：`require_param(ctx, "id")`、70 行单文件 multipart 上传解析循环、带 `nosniff` + `Content-Disposition` 的附件下载响应、以及按 `ContextKey` 鉴权的 `require_auth_guard`。
+- **接口设计与改造步骤**：
+  1. **路径参数必填辅助**：
      ```moonbit
-     pub fn JsNativeModuleEngine::from_esm_handler(
-       handler : JsFetchHandler,
-       patch_global_fetch~ : Bool = true,
-     ) -> JsNativeModuleEngine
+     #callsite(autofill(loc))
+     pub fn Context::require_param(
+       self : Context,
+       name : StringView,
+       loc~ : SourceLoc,
+     ) -> String raise HttpError
      ```
-  2. 在 `packages/ssr/js_engine.mbt` 的 JS 胶水中增加幂等的运行时初始化（通过 `globalThis.__cialloLoopbackAls` 与 `globalThis.__cialloFetchPatched` 保护，避免多次热加载重复包裹）：
-     - 若宿主支持 `node:async_hooks`（Node.js / Bun / 启用 `nodejs_compat` 的 Cloudflare Workers），懒加载 `AsyncLocalStorage` 并挂载 `globalThis.AsyncLocalStorage ??= AsyncLocalStorage`；
-     - 包裹 `globalThis.fetch`：当且仅当当前异步上下文存在 `loopbackAls.getStore()`，且请求 URL 为 `http://ciallo.internal*`、`https://ciallo.internal*` 或相对路径（以 `/` 开头且非 `//`）时，路由至当前请求的 `loopbackFetch`；其他外网请求原样透传原始 `fetch`。
-     - 若某些精简 Edge 环境未启用 `node:async_hooks` 且 `globalThis.AsyncLocalStorage` 不存在，静默退化为仅注入 `env.fetch` / `env.CIALLO_LOOPBACK.fetch`，不抛异常。
-  3. 每次调用 `fn.call(handler, req, env, ctx)` 时，若启用 `patch_global_fetch` 且 `loopbackAls` 可用，执行 `loopbackAls.run(loopbackFetch, () => fn.call(handler, req, env, ctx))`。
-- **验收标准**：
-  - 在 `packages/ssr/js_engine_test.mbt` 补充并发测试：两个并发渲染请求各自触发 `globalThis.fetch("/api/whoami")` 时携带不同请求头/Cookie，相互零串号，且外网 URL 走原 `fetch`；
-  - 移除 `examples/fullstack-vinext/scripts/serve-bun.mjs` 中的手写 `loopbackAls` 与 `globalThis.fetch` 补丁，直接传入 `vinextEntry`，全套 E2E 通过。
-
----
-
-### - [x] `TASK-02` [P0] `unmbt/ciallo-orm/testing` 新增 `D1GuardDriver`（本地测试拦截 D1 约束）
-
-- **定位**：`packages/orm/testing/d1_guard.mbt`（新建）、`packages/orm/testing/moon.pkg`
-- **现状痛点**：
-  - `SqliteDriver::open_memory()` 允许单句超 100 个参数、事务内 `RETURNING`、事务内写后读，导致 SQL 在本地 `moon test` 全绿、部署到 Cloudflare D1 后运行时炸裂；
-  - `flow-board/packages/repo/d1_guard.mbt` 自行实现了 222 行的 `D1GuardDriver`，该能力完全与业务无关且零平台依赖。
-- **接口设计与改造步骤**：
-  1. 在 `packages/orm/testing`（纯跨三目标 `-all+native+js+wasm`，仅依赖 `orm/{driver,dialect,schema}` 与 `data/codec`）新增 `D1GuardDriver`：
+     缺失或为空字符串时抛出 `HttpError::bad_request("missing path param '\{name}'", loc~)`。
+  2. **单文件 Multipart 上传辅助**：
      ```moonbit
-     pub struct D1GuardDriver { ... }
-     pub fn D1GuardDriver::D1GuardDriver(inner : &@orm_driver.SqlDriver) -> D1GuardDriver
-     pub impl @orm_driver.SqlDriver for D1GuardDriver
-     ```
-  2. 在内部 `D1GuardTx`（`impl @orm_driver.SqlTx`）严格复刻 Cloudflare `D1Tx` 行为契约：
-     - `max_bind_params() -> Int32` 固定返回 `100`；在 `query_rows`、`execute`、`tx.query_rows`、`tx.execute` 均校验 `params.length() <= 100`，超限抛出 `@codec.DataError::BackendError(code="D1_MAX_BIND_PARAMS_EXCEEDED", ...)`；
-     - `is_buffered_batch() -> Bool` 固定返回 `true`；
-     - 事务内 `tx.query_rows` 拒绝含 `RETURNING` 或非 `SELECT`/`WITH`/`EXPLAIN` 语句（抛出 `D1_WRITE_QUERY_IN_TX_UNSUPPORTED`），并拒绝已暂存写操作后的交互式读（`!staged.is_empty()` 时抛出 `D1_INTERACTIVE_TX_UNSUPPORTED`）；
-     - 事务内 `tx.execute` 仅入队暂存并返回占位 `ExecResult::ExecResult(rows_affected=0L)`；支持 `savepoint` / `release_savepoint` / `rollback_to_savepoint` 基于暂存水位的回滚；
-     - `commit()` 时使用 `real_tx = inner.begin_tx()` + `defer @async.protect_from_cancel(...)` 原子重放全部暂存语句并提交。
-  3. 同步将 `is_d1_guard_read_only_sql` 复用到 `@driver_sqlite.is_read_only_sql`（避免简单 `has_prefix` 在前导注释或 CTE `INSERT/RETURNING` 上的误判）。
-- **验收标准**：
-  - 在 `packages/orm/testing` 补齐单测覆盖 5 类场景：① 101 个绑定参数被拦截；② 事务内 `INSERT ... RETURNING` 被拦截；③ 事务内先写后读被拦截；④ Savepoint 水位回滚丢弃中间写操作；⑤ 纯写多表批提交正常落库；
-  - 通过 `native`、`js`、`wasm` 三目标 `moon test` 与 `--deny-warn`。
-
----
-
-### - [x] `TASK-03` [P1] `OrmBundle` 支持单例 DB 与请求级 Env DB（Cloudflare D1）双模注入
-
-- **定位**：`packages/orm/plugin/plugin.mbt`、`packages/orm/plugin/plugin_test.mbt`
-- **现状痛点**：
-  - 当前 `@orm_plugin.bundle(db)` 强制传入单例 `@query.Db`；
-  - 在 Cloudflare Workers 中，`D1Database` 来自每次请求的 `JsEnv`，应用启动期没有单例 `Db`，迫使下游在 `app.mbt` 手写 `match db { Some(d) => use_bundle(@orm_plugin.bundle(d)) None => on_error(data_error_mapper) }` 并重新手写一遍 `on_before_handle` 来拼接 `traceparent` / `route` / `actor_id`。
-- **接口设计与改造步骤**：
-  1. 将 `bundle` 的 `db` 参数放宽为可选（并保持现有 `bundle(db, ...)` 调用点兼容，或显式区分 `db? : @query.Db`）：
-     ```moonbit
-     pub fn bundle(
-       db? : @query.Db,
-       name~ : String = "ciallo-orm",
-       seed? : String,
-       on_close? : async () -> Unit,
-       actor_id_extractor? : (@core.Context) -> String?,
-     ) -> &@core.CapabilityBundle
-     ```
-     > 注意：调整 `db` 为可选标签参数 `db?` 属于破坏性签名微调；若需 100% 保留原有位置参数 `bundle(db, ...)` 兼容，可保留 `bundle(db, ...)` 并在同包新增 `bundle_per_request(name?, seed?, actor_id_extractor?)`（或统一到 `OrmBundleOptions`），在实现阶段由 `docs/spec/` 最终定稿。
-  2. `OrmBundle::install` 行为统一：
-     - 始终全局注册 `data_error_mapper`；
-     - 仅当存在单例 `db` 时调用 `app.provide(db_key, d)`、注册 `OrmHealthCheck` 与 `OrmLifecycle`；
-     - `on_before_handle` 优先取 `ctx.get(db_key)`（请求级 Env 绑定，如 CF D1），其次回退 `ctx.get_state(db_key)` / 单例 `db`；统一注入 `traceparent`、`route` 与可选 `actor_id`（通过 `actor_id_extractor` 解析）到 `db.with_context(...)` 并写回 `ctx.set(db_key, req_db)`。
-- **验收标准**：
-  - 单测分别验证：① 传入单例 `db` 时注入 `db_key` + `/readyz` 探针 + `Lifecycle` + `actor_id` 透传；② 不传单例 `db`、仅通过请求 `EnvBuilder::bind(@orm_plugin.db_key, req_db)` 注入时，`ctx.require(@orm_plugin.db_key)` 能拿到带 `traceparent`/`route`/`actor_id` 的 `Db`，且未配置 `Env` 绑定时触发 `500` + `data_error_mapper` RFC 9457 映射。
-
----
-
-### - [x] `TASK-04` [P1] `adapter-js` 补齐 `JsEnv` 绑定/变量读取与 `CfAssetsSource`，`driver-d1` 补齐 Env 构造辅助
-
-- **定位**：`packages/adapter-js/`、`packages/driver-d1/`
-- **现状痛点**：
-  - `adapter-js` 的 `JsEnv` 为纯不透明 `#external pub type JsEnv`，未提供任何读字符串变量或取对象绑定的公开方法，下游 `cmd/worker-cf/d1_env.mbt` 必须手写一堆 `extern "js"`；
-  - Cloudflare `[assets]` 的静态资源兜底需要在 `worker.mjs` 手写 `url.pathname.startsWith("/_next/") || ...` + `env.ASSETS.fetch(request)`，无法直接接入 `SsrBundle` 的 `assets : &@static.AssetSource`。
-- **架构约束核查（模块 DAG）**：
-  - `packages/driver-d1`（数据驱动）仅依赖 `ciallo-data` 与 `ciallo-orm`，**不应反向依赖 `packages/adapter-js`（Web 适配器）**，避免跨层循环依赖或将 `webstd`/`ciallo` 拉入数据驱动包；
-  - `packages/adapter-js` 本身亦不应强制依赖 `driver-d1`（保持按需使用）。
-  - **推荐解法**：
-    - `adapter-js` 提供通用的 `JsEnv` 方法与 `JsBinding`（或 `JsFetcher`）：
-      - `pub fn JsEnv::has(self : JsEnv, key : String) -> Bool`
-      - `pub fn JsEnv::get_var(self : JsEnv, key : String) -> String?`（仅读取 `typeof env[key] === "string"`）
-      - `pub fn JsEnv::copy_vars(self : JsEnv, builder : @runtime.EnvBuilder, keys : Array[String]) -> @runtime.EnvBuilder`
-      - `#external pub type JsFetcher`（对应 CF Service Binding / `env.ASSETS`）+ `pub fn JsEnv::get_fetcher(self : JsEnv, key : String) -> JsFetcher?`
-      - `pub struct CfAssetsSource { fetcher : JsFetcher }` 实现 `@static.AssetSource`（通过 `serve_asset` 代理调用 `fetcher.fetch(req)`；若返回 `404` 返回 `None` 交由 `SsrBundle` 继续走 SSR Fallback）。
-    - `driver-d1` 侧提供独立于 `ciallo-js` 的原生绑定辅助：在 `driver-d1` 定义或接收任意外部 JS 对象提取，例如 `pub fn D1Driver::from_raw_env_binding(...)` 或通过 `adapter-js` 提供 `JsEnv::get_binding_raw[T](...)` 交由下游一行提取，彻底消灭手写 `extern "js"`。
-- **验收标准**：
-  - `packages/adapter-js`、`packages/driver-d1` 新增方法与 `CfAssetsSource` 均补齐单元测试（含 `404 -> None` 穿透到 SSR 的测试）；
-  - `worker.mjs` 不再需要手写 `/_next/` / `/assets/` 分支拦截（或仅保留静态前缀加速注释说明）。
-
----
-
-### - [x] `TASK-05` [P1] `SsrBundle` / `QjsSsrEngine` 支持引擎 `Lifecycle` 与 `HealthCheck` 自动注册
-
-- **定位**：`packages/ssr/ssr.mbt`、`packages/ssr-qjs/ssr_qjs.mbt`
-- **现状痛点**：
-  - `QjsSsrEngine` 已实现 `Lifecycle`（预热池 `on_start` / 优雅排空 `on_stop`）与 `HealthCheck`，但 `SsrBundle::install` 只接管 `&SsrEngine`，导致每个 Native 入口（`flow-board/cmd/server-native/main.mbt:167`）都必须牢记手动调用 `built.register_lifecycle(engine)`，否则启动时 Worker 池未预热、退出时未释放。
-- **接口设计与改造步骤**：
-  1. 在 `packages/ssr/ssr.mbt` 扩展 `SsrBundle::SsrBundle` 可选参数：
-     ```moonbit
-     pub fn SsrBundle::SsrBundle(
-       engine~ : &SsrEngine,
-       assets? : &@static.AssetSource,
-       kv? : &@runtime.KvStore,
-       lifecycle? : &@runtime.Lifecycle,
-       health_check? : &@runtime.HealthCheck,
-       options~ : SsrOptions = SsrOptions::SsrOptions(),
-     ) -> SsrBundle
-     ```
-     并在 `SsrBundle::install` 中自动注册传入的 `lifecycle` 与 `health_check`。
-  2. 在 `packages/ssr-qjs` 提供便捷组装方法：
-     ```moonbit
-     pub fn QjsSsrEngine::ssr_bundle(
-       self : QjsSsrEngine,
-       assets? : &@static.AssetSource,
-       kv? : &@runtime.KvStore,
-       options~ : @ssr.SsrOptions = @ssr.SsrOptions::SsrOptions(),
-     ) -> @ssr.SsrBundle
-     ```
-     内部同时将 `self as &@ssr.SsrEngine`、`self as &@runtime.Lifecycle`、`self as &@runtime.HealthCheck` 一次挂全。
-- **验收标准**：
-  - 验证通过 `app.use_bundle(engine.ssr_bundle(...))` 启动 `App` 时，`engine.on_start()`、`engine.on_stop()` 与 `/readyz` 健康探针均自动生效；
-  - `examples/fullstack-ssr` 与 `examples/fullstack-vinext` 同步切用后无需再手动调用 `register_lifecycle`。
-
----
-
-### - [x] `TASK-06` [P2] `driver-sqlite` 自动建父目录 + `orm/query` 通用参数分片辅助
-
-- **定位**：`packages/driver-sqlite/{config.mbt,native_conn.mbt,js_conn.mbt}`、`packages/orm/query/batch_and_cursor.mbt`
-- **现状痛点**：
-  - Native 入口（`main.mbt`）与 JS 入口（`server.mbt`）每次打开文件型 SQLite（如 `./data/flowboard.db`）前，都要各自手写 `parent_dir` + `@fs.mkdir` 或 `node:fs/promises` `mkdir`；
-  - `orm/query` 已内置 `insert_many` 的按 `max_bind_params()` 分片逻辑，但业务在写 `WHERE id IN (?, ?, ...)` 批量查询/更新时仍需在下游重复造 `chunk_ids` / `sql_placeholders`（如 `flow-board/packages/repo/batch.mbt`）。
-- **接口设计与改造步骤**：
-  1. `SqliteConfig` 新增 `create_parent_dirs~ : Bool = true` 字段：
-     - 当 `!config.is_memory() && config.create_parent_dirs` 且非只读打开时，Native `native_conn.mbt` 自动调用 `@fs.mkdir(parent, permission=0o755, recursive=true, allow_existing=true)`，JS `js_conn.mbt` 自动调用 `fsp.mkdir(path.dirname(filePath), { recursive: true })`。
-  2. `packages/orm/query/batch_and_cursor.mbt` 补充通用分片工具函数：
-     - `pub fn[T] chunk_by_bind_limit(items : Array[T], max_bind_params~ : Int32, reserve~ : Int32 = 0) -> Array[Array[T]]`（自动扣除同语句其他绑定参数占用的 `reserve` 配额，下限兜底 `1`）；
-     - `pub fn sql_placeholders(count : Int32, dialect~ : @dialect.DialectKind = @dialect.DialectKind::Sqlite, start_index~ : Int32 = 1) -> String`（同时兼容 SQLite/MySQL `?` 与 PostgreSQL `$1, $2, ...`）。
-- **验收标准**：
-  - `SqliteDriver::open` 传入深层不存在的子目录路径（如 `<tmp>/a/b/c/test.db`）时无需外部预先建目录即可成功建库（Native + Bun + Node 三环境通过）；
-  - `chunk_by_bind_limit` 与 `sql_placeholders` 补齐边界单测（空数组、`reserve >= max_bind_params`、PG 起始偏移等）。
-
----
-
-## 3. Wave 2：新微包与代码生成 / OpenAPI 体验补齐
-
-### - [x] `TASK-07` [P1] 新增 Tier 2 微包 `packages/kit-blob`（`unmbt/ciallo-blob`）
-
-- **定位**：新建 `packages/kit-blob/`（`moon.mod` 包名 `unmbt/ciallo-blob`，纳入 `moon.work` 与 `.changeset`，配齐 `README.mbt.md` 与 `SKILL.md`）
-- **现状痛点**：
-  - `ciallo` 已有 `KvStore` 与只读 `AssetSource`（`kit-static`），但缺乏可写对象/附件存储抽象；
-  - `flow-board` 为支持附件上传下载，不得不自己写 4 份代码：`ports.mbt`（`BlobStore` Trait + `MemoryBlobStore`）、`cmd/server-native/fs_blob_store.mbt`（Native `@fs`）、`cmd/server-js/js_fs_blob_store.mbt`（JS `node:fs/promises`）、`cmd/worker-cf/r2_blob_store.mbt`（CF R2）。
-- **接口设计与改造步骤**：
-  1. **分层与目标**：作为 `ciallo-kit` 成员（Tier 2，独立按需引入，不进入 Tier 0/1 `ciallo` 根核）；支持 `-all+native+js+wasm`（其中 `R2BlobStore` 通过 `#cfg(target="js")` 或独立 `r2_js.mbt` 仅在 JS 目标编译，Native/JS `FsBlobStore` 通过条件文件/同名公共类型统一对外接口）。
-  2. **核心契约**：
-     - `#non_exhaustive #derive(Eq, @debug.Debug) pub(all) suberror BlobError { InvalidKey(String); TooLarge(Int64); UnsupportedMime(String); StorageFailure(String) }`
-     - `pub(all) struct BlobObject { content_type : String; data : Bytes }`
-     - `pub(open) trait BlobStore`（方法 `async fn put(Self, key~ : String, content_type~ : String, data~ : Bytes) -> Unit raise BlobError`、`async fn get(Self, key~ : String) -> BlobObject? raise BlobError`、`async fn delete(Self, key~ : String) -> Unit raise BlobError`）
-     - `pub let blob_store_key : @runtime.ContextKey[&BlobStore]`
-     - `pub fn validate_blob_key(key : String) -> Unit raise BlobError`（拒绝空键、`..`、`\`、`:`、前导 `/`、NUL 字节，并在文件系统实现上二次校验 `realpath`/前缀边界防止路径穿越）
-     - 4 个开箱实现：
-       - `MemoryBlobStore`（全目标，供单测/E2E）；
-       - `FsBlobStore`（Native `@fs` + JS `node:fs/promises`，落盘文件 + `.ct` 元数据或 sidecar）；
-       - `R2BlobStore`（JS 目标，`#external pub type JsR2Bucket` + `R2BlobStore::from_js_env`）；
-       - `BlobBundle`（支持单例 `&BlobStore` 注入，同时与 `OrmBundle` 一样支持从请求级 `Env` 读取 `blob_store_key`）。
-- **验收标准**：
-  - 覆盖路径穿越拒绝（`../x`、`/abs`、`a\b`、`a:b`）、`put -> get -> delete` 往返一致、`Content-Type` 保留、`MemoryBlobStore` / `FsBlobStore`（Native + Bun + Node）全通过；
-  - 通过 `moon fmt --check`、`moon check --deny-warn` 与 `moon test`。
-
----
-
-### - [x] `TASK-08` [P1] `ciallo-gen` 新增 `migrate embed` 子命令（SQL 单一事实源生成）
-
-- **定位**：`packages/gen/cmd/ciallo-gen/main.mbt`、`packages/gen/`
-- **现状痛点**：
-  - Cloudflare `wrangler d1 migrations apply` 要求目录下有实体 `.sql` 文件（`migrations/0001_init.sql` 等）；
-  - Native 侧 `@migrate.apply_migrations(driver, migrations)` 希望将迁移 SQL 编进单二进制；
-  - `flow-board` 目前靠人工把 `migrations/*.sql` 的内容手工复制到 `packages/repo/migrations.mbt`，极易出现两边 SQL 不一致的隐蔽漂移。
-- **接口设计与改造步骤**：
-  1. 在 `ciallo-gen migrate` 子命令下新增 `embed`：
-     ```bash
-     ciallo-gen migrate embed --dir migrations -o packages/repo/migrations.gen.mbt [--fn-name app_migrations] [--migrate-alias migrate] [--check]
-     ```
-  2. 解析策略同时兼容两种命名规范（按版本号排序）：
-     - Wrangler 风格：`<version>_<name>.sql`（`up_sql` 取整文件内容，`down_sql = None`）；
-     - 双文件风格：`<version>_<name>.up.sql` + 可选 `<version>_<name>.down.sql`（复用 `load_migrations_from_dir` 逻辑）。
-  3. 生成确定的 MoonBit 源码（使用 `#|` 多行原始字符串字面量转义，保证 `moon fmt --check` 零差异），输出 `pub fn <fn_name>() -> Array[@<alias>.MigrationFile]`。
-  4. 支持 `--check` 参数，接入 CI 门禁防漂移（SQL 文件改动而未重新生成时直接失败退出）。
-- **验收标准**：
-  - 在 `packages/gen` 新增单测与 CLI wbtest：覆盖 Wrangler 单 `.sql` 与 `.up.sql`/`.down.sql` 双格式、多行内容/引号转义、确定性排序与 `--check` 漂移报错；
-  - 生成文件不经手改即可通过 `moon fmt --check` 与 `moon check --deny-warn`。
-
----
-
-### - [x] `TASK-09` [P2] `packages/ciallo` 提供 `OpenApiDocsBundle`（一键挂载 `/openapi.json` 与 `/docs`）
-
-- **定位**：`packages/ciallo/openapi/`、`packages/ciallo/exports.mbt`
-- **现状痛点**：
-  - 每个使用 OpenAPI + Scalar 的应用（包括 `flow-board/packages/app/app.mbt:256-293`、`examples/fullstack-vinext/app.mbt`）都要重复写 `app.openapi_document(info).to_json().stringify()`、构造 `scalar_html(...)`、注册两段 `hide_from_openapi=true` 的 GET 路由以及 `if expose_docs` 开关。
-- **接口设计与改造步骤**：
-  1. 新增 `OpenApiDocsOptions` 与 `OpenApiDocsBundle`（实现 `@core.CapabilityBundle`）：
-     ```moonbit
-     pub(all) struct OpenApiDocsOptions {
-       info : @openapi.OpenApiInfo
-       spec_path : String
-       docs_path : String
-       title : String?
-       script_url : String?
-       enabled : Bool
+     #derive(Eq, @debug.Debug)
+     pub(all) struct UploadedFile {
+       field_name : String
+       file_name : String
+       content_type : String
+       data : Bytes
      }
+
+     #callsite(autofill(loc))
+     pub async fn Context::read_uploaded_file(
+       self : Context,
+       field~ : String = "file",
+       fallback_any_file~ : Bool = true,
+       default_file_name~ : String = "upload.bin",
+       max_bytes~ : Int64 = 10_485_760L,
+       max_parts~ : Int32 = 8,
+       loc~ : SourceLoc,
+     ) -> UploadedFile raise HttpError
      ```
-  2. 在 `install(self, app)` 中：若 `!self.options.enabled` 直接返回；否则先记录配置，在请求期或构建期生成 OpenAPI JSON 与 Scalar HTML（注意处理挂载顺序：因 `app.openapi_document` 需汇总已注册路由，需明确文档约束 **`OpenApiDocsBundle` 须在所有 API 路由挂载之后、且在 `SsrBundle` fallback 之前调用 `use_bundle`**，或通过 `on_start` / 延迟首次请求缓存 `Once` 生成，彻底消除顺序陷阱！推荐采用**首次请求懒生成并缓存**，彻底无视挂在路由前还是路由后）。
+     - 内部复用 `self.multipart_reader(limits=...)`：匹配首个 `part.name == field`（或 `fallback_any_file && part.filename is Some(_)`）的分片，使用 `safe_filename` / `@http.sanitize_filename` 清洗文件名，读满后**自动 drain 其余分片**防止连接泄漏；
+     - 缺少 `multipart/form-data` 或无匹配分片抛出 `HttpError::bad_request`，超限抛出 `HttpError::payload_too_large(max_bytes)`。
+  3. **安全附件下载响应辅助**：
+     ```moonbit
+     pub fn Context::attachment_response(
+       self : Context,
+       filename~ : String,
+       content_type~ : String = "application/octet-stream",
+       data~ : Bytes,
+       inline_disposition~ : Bool = false,
+     ) -> @http.Response
+     ```
+     自动执行 `@http.sanitize_filename`、拒绝含 CR/LF 的 `content_type`、强制附加 `X-Content-Type-Options: nosniff` 与 `Content-Disposition: attachment|inline; filename="..."`。
+  4. **通用上下文键守卫**：
+     ```moonbit
+     pub fn[T] require_key_guard(
+       key : @runtime.ContextKey[T],
+       cache_control? : String,
+     ) -> EarlyHook
+     ```
+     先应用可选 `cache-control` 响应头，再检查 `ctx.get(key)`；缺失时沿用 `ContextKey` 自身声明的 `missing_status` 与 `missing_detail` 直接返回标准 RFC 9457 `ProblemDetails` 响应。
 - **验收标准**：
-  - 单测验证：`enabled=true` 时 `GET /openapi.json` 与 `GET /docs` 返回 200 及正确 `Content-Type`，且两者自身不会出现在 `/openapi.json` 的 `paths` 中；`enabled=false` 时均不可访问。
+  - 在 `packages/ciallo/core` 补齐单测：覆盖 `require_param` 缺失/空串 400、`read_uploaded_file` 正常上传 + 多分片 drain + 路径穿越文件名清洗 + 超 `max_bytes` 413 + 缺失文件 400、`attachment_response` `nosniff` 与文件名转义、`require_key_guard` 放行与 401/503 拦截；
+  - 同步在 `packages/ciallo/exports.mbt` 导出 `type UploadedFile` 与 `require_key_guard`，通过四目标检查。
 
 ---
 
-### - [x] `TASK-10` [P2] `ciallo-qjs-pack` 支持单命令联合打包 `server + client` 资产
+### - [ ] `TASK-04` [P1] `unmbt/ciallo-orm/query` 补齐 `IN (...)` 命名参数与值集合辅助
 
-- **定位**：`packages/ssr-qjs/cmd/ciallo-qjs-pack/main.mbt`
+- **定位**：`packages/orm/query/batch_and_cursor.mbt`、`packages/orm/query/query.mbt`、`packages/orm/exports.mbt`
 - **现状痛点**：
-  - 下游 `build-native.mjs` 与 `examples/fullstack-vinext/scripts/build-and-pack.mjs` 都必须连续调用两次 `ciallo-qjs-pack`（一次打 `dist/server`，一次 `--assets-only` 打 `dist/client`），还要自己写跨平台找 `.exe`/无后缀二进制的逻辑。
+  - `raw_exec` / `raw_query` 仅接受命名参数 `Array[(String, SqlValue)]`，导致分片 `WHERE id IN (...)` 场景中下游反复手写 `named_placeholders(chunk.length(), start=3)` + `for tid in chunk { params.push(("p\{...}", SqlValue::Text(tid))) }`；
+  - 同时位置参数场景重复手写 `values.map(v => SqlValue::Text(v))`。
 - **接口设计与改造步骤**：
-  1. 在保留现有 `--dir` / `--assets-only` 向后兼容的前提下，新增联合模式参数：
-     - `--server-dir <dir>`、`--client-dir <dir>`、`--out-dir <dir>`（默认产出 `<out-dir>/qjs_bundle.gen.mbt`、`<out-dir>/qjs_bundle.gen.c`、`<out-dir>/assets.gen.mbt`）、`--c-prefix <prefix>`、`--check`。
-  2. `--check` 在联合模式下同步校验三份输出产物的幂等性（零漂移）。
+  1. 新增命名 `IN` 列表展开辅助：
+     ```moonbit
+     pub fn[T : @orm_schema.ToSqlValue] named_in_params(
+       prefix~ : String = "in_",
+       values : Array[T],
+       start_index~ : Int32 = 1,
+     ) -> (String, Array[(String, @orm_schema.SqlValue)])
+     ```
+     返回 `(":in_1, :in_2, ...", [("in_1", ...), ("in_2", ...)])`，可直接拼接进 `raw_query` / `raw_exec` 的 `WHERE id IN (\{ph})`，同时天然兼容 SQLite/D1 `?` 与 PostgreSQL `$N` 方言编译。
+  2. 新增类型安全值数组转换辅助：
+     ```moonbit
+     pub fn[T : @orm_schema.ToSqlValue] to_sql_values(
+       values : Array[T],
+     ) -> Array[@orm_schema.SqlValue]
+     ```
+  3. 新增一步到位的高阶分片执行辅助（可选，零分配浪费）：
+     - `named_in_chunks[T : ToSqlValue](items : Array[T], max_bind_params~ : Int32, reserve~ : Int32 = 0, prefix~ : String = "in_") -> Array[(String, Array[(String, SqlValue)])]`，把“按限额分片 + 生成命名占位符 + 组装参数数组”合为单次遍历。
 - **验收标准**：
-  - `main_wbtest.mbt` 验证联合模式一次生成 3 个文件且 `--check` 通过；旧模式参数保持 100% 兼容。
+  - 补齐单测覆盖空数组、自定义 `prefix`/`start_index`、`reserve` 扣减、`Int32`/`Int64`/`String` 多类型与 `expand_named_sql`（SQLite `?` 和 Postgres `$N`）联调；
+  - 通过全目标 `moon test --deny-warn`。
 
 ---
 
-## 4. Wave 3：JS/TS 伴生生态包
+### - [ ] `TASK-05` [P1] 全栈测试基础设施：`MockSsrEngine` 与 `with_memory_migrated_db`
 
-> **架构治理提示**：`js/` 下的 npm 伴生包采用 **pnpm workspace**（`pnpm-workspace.yaml` + `pnpm-lock.yaml`），与 MoonBit 核心库严格物理隔离，不纳入 `moon.work` 与 `.moonset/release-state.json`，拥有独立的 `package.json`、版本线与基于 `pnpm` 的 CI 构建/测试/类型检查流水线（所有 workspace 安装、构建、类型检查与测试命令统一通过 `pnpm` 执行）。
+- **定位**：
+  - `packages/ssr/mock_engine.mbt`（新建，归属 `unmbt/ciallo-ssr`）
+  - `packages/migrate/test_db.mbt`（新建，归属 `unmbt/ciallo-migrate`，严格遵循模块 DAG）
+- **模块 DAG 核查（关键约束）**：
+  - `unmbt/ciallo-testing` 仅依赖 `webstd` + `ciallo`，**不应反向依赖 `ciallo-ssr`**；因此 `MockSsrEngine` 放在 `unmbt/ciallo-ssr`（零新增模块依赖，纯跨 `-all+native+js+wasm`）；
+  - `unmbt/ciallo-driver-sqlite` 仅依赖 `ciallo-data` + `ciallo-orm`，**不依赖 `ciallo-migrate`**；而 `unmbt/ciallo-migrate` **已依赖** `ciallo-orm`（含 `D1GuardDriver`）与 `ciallo-driver-sqlite`，因此一键内存迁移测试库辅助放在 `unmbt/ciallo-migrate`（零新增模块依赖，仅 `#cfg(any(target="native", target="js"))` 或条件文件支持 Native/JS）。
+- **接口设计与改造步骤**：
+  1. **`packages/ssr/mock_engine.mbt`**：
+     ```moonbit
+     pub struct MockSsrEngine { ... }
+     pub fn MockSsrEngine::from_fn(
+       name~ : String = "mock-ssr",
+       handler : async (@http.Request, SsrRenderContext) -> @http.Response raise SsrError,
+     ) -> MockSsrEngine
+     pub fn MockSsrEngine::static_html(
+       html : String,
+       status~ : Int32 = 200,
+     ) -> MockSsrEngine
+     pub impl SsrEngine for MockSsrEngine
+     ```
+     支持传入闭包测试 `ctx.loopback_fetch`，也支持 `static_html` 一行构造占位引擎。
+  2. **`packages/migrate/test_db.mbt`（Native + JS 目标）**：
+     ```moonbit
+     pub async fn[R] with_memory_migrated_db(
+       migrations : Array[MigrationFile],
+       d1_guard~ : Bool = true,
+       f : async (@orm_query.Db) -> R,
+     ) -> R
+     ```
+     内部统一封装：`SqliteDriver::open_memory()` → `defer @async.protect_from_cancel(() => sqlite.close())` → 按 `d1_guard` 决定是否套 `@orm_testing.D1GuardDriver` → `apply_migrations`（将 `ApplyFailed` 格式化为清晰错误信息）→ `Db::Db(...)` → 调用 `f(db)`。
+- **验收标准**：
+  - `packages/ssr` 单测验证 `MockSsrEngine::from_fn` 触发 `loopback_fetch` 与 `static_html` 渲染；
+  - `packages/migrate` 单测验证 `with_memory_migrated_db` 在 `d1_guard=true` 下自动拦截 >100 绑定参数与事务内写后读，并在闭包正常返回或抛错时均正确释放 SQLite 连接（Native + Node + Bun 三环境通过）。
 
-### - [x] `TASK-11` [P0] 新增 `@unmbt/vite-plugin-ciallo`（收编 `vite.config.ts` 的 WinterTC 与 SSR Bundling 插件）
+---
 
-- **定位**：新建 `js/vite-plugin-ciallo/`（npm 包名 `@unmbt/vite-plugin-ciallo`）
+## 4. Wave 3：工具链统一编排与 JS 伴生包发版闭环（P2）
+
+### - [ ] `TASK-06` [P2] 补齐 `js/` 伴生 npm 包自动化发版工作流 & 轻量全栈任务编排 CLI（`@unmbt/ciallo-cli`）
+
+- **定位**：
+  - `.github/workflows/npm-release.yml`（新建，独立于 `moonset-release.yml`，遵守 `ADR-020` 物理隔离原则）
+  - `js/ciallo-cli/`（新建，npm 包名 `@unmbt/ciallo-cli`，纳入 `js/pnpm-workspace.yaml`）
+  - `docs/decisions/021-*.md`（记录统一 CLI 与 npm 发版治理决策）
 - **现状痛点**：
-  - `flow-board/frontend/vite.config.ts`（L8-188）与 `examples/fullstack-vinext/vite.config.ts`（L8-194）存在近 180 行完全复制的 `cialloWintertcShims()`（`node:fs` / `node:path` / `node:buffer` / `node:crypto` 虚拟模块）和 `cialloBundleSsrReact()`（强制 `ssr`/`rsc` 环境 `noExternal: true`、`rolldownOptions.platform = "neutral"`、`external: ["node:async_hooks"]`、`workerd`/`worker`/`edge-light` resolve conditions）。
-  - 一旦后续 Vite 8 / Vinext / QuickJS-NG 升级需要调整 shim（例如补充 `node:stream` 或 `node:url` 边界），所有下游项目都得逐个手动同步改 `vite.config.ts`。
+  - 当前 `ciallo` 仅有 `moonset-release.yml` 负责 MoonBit 模块发版到 mooncakes.io，`js/` 下的 `@unmbt/vite-plugin-ciallo` 和 `@unmbt/ciallo-testing` 缺少自动化发布流程；
+  - 下游项目需复制 4 份 `.mjs` 构建脚本（`gen-contracts.mjs`、`build-native.mjs`、`build-js.mjs`、`build-cf.mjs`），且硬编码了 `../ciallo/_build/...` 下的 `ciallo-gen.wasm` 与 `ciallo-qjs-pack` 二进制路径。
 - **接口设计与改造步骤**：
-  1. 创建独立 TypeScript/ESM npm 包 `js/vite-plugin-ciallo`，零重度运行时依赖，声明 peerDependency `vite >= 6`。
-  2. 导出：
-     - `cialloWintertcShims(options?)`
-     - `cialloBundleSsrReact(options?)`（允许扩展额外 `external` 或 `conditions`）
-     - `cialloVinext(options?)`：一键组合插件数组（包含以上两个插件，并可选整合 `vinext` 或提供 `apiProxyTarget` 开发期代理配置）。
-  3. 优先迁移 `examples/fullstack-vinext/vite.config.ts` 验证可用性（通过 pnpm workspace 协议 `workspace:*` 本地联调，所有构建与校验命令统一通过 `pnpm` 执行，发布到 npm 后切正式版本号）。
+  1. **npm 伴生包发版流水线（`.github/workflows/npm-release.yml`）**：
+     - 监听 `js-v*` tag（或 `workflow_dispatch`），在 `js/` 执行 `pnpm install --frozen-lockfile` → `pnpm -r typecheck` → `pnpm -r build` → `pnpm -r test` → `pnpm -r publish --access public --no-git-checks`（支持 provenance）；
+     - 严格不触碰 `moon.work` 与 `.moonset/release-state.json`。
+  2. **`@unmbt/ciallo-cli` 轻量编排器**：
+     - 统一封装跨平台（Windows/macOS/Linux）命令执行、`ciallo-gen`（支持从本地 workspace 或 `.mooncakes/unmbt/ciallo-gen` / 环境变量 `CIALLO_ROOT` 自动解析）与 `ciallo-qjs-pack` 定位；
+     - 提供声明式配置（如 `ciallo.config.json` / CLI 参数）驱动两条核心子命令：
+       - `ciallo gen [--check]`：串联 `migrate embed` → `schema` → OpenAPI 导出测试 → `eden --target ts --with-runtime`；
+       - `ciallo build <native|js|cf> [--check]`：串联前端构建 →（Native 触发联合 `ciallo-qjs-pack`）→ `moon build --release --deny-warn`。
 - **验收标准**：
-  - `examples/fullstack-vinext/vite.config.ts` 与 `flow-board/frontend/vite.config.ts` 均可精简至 15 行以内；
-  - 构建出的 `dist/server/index.js` 在 QuickJS-NG（Native 单二进制）与 Bun / Cloudflare Workers 三端均通过 SSR 渲染验证。
+  - `js/ciallo-cli` 通过 `pnpm --filter @unmbt/ciallo-cli typecheck`、`build`、`test`；
+  - `npm-release.yml` 通过 YAML/Action 语法检查与 dry-run 验证；
+  - `flow-board/scripts/` 4 个构建/契约脚本可精简为一行调用或直接交由 `ciallo gen` / `ciallo build` 执行。
 
 ---
 
-### - [x] `TASK-12` [P0/P2] 新增 `@unmbt/ciallo-testing` JS 测试工具包 & 增强 `eden --target ts` 客户端运行时
-
-- **定位**：新建 `js/ciallo-testing/`（npm 包名 `@unmbt/ciallo-testing`）；增强 `packages/gen/eden_ts.mbt`
-- **现状痛点**：
-  - `flow-board/scripts/cf-runtime-harness.mjs` 写了 130 行通用的 Cloudflare Workers 本地模拟器（`createD1Shim` 含 100 参数上限校验、`createMemoryR2Bucket`、`createStaticAssetsShim`、`applyMigrationsToD1Shim`）；`run-e2e.mjs` 写了 100 行通用的 `CookieClient`（CookieJar + 自动带 `x-csrf-token` 与 `sec-fetch-site: same-origin`）与子进程端口探活器；
-  - `flow-board/frontend/lib/http.ts` 与 `ssr-fetch.ts` 手写了 CSRF Cookie 读取、RFC 9457 `ProblemDetails` 解析和 RSC `http://ciallo.internal` Cookie 透传。
-- **接口设计与改造步骤**：
-  1. **`@unmbt/ciallo-testing`（JS/TS npm 包）**：
-     - 导出 CF 本地测试 Harness：`createD1Shim`（基于 Node.js 22.5+ 内置 `node:sqlite` `DatabaseSync`，可选兼容 `bun:sqlite`）、`createMemoryR2Bucket`、`createStaticAssetsShim`（基于 `node:fs` + 标准 Web `Response`，不依赖 `Bun.file`）、`applyMigrationsToD1Shim`，确保在 Node.js + `pnpm` 环境下零外部二进制依赖直接运行；
-     - 导出 HTTP 测试客户端：`CookieClient`（支持可配置的 `csrfCookieNames`、`csrfEndpoint`、`csrfHeaderName`，内置 CookieJar 与同源防伪头注入）；
-     - 导出进程编排器：`pickFreePort()`、`withSpawnedServer({ cmd, args, healthPath, timeoutMs }, fn)`（含 Windows 文件句柄延迟清理容错）。
-  2. **`packages/gen/eden_ts.mbt` 增强**：
-     - 保持纯生成契约无副作用的默认行为；新增可选运行时辅助（或命令行开关 `--with-runtime` / 生成 `ProblemDetails` 类型守卫、`createCialloClient` 中间件钩子，支持注入 `csrfCookieNames` 自动附带 `x-csrf-token`、统一解包 `ProblemDetails`、以及 `createSsrFetch({ baseUrl: "http://ciallo.internal/api/v1", getCookie })` 辅助）。
-- **验收标准**：
-  - `js/ciallo-testing` 通过 `pnpm --filter @unmbt/ciallo-testing test`（底层采用 `node --test` 或 `vitest`，统一由 `pnpm` 驱动）执行单元测试，覆盖 D1 shim 100 参数报错、batch 事务原子性、Memory R2 读写删与 `CookieClient` Set-Cookie/CSRF 生命周期；
-  - `packages/gen` 增加 `eden_ts` 增强输出的快照单测并通过 `moon test`。
-
----
-
-## 5. 工程治理、发版与验证门禁
+## 5. 工程治理与验证门禁
 
 1. **SDD 契约与 ADR 同步**：
-   - Wave 1 修改既有公开包签名前，先更新 [docs/spec/architecture-and-contracts.md](spec/architecture-and-contracts.md) 与 [docs/spec/data-suite-contracts.md](spec/data-suite-contracts.md)；
-   - 启动 Wave 2（`packages/kit-blob`）与 Wave 3（`js/` 伴生 npm 包目录治理）前，在 [docs/decisions/](decisions/README.md) 新增递增编号的 ADR（如 `ADR-019`）。
-2. **新模块接入清单（适用于 `packages/kit-blob`）**：
-   - 在 `packages/kit-blob` 补齐 `moon.mod`、`README.mbt.md`、`SKILL.md`、`.gitattributes` 遵循 LF；
-   - 加入根目录 [moon.work](../moon.work) 的 `members`；
-   - 按 `moonset add` 规范生成 `.changeset/*.md`，严禁手工编辑各 `moon.mod` 版本号或 `.moonset/release-state.json`。
-3. **JS/TS 伴生包独立治理（pnpm workspace）**：
-   - `js/` 目录独立采用 **pnpm workspace**（配置 `pnpm-workspace.yaml` 与 `pnpm-lock.yaml`），所有 JS/TS workspace 命令统一使用 `pnpm` 实现（如 `pnpm install --frozen-lockfile`、`pnpm -r build`、`pnpm -r test`、`pnpm -r typecheck`），并与 `moonset` 发版流程物理隔离，防止影响 `moonset doctor` 与 `moonset publish`。
-4. **全量验证门禁**：
-   - 每次 Wave 收口前，必须在 `unmbt/ciallo` 执行 `moon fmt --check`、`moon check --deny-warn`、`moon test`（Native + Node + Bun + Wasm）、`ciallo-gen --check` 及 `examples/fullstack-vinext` E2E 验证；其中 JS/TS workspace 与示例前端的构建、类型检查、测试及 E2E 触发命令统一通过 `pnpm` 执行（MoonBit 侧 `moon test --target js` 仍可保持 Node.js / Bun 双 JS 引擎运行时验证矩阵）。
+   - Wave 1 修改 `packages/gen`、`packages/kit-security` 公共契约前，先同步 `docs/spec/architecture-and-contracts.md`；
+   - Wave 2 扩展 `packages/ciallo/core`、`packages/orm/query`、`packages/ssr`、`packages/migrate` 同步更新 `docs/spec/architecture-and-contracts.md` 与 `docs/spec/data-suite-contracts.md`；
+   - Wave 3 启动前新增 `docs/decisions/021-cli-orchestration-and-npm-release.md`。
+2. **变更记录（Changesets）**：
+   - 每个 Wave 完成后在 `.changeset/` 新增对应变更说明，严禁手改 `moon.mod` 版本号或 `.moonset/release-state.json`。
+3. **全量验证门禁**：
+   - MoonBit 侧：`moon fmt --check`、`moon info`、`moon check --deny-warn`、`moon test`（Native + Node + Bun + Wasm）；
+   - JS/TS 侧：`pnpm --dir js -r typecheck`、`pnpm --dir js -r build`、`pnpm --dir js -r test`；
+   - 下游回归：以 `unmbt/flow-board` 四运行时 E2E（Native+SQLite / Bun / Node / Cloudflare+D1+R2）作为最终集成验收门禁。
 
 ---
 
-## 6. 下游 `unmbt/flow-board` 预期减负验收清单
+## 6. 下游 `unmbt/flow-board` 预期减负与防回归验收清单
 
-各 Wave 在 `unmbt/ciallo` 落地后，下游 `flow-board` 可对应删除或精简以下文件（作为最终集成验收标准）：
+各 Wave 在 `unmbt/ciallo` 落地后，`flow-board` 对应完成以下收口作为最终验收标准：
 
 | 对应 Wave | 下游 `flow-board` 目标文件 | 预期变化 |
 | :--- | :--- | :--- |
-| Wave 1 | `cmd/worker-cf/patch-fetch.mjs` | **整文件删除** |
-| Wave 1 | `cmd/worker-cf/worker.mjs`、`cmd/server-js/server.mjs` | 删除 `ssrAdapter` 与 `loopbackAls` 包装；`worker.mjs` 移除手写静态前缀路由 |
-| Wave 1 | `packages/repo/d1_guard.mbt`（222 行） | **整文件删除**，测试直接切用 `@orm_testing.D1GuardDriver` |
-| Wave 1 | `packages/app/app.mbt` | DB 双模判断与 `on_before_handle` 上下文注入精简约 40 行 |
-| Wave 1 | `cmd/worker-cf/d1_env.mbt`、`cmd/server-native/main.mbt`、`cmd/server-js/server.mbt` | 删除手写 `JsEnv` FFI、手动 `register_lifecycle` 与手写 SQLite `mkdir` |
-| Wave 1 | `packages/repo/batch.mbt` | **整文件删除**，改用 `@orm_query.chunk_by_bind_limit` + `sql_placeholders` |
-| Wave 2 | `cmd/server-native/fs_blob_store.mbt`、`cmd/server-js/js_fs_blob_store.mbt`、`cmd/worker-cf/r2_blob_store.mbt` | **3 个文件全部删除**，改用 `@blob.FsBlobStore` / `@blob.R2BlobStore` |
-| Wave 2 | `packages/ports/ports.mbt` | 移除 `BlobError` / `BlobObject` / `BlobStore` / `MemoryBlobStore`，仅保留业务域 `AuthActor` 与 `RealtimeHub` |
-| Wave 2 | `packages/repo/migrations.mbt` | 替换为 `ciallo-gen migrate embed` 自动生成的 `migrations.gen.mbt` 并接入 `--check` |
-| Wave 2 | `packages/app/app.mbt`、 `scripts/build-native.mjs` | `/openapi.json` + `/docs` 改为 `OpenApiDocsBundle`；`build-native.mjs` 单命令联合打包 |
-| Wave 3 | `frontend/vite.config.ts` | 从 197 行精简至 ~12 行（直接调用 `cialloVinext()`） |
-| Wave 3 | `scripts/cf-runtime-harness.mjs`、`scripts/run-e2e.mjs`、`frontend/lib/{http,ssr-fetch}.ts` | `cf-runtime-harness.mjs` **整文件删除**；`run-e2e.mjs` 仅保留业务流断言；前端通信层复用生成的标准运行时 |
+| Wave 1 (`TASK-01`) | `frontend/lib/http.ts`、`frontend/components/{TaskDetailDrawer,BoardWorkspace,FocusViewClient,WorkspaceShell,...}.tsx` | 业务组件迁移至生成的强类型 `client.safe.*`，彻底消除手写 `apiFetch<T>` 契约错配风险；上传/下载直接走生成客户端 |
+| Wave 1 (`TASK-02`) | `packages/app/routes_auth.mbt`、`packages/app/app.mbt` | 删除 40 行 `issue_csrf_for_ctx`、`normalize_32_bytes` 与 `session_cookie_name`/`csrf_cookie_name`，改用 `@security.ensure_csrf` / `rotate_csrf` / `derive_session_key` / `host_cookie_name` |
+| Wave 2 (`TASK-03`) | `packages/app/routes_focus.mbt`、`packages/app/routes_sync_search_blobs.mbt` | 删除 `require_param`、`require_auth_guard` 与 ~70 行 multipart 循环，改用 `ctx.require_param`、`ctx.read_uploaded_file`、`ctx.attachment_response`、`@ciallo.require_key_guard` |
+| Wave 2 (`TASK-04`) | `packages/repo/{collab_repo,task_repo,focus_repo,db_helpers}.mbt` | 删除 `named_placeholders` 与 `text_params`，10+ 处分片批量 SQL 切用 `@orm_query.named_in_params` / `named_in_chunks` |
+| Wave 2 (`TASK-05`) | `packages/app/{app,phase1..6}_test.mbt`、`packages/repo/d1_guard_test.mbt` | 删除手写 `MockSsrEngine` 与 8 份重复测试 DB 初始化代码，切用 `@ssr.MockSsrEngine` 与 `@migrate.with_memory_migrated_db` |
+| Wave 3 (`TASK-06`) | `scripts/{gen-contracts,build-native,build-js,build-cf}.mjs`、`moon.mod` | 消除 4 份重复跨平台脚本与 `../ciallo/_build/...` 硬编码，支持通过发布的 mooncakes + npm 包独立拉起 |
