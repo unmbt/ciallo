@@ -382,6 +382,31 @@ jobs:
             moon run scripts/bench-gate.mbtx
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+  js-workspace:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, windows-latest ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: 'js/pnpm-lock.yaml'
+      - name: Install, build, typecheck, and test JS companion packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --dir js install --frozen-lockfile
+          pnpm --dir js -r build
+          pnpm --dir js -r typecheck
+          pnpm --dir js -r test
+
   typecheck-eden-ts:
     runs-on: ubuntu-latest
     steps:
@@ -389,15 +414,26 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Type-check generated Eden TypeScript SDK
+      - uses: hustcer/setup-moonbit@v1
+        with:
+          version: '1.0.0-rc1+3c0520448'
+          core-version: '1.0.0-rc1+3c0520448'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - run: moon update
+      - name: Type-check generated Eden TypeScript SDKs (default and --with-runtime)
         shell: bash
         run: |
           set -euo pipefail
+          moon build packages/gen/cmd/ciallo-gen --target wasm
+          GEN_WASM="_build/wasm/debug/build/unmbt/ciallo-gen/cmd/ciallo-gen/ciallo-gen.wasm"
+          moonrun "$GEN_WASM" eden --from examples/fullstack-vinext/openapi.json --target ts --with-runtime -o _build/eden-runtime.client.ts
           npx -y -p typescript tsc --noEmit --strict --target ES2022 --module ESNext --lib ES2022,DOM \
             examples/shared-api/api.client.ts \
             examples/fullstack-ssr/frontend/api.client.ts \
             examples/fullstack-nuxt/lib/api.client.ts \
-            examples/fullstack-vinext/lib/api.client.ts
+            examples/fullstack-vinext/lib/api.client.ts \
+            _build/eden-runtime.client.ts
 
   actionlint:
     runs-on: ubuntu-latest

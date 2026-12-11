@@ -2167,3 +2167,22 @@ declare pub fn generate_migrations_embed_source(
   migrate_alias~ : String = "migrate",
 ) -> String raise GenError
 ```
+
+### 3.13 `v0.5` Wave 3 全栈体验契约增补（`unmbt/ciallo-gen` Eden TS 运行时与 `js/` 独立 pnpm Workspace）
+
+```moonbit
+// --- unmbt/ciallo-gen (packages/gen) ---
+// `with_runtime~ : Bool = false` keeps default generated TypeScript SDK byte-identical;
+// when `true` (or CLI `--with-runtime`), emits RFC 9457 guards (`isProblemDetails`,
+// `parseProblemDetails`, `readProblemDetails`, `isCialloHttpError`), `readBrowserCookie`,
+// CSRF & `onRequest`/`onResponse` hooks on `ClientOptions`, `createCialloClient`,
+// and `createSsrFetch({ baseUrl, getCookie, defaultHeaders, fetch })`.
+declare pub fn generate_eden_ts(
+  openapi_json : Json,
+  with_runtime~ : Bool = false,
+) -> String raise GenError
+```
+
+- **`js/` 独立 pnpm Workspace（[ADR-020](../decisions/020-js-companion-workspace-and-v05-wave3.md)）**：
+  - `js/vite-plugin-ciallo`（`@unmbt/vite-plugin-ciallo`）：导出 `cialloWintertcShims(options?)`、`cialloBundleSsrReact(options?)`、`cialloVinext(options?)`，peerDependency `vite >= 6.0.0`，零运行时依赖；
+  - `js/ciallo-testing`（`@unmbt/ciallo-testing`）：导出 `createD1Shim`、`applyMigrationsToD1Shim`、`createMemoryR2Bucket`、`createStaticAssetsShim`、`CookieClient`、`pickFreePort`、`withSpawnedServer`、`removeWithRetry`，基于 Node.js 22.5+ 内置 `node:sqlite`/`node:fs`/`node:net` 零外部运行时依赖运行。

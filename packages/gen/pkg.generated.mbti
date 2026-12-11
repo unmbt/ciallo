@@ -16,7 +16,7 @@ pub fn extract_orm_snapshot_from_files(Array[(String, String)]) -> @ciallo-migra
 
 pub fn generate_eden_mbt(@json.Json) -> String raise GenError
 
-pub fn generate_eden_ts(@json.Json) -> String raise GenError
+pub fn generate_eden_ts(@json.Json, with_runtime? : Bool) -> String raise GenError
 
 pub fn generate_migrations_embed_source(Array[@ciallo-migrate.MigrationFile], fn_name? : String, migrate_alias? : String) -> String raise GenError
 

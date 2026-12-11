@@ -10,17 +10,21 @@ Interactive full-stack demo combining **`unmbt/ciallo`** (MoonBit backend + SWR 
 ## Quickstart
 
 ```bash
+# Build JS companion plugins once from repository root
+pnpm --dir js install --frozen-lockfile
+pnpm --dir js -r build
+
 cd examples/fullstack-vinext
-bun install
+pnpm install
 
 # Option 1: Build, pack C .rodata bytecode & launch Native HTTP server (http://127.0.0.1:8081)
-bun run serve:native
+pnpm run serve:native
 
 # Option 2: Run the exact same app on Bun + JsNativeModuleEngine (http://127.0.0.1:8081)
-bun run serve:bun
+pnpm run serve:bun
 
 # Option 3: Run full automated Native QuickJS + Bun E2E verification
-bun run e2e
+pnpm run e2e
 ```
 
 ## What to Try in Your Browser

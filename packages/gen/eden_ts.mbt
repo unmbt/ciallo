@@ -191,7 +191,10 @@ fn oa_schema_to_ts(schema : Json) -> String {
 }
 
 ///|
-pub fn generate_eden_ts(openapi_json : Json) -> String raise GenError {
+pub fn generate_eden_ts(
+  openapi_json : Json,
+  with_runtime~ : Bool = false,
+) -> String raise GenError {
   guard openapi_json is Object(root) else {
     raise GenError::InvalidOpenApi("OpenAPI root must be a JSON object")
   }
@@ -207,6 +210,30 @@ pub fn generate_eden_ts(openapi_json : Json) -> String raise GenError {
   sb.write_string(
     "export interface RequestOptions {\n  signal?: AbortSignal;\n  headers?: Record<string, string>;\n}\n\n",
   )
+
+  if with_runtime {
+    sb.write_string(
+      "export function isProblemDetails(value: unknown): value is ProblemDetails {\n  if (typeof value !== \"object\" || value === null) return false;\n  const v = value as Record<string, unknown>;\n  return (\n    typeof v.type === \"string\" &&\n    typeof v.title === \"string\" &&\n    typeof v.status === \"number\" &&\n    typeof v.detail === \"string\" &&\n    typeof v.code === \"string\"\n  );\n}\n\n",
+    )
+    sb.write_string(
+      "export function parseProblemDetails(value: unknown): ProblemDetails | null {\n  return isProblemDetails(value) ? value : null;\n}\n\n",
+    )
+    sb.write_string(
+      "export async function readProblemDetails(resp: Response): Promise<ProblemDetails | null> {\n  try {\n    const data: unknown = await resp.json();\n    return parseProblemDetails(data);\n  } catch {\n    return null;\n  }\n}\n\n",
+    )
+    sb.write_string(
+      "export function isCialloHttpError(err: unknown): err is CialloHttpError {\n  return err instanceof CialloHttpError;\n}\n\n",
+    )
+    sb.write_string(
+      "export function readBrowserCookie(names: readonly string[], cookieSource?: string): string | null {\n  const raw = cookieSource ?? (typeof document !== \"undefined\" ? document.cookie : \"\");\n  if (!raw) return null;\n  const map = new Map<string, string>();\n  for (const part of raw.split(\";\")) {\n    const idx = part.indexOf(\"=\");\n    if (idx <= 0) continue;\n    const k = part.slice(0, idx).trim();\n    const v = part.slice(idx + 1).trim();\n    if (!k || map.has(k)) continue;\n    map.set(k, v);\n  }\n  for (const name of names) {\n    const val = map.get(name);\n    if (val && val.length > 0) return val;\n  }\n  return null;\n}\n\n",
+    )
+    sb.write_string(
+      "export interface SsrFetchOptions {\n  baseUrl?: string;\n  getCookie?: () => string | null | undefined | Promise<string | null | undefined>;\n  defaultHeaders?: Record<string, string>;\n  fetch?: typeof globalThis.fetch;\n}\n\n",
+    )
+    sb.write_string(
+      "export function createSsrFetch(options: SsrFetchOptions = {}): typeof globalThis.fetch {\n  const fetchImpl = options.fetch ?? globalThis.fetch;\n  const base = (options.baseUrl ?? \"http://ciallo.internal\").replace(/\\/+$/, \"\");\n  let baseOrigin: string | null = null;\n  try {\n    baseOrigin = new URL(base).origin;\n  } catch {\n    baseOrigin = null;\n  }\n  return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {\n    const rawUrl = input instanceof Request\n      ? input.url\n      : (input instanceof URL ? input.toString() : String(input));\n    const resolved = /^https?:\\/\\//i.test(rawUrl)\n      ? rawUrl\n      : `${base}${rawUrl.startsWith(\"/\") ? rawUrl : `/${rawUrl}`}`;\n    let isSameOrigin = false;\n    if (baseOrigin !== null) {\n      try {\n        isSameOrigin = new URL(resolved).origin === baseOrigin;\n      } catch {\n        isSameOrigin = false;\n      }\n    }\n    const headers = new Headers(options.defaultHeaders);\n    if (input instanceof Request) {\n      input.headers.forEach((v, k) => headers.set(k, v));\n    }\n    if (init?.headers) {\n      new Headers(init.headers).forEach((v, k) => headers.set(k, v));\n    }\n    if (isSameOrigin && !headers.has(\"cookie\") && options.getCookie) {\n      const cookie = await options.getCookie();\n      if (cookie && cookie.length > 0) {\n        headers.set(\"cookie\", cookie);\n      }\n    }\n    if (input instanceof Request) {\n      if (resolved === rawUrl) {\n        return fetchImpl(input, { ...init, headers });\n      }\n      return fetchImpl(new Request(resolved, input), { ...init, headers });\n    }\n    return fetchImpl(resolved, { ...init, headers });\n  }) as typeof globalThis.fetch;\n}\n\n",
+    )
+  }
 
   // Emit components.schemas
   match root.get("components") {
@@ -230,12 +257,36 @@ pub fn generate_eden_ts(openapi_json : Json) -> String raise GenError {
   sb.write_string(
     "async function* parseNdjsonStream<T>(resp: Response): AsyncGenerator<T> {\n  if (!resp.body) return;\n  const reader = resp.body.getReader();\n  const decoder = new TextDecoder();\n  let buf = \"\";\n  let done = false;\n  try {\n    while (true) {\n      const chunk = await reader.read();\n      done = chunk.done;\n      if (done) break;\n      buf += decoder.decode(chunk.value, { stream: true });\n      const lines = buf.split(/\\r?\\n/);\n      buf = lines.pop() ?? \"\";\n      for (const line of lines) {\n        const trimmed = line.trim();\n        if (trimmed.length > 0) {\n          yield JSON.parse(trimmed) as T;\n        }\n      }\n    }\n    buf += decoder.decode();\n    if (buf.trim().length > 0) {\n      yield JSON.parse(buf.trim()) as T;\n    }\n  } finally {\n    if (!done) {\n      await reader.cancel().catch(() => {});\n    }\n    reader.releaseLock();\n  }\n}\n\n",
   )
-  sb.write_string(
-    "export interface ClientOptions {\n  baseUrl: string;\n  headers?: Record<string, string>;\n  fetch?: typeof globalThis.fetch;\n}\n\n",
-  )
-  sb.write_string(
-    "export function createClient(options: ClientOptions) {\n  const fetchImpl = options.fetch ?? globalThis.fetch;\n  const base = options.baseUrl.replace(/\\/+$/, \"\");\n  async function requestRaw(method: string, path: string, query?: Record<string, unknown>, body?: unknown, reqOpts?: RequestOptions): Promise<Response> {\n    let url = base + path;\n    if (query) {\n      const usp = new URLSearchParams();\n      for (const [k, v] of Object.entries(query)) {\n        if (v === undefined || v === null) continue;\n        if (Array.isArray(v)) {\n          for (const item of v) {\n            if (item !== undefined && item !== null) usp.append(k, String(item));\n          }\n        } else {\n          usp.set(k, String(v));\n        }\n      }\n      const qs = usp.toString();\n      if (qs.length > 0) url += \"?\" + qs;\n    }\n    const headers: Record<string, string> = { ...(options.headers ?? {}), ...(reqOpts?.headers ?? {}) };\n    let payload: BodyInit | undefined = undefined;\n    if (body !== undefined) {\n      if (typeof FormData !== \"undefined\" && body instanceof FormData) {\n        for (const k of Object.keys(headers)) {\n          if (k.toLowerCase() === \"content-type\") delete headers[k];\n        }\n        payload = body;\n      } else if (body instanceof URLSearchParams) {\n        headers[\"content-type\"] = \"application/x-www-form-urlencoded\";\n        payload = body;\n      } else {\n        headers[\"content-type\"] = \"application/json\";\n        payload = JSON.stringify(body);\n      }\n    }\n    const resp = await fetchImpl(url, { method, headers, body: payload, signal: reqOpts?.signal });\n    if (!resp.ok) {\n      let problem: ProblemDetails | null = null;\n      try { problem = (await resp.json()) as ProblemDetails; } catch {}\n      throw new CialloHttpError(resp.status, problem, `HTTP ${resp.status}`);\n    }\n    return resp;\n  }\n  return {\n",
-  )
+  if with_runtime {
+    sb.write_string(
+      "export interface RequestContext {\n  method: string;\n  path: string;\n  url: string;\n  headers: Record<string, string>;\n  signal?: AbortSignal;\n}\n\n",
+    )
+    sb.write_string(
+      "export type RequestHook = (ctx: RequestContext) => void | Promise<void>;\nexport type ResponseHook = (resp: Response, ctx: RequestContext) => void | Promise<void>;\n\n",
+    )
+    sb.write_string(
+      "export interface ClientOptions {\n  baseUrl: string;\n  headers?: Record<string, string>;\n  fetch?: typeof globalThis.fetch;\n  credentials?: RequestCredentials;\n  csrfCookieNames?: readonly string[];\n  csrfHeaderName?: string;\n  getCsrfToken?: () => string | null | undefined | Promise<string | null | undefined>;\n  onRequest?: RequestHook;\n  onResponse?: ResponseHook;\n}\n\n",
+    )
+    sb.write_string(
+      "function hasHeaderCaseInsensitive(headers: Record<string, string>, name: string): boolean {\n  const target = name.toLowerCase();\n  return Object.keys(headers).some((k) => k.toLowerCase() === target);\n}\n\n",
+    )
+    sb.write_string(
+      "function setHeaderCaseInsensitive(headers: Record<string, string>, name: string, value: string): void {\n  const target = name.toLowerCase();\n  for (const k of Object.keys(headers)) {\n    if (k.toLowerCase() === target) delete headers[k];\n  }\n  headers[name] = value;\n}\n\n",
+    )
+    sb.write_string(
+      "function mergeHeadersCaseInsensitive(...sources: Array<Record<string, string> | undefined>): Record<string, string> {\n  const out: Record<string, string> = {};\n  for (const src of sources) {\n    if (!src) continue;\n    for (const [k, v] of Object.entries(src)) {\n      setHeaderCaseInsensitive(out, k, v);\n    }\n  }\n  return out;\n}\n\n",
+    )
+    sb.write_string(
+      "export function createClient(options: ClientOptions) {\n  const fetchImpl = options.fetch ?? globalThis.fetch;\n  const base = options.baseUrl.replace(/\\/+$/, \"\");\n  const csrfHeaderName = options.csrfHeaderName ?? \"x-csrf-token\";\n  async function requestRaw(method: string, path: string, query?: Record<string, unknown>, body?: unknown, reqOpts?: RequestOptions): Promise<Response> {\n    let url = base + path;\n    if (query) {\n      const usp = new URLSearchParams();\n      for (const [k, v] of Object.entries(query)) {\n        if (v === undefined || v === null) continue;\n        if (Array.isArray(v)) {\n          for (const item of v) {\n            if (item !== undefined && item !== null) usp.append(k, String(item));\n          }\n        } else {\n          usp.set(k, String(v));\n        }\n      }\n      const qs = usp.toString();\n      if (qs.length > 0) url += \"?\" + qs;\n    }\n    const headers = mergeHeadersCaseInsensitive(options.headers, reqOpts?.headers);\n    if ((method === \"POST\" || method === \"PUT\" || method === \"PATCH\" || method === \"DELETE\") && !hasHeaderCaseInsensitive(headers, csrfHeaderName)) {\n      let csrfToken: string | null | undefined = undefined;\n      if (options.getCsrfToken) {\n        csrfToken = await options.getCsrfToken();\n      } else if (options.csrfCookieNames && options.csrfCookieNames.length > 0) {\n        csrfToken = readBrowserCookie(options.csrfCookieNames);\n      }\n      if (csrfToken) {\n        setHeaderCaseInsensitive(headers, csrfHeaderName, csrfToken);\n      }\n    }\n    let payload: BodyInit | undefined = undefined;\n    if (body !== undefined) {\n      if (typeof FormData !== \"undefined\" && body instanceof FormData) {\n        for (const k of Object.keys(headers)) {\n          if (k.toLowerCase() === \"content-type\") delete headers[k];\n        }\n        payload = body;\n      } else if (body instanceof URLSearchParams) {\n        setHeaderCaseInsensitive(headers, \"content-type\", \"application/x-www-form-urlencoded\");\n        payload = body;\n      } else {\n        setHeaderCaseInsensitive(headers, \"content-type\", \"application/json\");\n        payload = JSON.stringify(body);\n      }\n    }\n    const reqCtx: RequestContext = { method, path, url, headers };\n    if (reqOpts?.signal !== undefined) {\n      reqCtx.signal = reqOpts.signal;\n    }\n    if (options.onRequest) {\n      await options.onRequest(reqCtx);\n    }\n    const fetchInit: RequestInit = {\n      method: reqCtx.method,\n      headers: reqCtx.headers,\n    };\n    if (payload !== undefined) {\n      fetchInit.body = payload;\n    }\n    if (reqCtx.signal !== undefined) {\n      fetchInit.signal = reqCtx.signal;\n    }\n    if (options.credentials !== undefined) {\n      fetchInit.credentials = options.credentials;\n    }\n    const resp = await fetchImpl(reqCtx.url, fetchInit);\n    if (options.onResponse) {\n      await options.onResponse(resp, reqCtx);\n    }\n    if (!resp.ok) {\n      const problem = await readProblemDetails(resp);\n      throw new CialloHttpError(resp.status, problem, `HTTP ${resp.status}`);\n    }\n    return resp;\n  }\n  return {\n",
+    )
+  } else {
+    sb.write_string(
+      "export interface ClientOptions {\n  baseUrl: string;\n  headers?: Record<string, string>;\n  fetch?: typeof globalThis.fetch;\n}\n\n",
+    )
+    sb.write_string(
+      "export function createClient(options: ClientOptions) {\n  const fetchImpl = options.fetch ?? globalThis.fetch;\n  const base = options.baseUrl.replace(/\\/+$/, \"\");\n  async function requestRaw(method: string, path: string, query?: Record<string, unknown>, body?: unknown, reqOpts?: RequestOptions): Promise<Response> {\n    let url = base + path;\n    if (query) {\n      const usp = new URLSearchParams();\n      for (const [k, v] of Object.entries(query)) {\n        if (v === undefined || v === null) continue;\n        if (Array.isArray(v)) {\n          for (const item of v) {\n            if (item !== undefined && item !== null) usp.append(k, String(item));\n          }\n        } else {\n          usp.set(k, String(v));\n        }\n      }\n      const qs = usp.toString();\n      if (qs.length > 0) url += \"?\" + qs;\n    }\n    const headers: Record<string, string> = { ...(options.headers ?? {}), ...(reqOpts?.headers ?? {}) };\n    let payload: BodyInit | undefined = undefined;\n    if (body !== undefined) {\n      if (typeof FormData !== \"undefined\" && body instanceof FormData) {\n        for (const k of Object.keys(headers)) {\n          if (k.toLowerCase() === \"content-type\") delete headers[k];\n        }\n        payload = body;\n      } else if (body instanceof URLSearchParams) {\n        headers[\"content-type\"] = \"application/x-www-form-urlencoded\";\n        payload = body;\n      } else {\n        headers[\"content-type\"] = \"application/json\";\n        payload = JSON.stringify(body);\n      }\n    }\n    const resp = await fetchImpl(url, { method, headers, body: payload, signal: reqOpts?.signal });\n    if (!resp.ok) {\n      let problem: ProblemDetails | null = null;\n      try { problem = (await resp.json()) as ProblemDetails; } catch {}\n      throw new CialloHttpError(resp.status, problem, `HTTP ${resp.status}`);\n    }\n    return resp;\n  }\n  return {\n",
+    )
+  }
 
   // Emit one method per operation
   match root.get("paths") {
@@ -467,5 +518,8 @@ pub fn generate_eden_ts(openapi_json : Json) -> String raise GenError {
     _ => ()
   }
   sb.write_string("  };\n}\n")
+  if with_runtime {
+    sb.write_string("\nexport const createCialloClient = createClient;\n")
+  }
   sb.to_string()
 }

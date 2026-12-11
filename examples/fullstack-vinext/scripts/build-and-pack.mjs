@@ -14,7 +14,7 @@ export function run(cmd, args, cwd = ROOT, capture = false) {
     cwd,
     stdio: capture ? ["inherit", "pipe", "inherit"] : "inherit",
     encoding: "utf8",
-    shell: IS_WIN && (cmd === "moon" || cmd === "moonrun" || cmd === "bun"),
+    shell: IS_WIN && (cmd === "moon" || cmd === "moonrun" || cmd === "bun" || cmd === "pnpm"),
   });
   if (res.error) throw res.error;
   if (res.status !== 0) {
@@ -38,8 +38,12 @@ export function resolvePackBin() {
 }
 
 export function buildAndPackVinext({ checkIdempotency = false } = {}) {
+  const pluginDist = resolve(ROOT, "js/vite-plugin-ciallo/dist/index.js");
+  if (!existsSync(pluginDist)) {
+    run("pnpm", ["--dir", resolve(ROOT, "js"), "--filter", "@unmbt/vite-plugin-ciallo", "build"], ROOT);
+  }
   run("moon", ["build", "packages/ssr-qjs/cmd/ciallo-qjs-pack", "--target", "native", "--release"]);
-  run("bun", ["run", "build:frontend"], DEMO_DIR);
+  run("pnpm", ["run", "build:frontend"], DEMO_DIR);
 
   const packBin = resolvePackBin();
   const nativeDir = resolve(DEMO_DIR, "cmd/server-native");

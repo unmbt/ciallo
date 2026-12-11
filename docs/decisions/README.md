@@ -23,3 +23,4 @@ ADR 文件记录影响多个模块或开发阶段的关键架构决策。修改�
 | [ADR-017](017-dual-track-ssr-rabbita-and-quickjs.md) | 底座收敛（`App::fallback` / `Body::stream_with_cleanup` / `ErrorMapper` 元数据保留）与双轨三端 SSR 架构（`ciallo-ssr` + `ciallo-ssr-rabbita` + `ciallo-ssr-qjs`） | Accepted |
 | [ADR-018](018-pipeline-composition-lockfree-context-and-module-decoupling.md) | 管线组合演进（延迟 `Global` 合并 / `AroundHook` / `App::mount`）、无锁 `ContextKey`、模块单向解耦、流式 Multipart、高阶 ORM/OpenAPI/Eden 与真实基础设施 CI 门禁 | Accepted |
 | [ADR-019](019-kit-blob-and-v05-fullstack-dx-wave2.md) | `v0.5` Wave 2：Tier 2 可写对象存储微包 `unmbt/ciallo-blob`、`ciallo-gen migrate embed`、`OpenApiDocsBundle` 与 `ciallo-qjs-pack` 联合打包 | Accepted |
+| [ADR-020](020-js-companion-workspace-and-v05-wave3.md) | `v0.5` Wave 3：`js/` 独立 pnpm Workspace 伴生生态包（`@unmbt/vite-plugin-ciallo`、`@unmbt/ciallo-testing`）与 `ciallo-gen eden --target ts --with-runtime` 增强 | Accepted |

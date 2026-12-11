@@ -15,6 +15,7 @@
   },
   "devDependencies": {
     "@types/react": "^19.2.0",
+    "@unmbt/vite-plugin-ciallo": "file:../../js/vite-plugin-ciallo",
     "@vitejs/plugin-react": "^6.3.1",
     "@vitejs/plugin-rsc": "^0.5.41",
     "react-server-dom-webpack": "^19.3.1",

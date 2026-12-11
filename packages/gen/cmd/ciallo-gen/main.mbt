@@ -236,6 +236,7 @@ priv enum GenCliAction {
     from_path~ : String,
     target~ : String,
     out_path~ : String,
+    with_runtime~ : Bool,
     check_only~ : Bool,
   )
   OrmIntrospect(from_path~ : String, out_path~ : String, check_only~ : Bool)
@@ -302,8 +303,14 @@ fn build_gen_root_cli() -> @cac.CAC {
     "Output generated SDK file path",
     option_type=@cac.OptionType::String,
   )
+  .option(
+    "--with-runtime", "Emit CSRF, RFC 9457 guards, request hooks, and createSsrFetch runtime helpers (--target ts only)",
+  )
   .option("--check", "Verify generated file matches disk without writing")
   .example("ciallo-gen eden --from openapi.json --target ts -o api.client.ts")
+  .example(
+    "ciallo-gen eden --from openapi.json --target ts --with-runtime -o api.client.ts",
+  )
   |> ignore
 
   cli
@@ -672,11 +679,18 @@ fn parse_gen_cli(argv : Array[String]) -> Result[GenCliAction, String] {
               "ciallo-gen eden: invalid --target '\{target}' (expected 'ts' or 'mbt')",
             )
           }
+          let with_runtime = ctx.bool("withRuntime")
+          if with_runtime && target != "ts" {
+            return Err(
+              "ciallo-gen eden: --with-runtime is only supported with --target ts",
+            )
+          }
           Ok(
             GenCliAction::Eden(
               from_path~,
               target~,
               out_path~,
+              with_runtime~,
               check_only=ctx.bool("check"),
             ),
           )
@@ -756,7 +770,7 @@ async fn main {
       }
       write_or_check(out_path, generated, check_only)
     }
-    Eden(from_path~, target~, out_path~, check_only~) => {
+    Eden(from_path~, target~, out_path~, with_runtime~, check_only~) => {
       let raw = @fs.read_text(from_path)
       let parsed = @json.parse(raw)
       let generated = if target == "mbt" {
@@ -764,7 +778,7 @@ async fn main {
           err => abort("ciallo-gen eden error: \{Repr(err)}")
         }
       } else {
-        @ciallo_gen.generate_eden_ts(parsed) catch {
+        @ciallo_gen.generate_eden_ts(parsed, with_runtime~) catch {
           err => abort("ciallo-gen eden error: \{Repr(err)}")
         }
       }

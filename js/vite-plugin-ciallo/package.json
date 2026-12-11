@@ -1,0 +1,48 @@
+{
+  "name": "@unmbt/vite-plugin-ciallo",
+  "version": "0.5.0",
+  "description": "Vite plugins for WinterTC / QuickJS-NG / Cloudflare Workers SSR bundling with unmbt/ciallo and Vinext",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "keywords": [
+    "ciallo",
+    "moonbit",
+    "vite",
+    "vinext",
+    "ssr",
+    "wintertc",
+    "quickjs",
+    "cloudflare-workers"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/unmbt/ciallo.git",
+    "directory": "js/vite-plugin-ciallo"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "peerDependencies": {
+    "vite": ">=6.0.0"
+  },
+  "devDependencies": {
+    "vite": "^8.4.1"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test test/*.test.mjs"
+  }
+}

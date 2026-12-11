@@ -1,0 +1,42 @@
+{
+  "name": "@unmbt/ciallo-testing",
+  "version": "0.5.0",
+  "description": "Local Cloudflare Workers test harness (D1, R2, ASSETS), Cookie/CSRF HTTP client, and server process orchestrator for unmbt/ciallo",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "keywords": [
+    "ciallo",
+    "moonbit",
+    "testing",
+    "cloudflare-workers",
+    "d1",
+    "r2",
+    "csrf",
+    "e2e"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/unmbt/ciallo.git",
+    "directory": "js/ciallo-testing"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test test/*.test.mjs"
+  }
+}

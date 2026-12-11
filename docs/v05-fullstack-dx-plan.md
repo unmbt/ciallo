@@ -2,7 +2,7 @@
 
 > **基线版本**：基于 `v0.4.0` 已发版基线（`unmbt/ciallo@0.4.0`、`unmbt/ciallo-ssr@0.4.0`、`unmbt/ciallo-ssr-qjs@0.4.0`、`unmbt/ciallo-orm@0.3.0`、`unmbt/ciallo-js@0.3.1`、`unmbt/ciallo-driver-sqlite@0.2.1`、`unmbt/ciallo-driver-d1@0.2.1`、`unmbt/ciallo-gen@0.4.0` 等，以 `.moonset/release-state.json` 为准）  
 > **问题来源**：`unmbt/flow-board`（Native + SQLite / Bun + Node + SQLite / Cloudflare Workers + D1 + R2 / React 19 + Vinext SSR）与 `examples/fullstack-vinext` 双端同源全栈实践中暴露出的大量重复下游胶水代码  
-> **当前状态**：`In Progress`（Wave 1 与 Wave 2 已完成并补齐 `ADR-019` 与 `docs/spec/` 契约；待推进 Wave 3）
+> **当前状态**：`Completed`（Wave 1、Wave 2 与 Wave 3 已全部完成并补齐 `ADR-019`、`ADR-020` 与 `docs/spec/` 契约）
 
 ---
 
@@ -315,7 +315,7 @@
 
 > **架构治理提示**：`js/` 下的 npm 伴生包采用 **pnpm workspace**（`pnpm-workspace.yaml` + `pnpm-lock.yaml`），与 MoonBit 核心库严格物理隔离，不纳入 `moon.work` 与 `.moonset/release-state.json`，拥有独立的 `package.json`、版本线与基于 `pnpm` 的 CI 构建/测试/类型检查流水线（所有 workspace 安装、构建、类型检查与测试命令统一通过 `pnpm` 执行）。
 
-### - [ ] `TASK-11` [P0] 新增 `@unmbt/vite-plugin-ciallo`（收编 `vite.config.ts` 的 WinterTC 与 SSR Bundling 插件）
+### - [x] `TASK-11` [P0] 新增 `@unmbt/vite-plugin-ciallo`（收编 `vite.config.ts` 的 WinterTC 与 SSR Bundling 插件）
 
 - **定位**：新建 `js/vite-plugin-ciallo/`（npm 包名 `@unmbt/vite-plugin-ciallo`）
 - **现状痛点**：
@@ -334,7 +334,7 @@
 
 ---
 
-### - [ ] `TASK-12` [P0/P2] 新增 `@unmbt/ciallo-testing` JS 测试工具包 & 增强 `eden --target ts` 客户端运行时
+### - [x] `TASK-12` [P0/P2] 新增 `@unmbt/ciallo-testing` JS 测试工具包 & 增强 `eden --target ts` 客户端运行时
 
 - **定位**：新建 `js/ciallo-testing/`（npm 包名 `@unmbt/ciallo-testing`）；增强 `packages/gen/eden_ts.mbt`
 - **现状痛点**：

@@ -45,11 +45,37 @@ test "ciallo-gen CLI parsing via unmbt/cac: help, version, probe-io, schema, ede
         from_path="openapi.json",
         target="mbt",
         out_path="client.gen.mbt",
+        with_runtime=false,
         check_only=true,
       ),
     ) => ()
     _ => abort("expected Eden")
   }
+
+  match
+    parse_gen_cli([
+      "eden", "--from", "openapi.json", "--target", "ts", "--with-runtime", "-o",
+      "api.client.ts",
+    ]) {
+    Ok(
+      GenCliAction::Eden(
+        from_path="openapi.json",
+        target="ts",
+        out_path="api.client.ts",
+        with_runtime=true,
+        check_only=false,
+      ),
+    ) => ()
+    _ => abort("expected Eden with --with-runtime")
+  }
+
+  assert_true(
+    parse_gen_cli([
+      "eden", "--from", "openapi.json", "--target", "mbt", "--with-runtime", "-o",
+      "client.gen.mbt",
+    ])
+    is Err(_),
+  )
 
   match parse_gen_cli(["orm", "models.mbt", "--out=models.orm_gen.mbt"]) {
     Ok(

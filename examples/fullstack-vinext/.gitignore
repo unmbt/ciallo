@@ -1,5 +1,6 @@
 node_modules/
 bun.lock
+pnpm-lock.yaml
 .next/
 .vinext/
 next-env.d.ts

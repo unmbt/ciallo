@@ -4,10 +4,14 @@ import { resolve } from "node:path";
 import { run } from "./build-and-pack.mjs";
 
 const DEMO_DIR = resolve(import.meta.dir, "..");
+const ROOT = resolve(DEMO_DIR, "../..");
 const CLIENT_DIR = resolve(DEMO_DIR, "dist/client");
 const port = Number(process.env.PORT || 8081);
 
-run("bun", ["run", "build:frontend"], DEMO_DIR);
+if (!existsSync(resolve(ROOT, "js/vite-plugin-ciallo/dist/index.js"))) {
+  run("pnpm", ["--dir", resolve(ROOT, "js"), "--filter", "@unmbt/vite-plugin-ciallo", "build"], ROOT);
+}
+run("pnpm", ["run", "build:frontend"], DEMO_DIR);
 run("moon", ["-C", DEMO_DIR, "build", "cmd/worker-js", "--target", "js", "--release"]);
 
 const { default: vinextEntry } = await import(resolve(DEMO_DIR, "dist/server/index.js"));
