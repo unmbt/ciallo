@@ -11,7 +11,11 @@ import {
 }
 
 // Values
+pub let csrf_issuer_key : @runtime.ContextKey[CsrfIssuer]
+
 pub fn decrypt_session_cookie(StringView, keys~ : Array[@ciallo-config.Secret[Bytes]], cookie_name? : String, now_secs~ : Int64) -> Map[String, @json.Json] raise SecurityError
+
+pub fn derive_session_key(BytesView) -> @ciallo-config.Secret[Bytes]
 
 pub fn ed25519_public_key_from_seed(BytesView) -> Bytes raise SecurityError
 
@@ -21,11 +25,15 @@ pub fn ed25519_verify(public_key~ : BytesView, message~ : BytesView, signature~ 
 
 pub fn encrypt_session_cookie(Map[String, @json.Json], key~ : @ciallo-config.Secret[Bytes], cookie_name? : String, exp_secs~ : Int64, nonce~ : BytesView) -> String raise SecurityError
 
+pub fn ensure_csrf(@core.Context, force_rotate? : Bool) -> String raise @core.HttpError
+
 pub fn es256_public_key_from_private(BytesView) -> (Bytes, Bytes) raise SecurityError
 
 pub fn es256_sign(priv_d~ : BytesView, message~ : BytesView, nonce_k~ : BytesView) -> Bytes raise SecurityError
 
 pub fn es256_verify(pub_x~ : BytesView, pub_y~ : BytesView, message~ : BytesView, signature~ : BytesView) -> Bool
+
+pub fn host_cookie_name(String, secure~ : Bool) -> String
 
 pub fn issue_csrf_cookie(secret~ : BytesView, nonce~ : String, session_id? : String, cookie_name? : String, secure? : Bool, same_site? : @http.SameSite) -> @http.Cookie
 
@@ -48,6 +56,8 @@ pub fn require_any_role(Array[String]) -> async (@core.Context) -> @http.Respons
 pub fn require_policy((@core.Context, AuthPrincipal) -> Bool, detail? : String) -> async (@core.Context) -> @http.Response?
 
 pub fn require_roles(Array[String]) -> async (@core.Context) -> @http.Response?
+
+pub fn rotate_csrf(@core.Context) -> String raise @core.HttpError
 
 pub fn rs256_sign(modulus_n~ : BytesView, private_d~ : BytesView, message~ : BytesView) -> Bytes raise SecurityError
 
@@ -126,6 +136,10 @@ pub struct CsrfBundle {
 pub fn CsrfBundle::CsrfBundle(options? : CsrfOptions) -> Self
 pub impl @core.CapabilityBundle for CsrfBundle
 
+pub struct CsrfIssuer {
+  // private fields
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) struct CsrfOptions {
   cookie_name : String
@@ -139,8 +153,10 @@ pub(all) struct CsrfOptions {
   use_fetch_metadata : Bool
   allow_multipart_form_field : Bool
   max_multipart_csrf_bytes : Int64
+  cookie_secure : Bool
+  cookie_same_site : @http.SameSite
 }
-pub fn CsrfOptions::CsrfOptions(cookie_name? : String, header_name? : String, form_field_name? : String, allowed_origins? : Array[String], secret? : Bytes, session_cookie_name? : String, bind_session? : Bool, trust_proxy? : Bool, use_fetch_metadata? : Bool, allow_multipart_form_field? : Bool, max_multipart_csrf_bytes? : Int64) -> Self
+pub fn CsrfOptions::CsrfOptions(cookie_name? : String, header_name? : String, form_field_name? : String, allowed_origins? : Array[String], secret? : Bytes, session_cookie_name? : String, bind_session? : Bool, trust_proxy? : Bool, use_fetch_metadata? : Bool, allow_multipart_form_field? : Bool, max_multipart_csrf_bytes? : Int64, cookie_secure? : Bool, cookie_same_site? : @http.SameSite) -> Self
 
 pub struct HelmetBundle {
   options : HelmetOptions

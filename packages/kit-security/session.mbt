@@ -1,4 +1,31 @@
 ///|
+/// Normalizes an arbitrary-length secret byte slice into a 32-byte `Secret[Bytes]`
+/// suitable for `SessionOptions.keys` (passes through 32-byte keys unchanged; hashes
+/// any other length with SHA-256).
+/// Security note: callers MUST validate that the configured secret is non-empty and
+/// high-entropy before calling `derive_session_key` (passing empty `b""` derives the
+/// well-known constant `SHA256("")`).
+pub fn derive_session_key(raw : BytesView) -> @config.Secret[Bytes] {
+  if raw.length() == 32 {
+    @config.Secret::Secret(raw.to_owned())
+  } else {
+    @config.Secret::Secret(@crypto.sha256(raw))
+  }
+}
+
+///|
+/// Applies the RFC 6265bis `__Host-` cookie prefix when `secure=true` (case-insensitively
+/// idempotent if `base` already carries a `__Host-` prefix), or returns `base` unchanged
+/// when `secure=false`.
+pub fn host_cookie_name(base : String, secure~ : Bool) -> String {
+  if !secure || base.to_lower().has_prefix("__host-") {
+    base
+  } else {
+    "__Host-\{base}"
+  }
+}
+
+///|
 /// Stateless ChaCha20-Poly1305 AEAD encrypted cookie session (`__Host-session`)
 /// supporting multi-key rotation (`keys[0]` encrypts, all `keys` decrypt).
 
@@ -381,8 +408,11 @@ pub impl @core.CapabilityBundle for SessionBundle with fn install(self, app) -> 
     )
   }
   let opts = self.options
+  // Load session in Stage 3 (Transform) so `session_key` is always populated before
+  // Stage 4 (`BeforeHandle`) guards like `CsrfBundle(bind_session=true)` regardless of
+  // bundle registration order.
   ignore(
-    app.on_before_handle(scope=@core.Scope::Global, ctx => {
+    app.on_transform(scope=@core.Scope::Global, ctx => {
       let now_secs = opts.clock.now_ms() / 1000L
       let sess = match ctx.cookie(opts.cookie_name[:]) {
         Some(raw_val) => {
@@ -399,7 +429,6 @@ pub impl @core.CapabilityBundle for SessionBundle with fn install(self, app) -> 
         None => Session::Session(id_generator?=opts.id_generator)
       }
       ctx.set(session_key, sess)
-      None
     }),
   )
   ignore(

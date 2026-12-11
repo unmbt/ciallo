@@ -25,6 +25,8 @@ pub fn project_json(@json.Json, @schema.SchemaNode, @schema.FieldMask) -> @json.
 
 pub let remote_addr_key : @runtime.ContextKey[String]
 
+pub fn[T] require_key_guard(@runtime.ContextKey[T], cache_control? : String, include_providers? : Bool) -> async (@core.Context) -> @http.Response?
+
 pub fn sanitize_filename(StringView) -> String
 
 pub fn scalar_html(title~ : String, spec_url? : String, script_url? : String, custom_css? : String) -> String
@@ -187,6 +189,8 @@ pub using @core {type TraceSummary}
 pub using @http {type TypedSseEvent}
 
 pub using @core {type TypedWsPeer}
+
+pub using @core {type UploadedFile}
 
 pub using @url {type Url}
 

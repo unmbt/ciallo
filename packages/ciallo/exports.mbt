@@ -116,6 +116,8 @@ pub using @core {
   trait IntoResponse,
   trait CapabilityBundle,
   type Context,
+  type UploadedFile,
+  require_key_guard,
   type RouteOptions,
   type OpenApiDocsOptions,
   type OpenApiDocsBundle,

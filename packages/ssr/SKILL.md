@@ -13,3 +13,4 @@ description: Cross-target (native/js/wasm) SSR orchestration core (SsrBundle, Ss
 - Configure per-path rendering modes via `SsrRouteRule::prerender`, `SsrRouteRule::swr`, `SsrRouteRule::dynamic`, and `SsrRouteRule::spa`.
 - Implement `SsrEngine` for custom renderers, use `DevProxyEngine` for dev servers (Vite/Nuxt/Warren), or use `JsNativeModuleEngine::from_esm_handler(handler, patch_global_fetch~=true)` on `--target js` (Cloudflare Workers / Bun / Node) which automatically proxies `globalThis.fetch` for `http(s)://ciallo.internal/*` and relative `/...` URLs via `AsyncLocalStorage` (including lazy streaming bodies).
 - Inside `SsrEngine::render`, call `(ctx.loopback_fetch)(req)` with relative paths or `http://ciallo.internal/*` to invoke local API routes in-process without network overhead.
+- Use `MockSsrEngine::from_fn(...)` or `MockSsrEngine::static_html(...)` in unit/integration tests without spinning up QuickJS-NG or Node/Bun SSR runtimes.

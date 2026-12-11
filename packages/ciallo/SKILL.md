@@ -15,3 +15,4 @@ Cross-runtime MoonBit web framework (`router`, `schema`, `openapi` across all 4 
 - Use `ContextKey[T]` for request locals (`ctx.set`/`ctx.require`) and app providers (`app.provide`/`ctx.state`); build immutable `Env` via `EnvBuilder`.
 - `App` freezes on first `fetch()` or explicit `freeze()`; mutations afterward raise `AppBuildError::AlreadyFrozen`.
 - Mount `OpenApiDocsBundle` (`OpenApiDocsOptions(info~, enabled~)`) via `app.use_bundle(...)` to expose lazily-cached `GET /openapi.json` and Scalar `GET /docs` regardless of route/mount registration order.
+- Use `ctx.require_param("id")`, `ctx.read_uploaded_file(...)` (`UploadedFile`), `ctx.attachment_response(...)` (sanitized filename + `nosniff`), and `require_key_guard(key, cache_control?)` for common route boilerplate.

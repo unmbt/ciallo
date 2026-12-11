@@ -33,6 +33,10 @@ pub async fn[E : @driver.SqlExecutor, T : @unmbt/ciallo-orm/schema.FromRow] find
 #callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor] insert_many_exec(E, table~ : String, columns~ : Array[String], rows~ : Array[Array[@unmbt/ciallo-orm/schema.SqlValue]], batch_size? : Int32, tenant_col? : String, on_conflict? : @ast.OnConflict, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
 
+pub fn[T : @unmbt/ciallo-orm/schema.ToSqlValue] named_in_chunks(Array[T], max_bind_params~ : Int32, reserve? : Int32, prefix? : String, start_index? : Int32) -> Array[(String, Array[(String, @unmbt/ciallo-orm/schema.SqlValue)])]
+
+pub fn[T : @unmbt/ciallo-orm/schema.ToSqlValue] named_in_params(prefix? : String, Array[T], start_index? : Int32) -> (String, Array[(String, @unmbt/ciallo-orm/schema.SqlValue)])
+
 #callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor, C, P : @unmbt/ciallo-orm/schema.FromRow, K : Eq + Hash + @unmbt/ciallo-orm/schema.ToSqlValue] preload_belongs_to(E, Array[C], child_fk~ : (C) -> K, parent_table~ : String, pk_col~ : String, parent_key~ : (P) -> K, soft_delete_col? : String, tenant_col? : String, loc~ : SourceLoc) -> Array[(C, P?)] raise @codec.DataError
 
@@ -52,6 +56,8 @@ pub fn[A, B] select2(@ast.Projection[A], @ast.Projection[B]) -> SelectBuilder2[A
 pub fn[A, B, C] select3(@ast.Projection[A], @ast.Projection[B], @ast.Projection[C]) -> SelectBuilder3[A, B, C]
 
 pub fn sql_placeholders(Int32, dialect? : @dialect.DialectKind, start_index? : Int32) -> String
+
+pub fn[T : @unmbt/ciallo-orm/schema.ToSqlValue] to_sql_values(Array[T]) -> Array[@unmbt/ciallo-orm/schema.SqlValue]
 
 // Errors
 

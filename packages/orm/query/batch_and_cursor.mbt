@@ -99,6 +99,129 @@ pub fn sql_placeholders(
 }
 
 ///|
+fn sanitize_named_param_prefix(prefix : String) -> String {
+  if prefix.is_empty() {
+    return "in_"
+  }
+  let sb = StringBuilder()
+  let mut first = true
+  for ch in prefix {
+    let c = ch.to_int()
+    let is_alpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || ch == '_'
+    let is_digit = c >= 48 && c <= 57
+    if first {
+      if is_alpha {
+        sb.write_char(ch)
+      } else if is_digit {
+        sb.write_string("in_")
+        sb.write_char(ch)
+      } else {
+        sb.write_char('_')
+      }
+      first = false
+    } else if is_alpha || is_digit {
+      sb.write_char(ch)
+    } else {
+      sb.write_char('_')
+    }
+  }
+  let out = sb.to_string()
+  if out.is_empty() {
+    "in_"
+  } else {
+    out
+  }
+}
+
+///|
+/// Converts a typed array of values implementing `ToSqlValue` into `Array[SqlValue]`.
+pub fn[T : @schema.ToSqlValue] to_sql_values(
+  values : Array[T],
+) -> Array[@schema.SqlValue] {
+  let out : Array[@schema.SqlValue] = Array(capacity=values.length())
+  for v in values {
+    out.push(@schema.ToSqlValue::to_sql_value(v))
+  }
+  out
+}
+
+///|
+/// Expands a typed list of values into a named SQL `IN (...)` placeholder list and matching
+/// named parameter array (`(":in_1, :in_2, ...", [("in_1", ...), ("in_2", ...)])`) ready for
+/// `raw_query` / `raw_exec` / `expand_named_sql` across SQLite (`?`) and Postgres (`$N`).
+/// Returns `("", [])` for empty input.
+pub fn[T : @schema.ToSqlValue] named_in_params(
+  prefix~ : String = "in_",
+  values : Array[T],
+  start_index~ : Int32 = 1,
+) -> (String, Array[(String, @schema.SqlValue)]) {
+  if values.is_empty() {
+    return ("", [])
+  }
+  let safe_prefix = sanitize_named_param_prefix(prefix)
+  let base = (if start_index < 1 { 1 } else { start_index }).to_int64()
+  let sb = StringBuilder()
+  let params : Array[(String, @schema.SqlValue)] = Array(
+    capacity=values.length(),
+  )
+  for i in 0..<values.length() {
+    if i > 0 {
+      sb.write_string(", ")
+    }
+    let name = "\{safe_prefix}\{base + i.to_int64()}"
+    sb.write_char(':')
+    sb.write_string(name)
+    params.push((name, @schema.ToSqlValue::to_sql_value(values[i])))
+  }
+  (sb.to_string(), params)
+}
+
+///|
+/// Single-pass chunked `IN (...)` helper combining `chunk_by_bind_limit` and `named_in_params`
+/// without allocating intermediate value chunks. Each returned tuple `(placeholders, params)`
+/// fits within `max_bind_params - reserve` bind slots (minimum 1 per chunk).
+pub fn[T : @schema.ToSqlValue] named_in_chunks(
+  items : Array[T],
+  max_bind_params~ : Int32,
+  reserve~ : Int32 = 0,
+  prefix~ : String = "in_",
+  start_index~ : Int32 = 1,
+) -> Array[(String, Array[(String, @schema.SqlValue)])] {
+  if items.is_empty() {
+    return []
+  }
+  let safe_prefix = sanitize_named_param_prefix(prefix)
+  let base = (if start_index < 1 { 1 } else { start_index }).to_int64()
+  let eff_reserve = if reserve < 0 { 0 } else { reserve }
+  let step = if max_bind_params <= 1 || eff_reserve >= max_bind_params {
+    1
+  } else {
+    max_bind_params - eff_reserve
+  }
+  let total = items.length()
+  let out : Array[(String, Array[(String, @schema.SqlValue)])] = []
+  let mut offset = 0
+  while offset < total {
+    let remaining = total - offset
+    let take = if step < remaining { step } else { remaining }
+    let sb = StringBuilder()
+    let params : Array[(String, @schema.SqlValue)] = Array(capacity=take)
+    for i in 0..<take {
+      if i > 0 {
+        sb.write_string(", ")
+      }
+      let name = "\{safe_prefix}\{base + i.to_int64()}"
+      sb.write_char(':')
+      sb.write_string(name)
+      params.push((name, @schema.ToSqlValue::to_sql_value(items[offset + i])))
+    }
+    out.push((sb.to_string(), params))
+    offset += take
+  }
+  out
+}
+
+///|
 /// Batch multi-row `INSERT` / `UPSERT` (`ON CONFLICT`) executor working over any `SqlExecutor` (`Db` or `DbTx`).
 /// Automatically splits rows into dialect-safe parameter chunks (SQLite 32,766 / PG 65,535).
 #callsite(autofill(loc))

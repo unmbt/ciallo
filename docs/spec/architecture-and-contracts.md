@@ -2186,3 +2186,86 @@ declare pub fn generate_eden_ts(
 - **`js/` 独立 pnpm Workspace（[ADR-020](../decisions/020-js-companion-workspace-and-v05-wave3.md)）**：
   - `js/vite-plugin-ciallo`（`@unmbt/vite-plugin-ciallo`）：导出 `cialloWintertcShims(options?)`、`cialloBundleSsrReact(options?)`、`cialloVinext(options?)`，peerDependency `vite >= 6.0.0`，零运行时依赖；
   - `js/ciallo-testing`（`@unmbt/ciallo-testing`）：导出 `createD1Shim`、`applyMigrationsToD1Shim`、`createMemoryR2Bucket`、`createStaticAssetsShim`、`CookieClient`、`pickFreePort`、`withSpawnedServer`、`removeWithRetry`，基于 Node.js 22.5+ 内置 `node:sqlite`/`node:fs`/`node:net` 零外部运行时依赖运行。
+
+### 3.14 `v0.5` Round 2 全栈 DX 深化契约增补（`ciallo-gen` / `ciallo-security` / `ciallo/core` / `ciallo-ssr` / `@unmbt/ciallo-cli`）
+
+```moonbit
+// --- unmbt/ciallo-gen (packages/gen) ---
+// `generate_eden_ts(..., with_runtime=true)` further emits:
+// - `ApiResult<T> = { ok: true; status: number; data: T } | { ok: false; status: number; problem: ProblemDetails }`
+// - `client.safe.<op>(...)` returning `Promise<ApiResult<...>>` (capturing CialloHttpError and network errors into ProblemDetails)
+// - `ClientOptions.csrfEndpoint` + `ClientOptions.csrfTokenField` (default "csrf_token") with concurrent-deduplicated auto-fetch & cache
+// - `client.setCachedCsrfToken(token: string | null)`
+// - `FormData` / binary `RequestBodySpec` and non-JSON/binary `2xx` responses returning `Promise<Response>` (no forced `resp.json()`)
+// `with_runtime=false` remains byte-identical for existing JSON/void/SSE/NDJSON schemas.
+
+// --- unmbt/ciallo-security (packages/kit-security, -all+native+js+wasm) ---
+// CsrfOptions extends with backwards-compatible cookie attributes:
+//   cookie_secure~ : Bool = false
+//   cookie_same_site~ : @http.SameSite = @http.SameSite::Lax
+pub struct CsrfIssuer { ... }
+declare pub let csrf_issuer_key : @runtime.ContextKey[CsrfIssuer]
+declare pub fn ensure_csrf(
+  ctx : @core.Context,
+  force_rotate~ : Bool = false,
+) -> String raise @core.HttpError
+declare pub fn rotate_csrf(ctx : @core.Context) -> String raise @core.HttpError
+declare pub fn derive_session_key(raw : BytesView) -> @config.Secret[Bytes]
+declare pub fn host_cookie_name(base : String, secure~ : Bool) -> String
+
+// --- unmbt/ciallo/core (re-exported by unmbt/ciallo) ---
+#derive(Eq, @debug.Debug)
+pub(all) struct UploadedFile {
+  field_name : String
+  file_name : String
+  content_type : String
+  data : Bytes
+}
+
+#callsite(autofill(loc))
+pub fn Context::require_param(
+  self : Context,
+  name : StringView,
+  loc~ : SourceLoc,
+) -> String raise HttpError { ... }
+
+#callsite(autofill(loc))
+pub async fn Context::read_uploaded_file(
+  self : Context,
+  field~ : String = "file",
+  fallback_any_file~ : Bool = true,
+  default_file_name~ : String = "upload.bin",
+  max_bytes~ : Int64 = 10_485_760L,
+  max_parts~ : Int32 = 8,
+  loc~ : SourceLoc,
+) -> UploadedFile raise HttpError { ... }
+
+declare pub fn Context::attachment_response(
+  self : Context,
+  filename~ : String,
+  content_type~ : String = "application/octet-stream",
+  data~ : Bytes,
+  inline_disposition~ : Bool = false,
+) -> @http.Response
+
+declare pub fn[T] require_key_guard(
+  key : @runtime.ContextKey[T],
+  cache_control? : String,
+  include_providers~ : Bool = false,
+) -> EarlyHook
+
+// --- unmbt/ciallo-ssr (packages/ssr, -all+native+js+wasm) ---
+pub struct MockSsrEngine { ... }
+declare pub fn MockSsrEngine::from_fn(
+  name~ : String = "mock-ssr",
+  handler : async (@http.Request, SsrRenderContext) -> @http.Response raise SsrError,
+) -> MockSsrEngine
+declare pub fn MockSsrEngine::static_html(
+  html : String,
+  status~ : Int32 = 200,
+  name~ : String = "mock-ssr",
+) -> MockSsrEngine
+declare pub impl SsrEngine for MockSsrEngine
+```
+
+- **`js/ciallo-cli`（`@unmbt/ciallo-cli`，[ADR-021](../decisions/021-cli-orchestration-and-npm-release.md)）**：零运行时依赖轻量化全栈任务编排 CLI（`ciallo gen [--check]` / `ciallo build <native|js|cf> [--check]`），统一解析本地/环境变量/`moonx` 工具链并配套独立 `.github/workflows/npm-release.yml` 自动化发版流水线。

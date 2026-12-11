@@ -213,6 +213,9 @@ pub fn generate_eden_ts(
 
   if with_runtime {
     sb.write_string(
+      "export type ApiResult<T> =\n  | { ok: true; status: number; data: T }\n  | { ok: false; status: number; problem: ProblemDetails };\n\n",
+    )
+    sb.write_string(
       "export function isProblemDetails(value: unknown): value is ProblemDetails {\n  if (typeof value !== \"object\" || value === null) return false;\n  const v = value as Record<string, unknown>;\n  return (\n    typeof v.type === \"string\" &&\n    typeof v.title === \"string\" &&\n    typeof v.status === \"number\" &&\n    typeof v.detail === \"string\" &&\n    typeof v.code === \"string\"\n  );\n}\n\n",
     )
     sb.write_string(
@@ -265,7 +268,10 @@ pub fn generate_eden_ts(
       "export type RequestHook = (ctx: RequestContext) => void | Promise<void>;\nexport type ResponseHook = (resp: Response, ctx: RequestContext) => void | Promise<void>;\n\n",
     )
     sb.write_string(
-      "export interface ClientOptions {\n  baseUrl: string;\n  headers?: Record<string, string>;\n  fetch?: typeof globalThis.fetch;\n  credentials?: RequestCredentials;\n  csrfCookieNames?: readonly string[];\n  csrfHeaderName?: string;\n  getCsrfToken?: () => string | null | undefined | Promise<string | null | undefined>;\n  onRequest?: RequestHook;\n  onResponse?: ResponseHook;\n}\n\n",
+      "export interface ClientOptions {\n  baseUrl: string;\n  headers?: Record<string, string>;\n  fetch?: typeof globalThis.fetch;\n  credentials?: RequestCredentials;\n  csrfCookieNames?: readonly string[];\n  csrfHeaderName?: string;\n  csrfEndpoint?: string;\n  csrfTokenField?: string;\n  getCsrfToken?: () => string | null | undefined | Promise<string | null | undefined>;\n  onRequest?: RequestHook;\n  onResponse?: ResponseHook;\n}\n\n",
+    )
+    sb.write_string(
+      "function toApiError(err: unknown): { ok: false; status: number; problem: ProblemDetails } {\n  if (err instanceof CialloHttpError) {\n    const problem: ProblemDetails = err.problem ?? {\n      type: \"about:blank\",\n      title: err.status > 0 ? `HTTP ${err.status}` : \"HTTP Error\",\n      status: err.status,\n      detail: err.message || `HTTP ${err.status}`,\n      code: err.status > 0 ? `HTTP_${err.status}` : \"HTTP_ERROR\",\n    };\n    return { ok: false, status: err.status, problem };\n  }\n  const isAbort = typeof DOMException !== \"undefined\" && err instanceof DOMException && err.name === \"AbortError\";\n  const detail = err instanceof Error ? err.message : String(err);\n  return {\n    ok: false,\n    status: 0,\n    problem: {\n      type: \"about:blank\",\n      title: isAbort ? \"Request Aborted\" : \"Network Error\",\n      status: 0,\n      detail,\n      code: isAbort ? \"ABORTED\" : \"NETWORK_ERROR\",\n    },\n  };\n}\n\n",
     )
     sb.write_string(
       "function hasHeaderCaseInsensitive(headers: Record<string, string>, name: string): boolean {\n  const target = name.toLowerCase();\n  return Object.keys(headers).some((k) => k.toLowerCase() === target);\n}\n\n",
@@ -277,7 +283,10 @@ pub fn generate_eden_ts(
       "function mergeHeadersCaseInsensitive(...sources: Array<Record<string, string> | undefined>): Record<string, string> {\n  const out: Record<string, string> = {};\n  for (const src of sources) {\n    if (!src) continue;\n    for (const [k, v] of Object.entries(src)) {\n      setHeaderCaseInsensitive(out, k, v);\n    }\n  }\n  return out;\n}\n\n",
     )
     sb.write_string(
-      "export function createClient(options: ClientOptions) {\n  const fetchImpl = options.fetch ?? globalThis.fetch;\n  const base = options.baseUrl.replace(/\\/+$/, \"\");\n  const csrfHeaderName = options.csrfHeaderName ?? \"x-csrf-token\";\n  async function requestRaw(method: string, path: string, query?: Record<string, unknown>, body?: unknown, reqOpts?: RequestOptions): Promise<Response> {\n    let url = base + path;\n    if (query) {\n      const usp = new URLSearchParams();\n      for (const [k, v] of Object.entries(query)) {\n        if (v === undefined || v === null) continue;\n        if (Array.isArray(v)) {\n          for (const item of v) {\n            if (item !== undefined && item !== null) usp.append(k, String(item));\n          }\n        } else {\n          usp.set(k, String(v));\n        }\n      }\n      const qs = usp.toString();\n      if (qs.length > 0) url += \"?\" + qs;\n    }\n    const headers = mergeHeadersCaseInsensitive(options.headers, reqOpts?.headers);\n    if ((method === \"POST\" || method === \"PUT\" || method === \"PATCH\" || method === \"DELETE\") && !hasHeaderCaseInsensitive(headers, csrfHeaderName)) {\n      let csrfToken: string | null | undefined = undefined;\n      if (options.getCsrfToken) {\n        csrfToken = await options.getCsrfToken();\n      } else if (options.csrfCookieNames && options.csrfCookieNames.length > 0) {\n        csrfToken = readBrowserCookie(options.csrfCookieNames);\n      }\n      if (csrfToken) {\n        setHeaderCaseInsensitive(headers, csrfHeaderName, csrfToken);\n      }\n    }\n    let payload: BodyInit | undefined = undefined;\n    if (body !== undefined) {\n      if (typeof FormData !== \"undefined\" && body instanceof FormData) {\n        for (const k of Object.keys(headers)) {\n          if (k.toLowerCase() === \"content-type\") delete headers[k];\n        }\n        payload = body;\n      } else if (body instanceof URLSearchParams) {\n        setHeaderCaseInsensitive(headers, \"content-type\", \"application/x-www-form-urlencoded\");\n        payload = body;\n      } else {\n        setHeaderCaseInsensitive(headers, \"content-type\", \"application/json\");\n        payload = JSON.stringify(body);\n      }\n    }\n    const reqCtx: RequestContext = { method, path, url, headers };\n    if (reqOpts?.signal !== undefined) {\n      reqCtx.signal = reqOpts.signal;\n    }\n    if (options.onRequest) {\n      await options.onRequest(reqCtx);\n    }\n    const fetchInit: RequestInit = {\n      method: reqCtx.method,\n      headers: reqCtx.headers,\n    };\n    if (payload !== undefined) {\n      fetchInit.body = payload;\n    }\n    if (reqCtx.signal !== undefined) {\n      fetchInit.signal = reqCtx.signal;\n    }\n    if (options.credentials !== undefined) {\n      fetchInit.credentials = options.credentials;\n    }\n    const resp = await fetchImpl(reqCtx.url, fetchInit);\n    if (options.onResponse) {\n      await options.onResponse(resp, reqCtx);\n    }\n    if (!resp.ok) {\n      const problem = await readProblemDetails(resp);\n      throw new CialloHttpError(resp.status, problem, `HTTP ${resp.status}`);\n    }\n    return resp;\n  }\n  return {\n",
+      "async function readJsonOrThrow<T>(resp: Response): Promise<T> {\n  try {\n    return (await resp.json()) as T;\n  } catch (err) {\n    const detail = err instanceof Error ? err.message : String(err);\n    const problem: ProblemDetails = {\n      type: \"about:blank\",\n      title: \"Invalid JSON Response\",\n      status: resp.status,\n      detail,\n      code: \"INVALID_JSON_RESPONSE\",\n    };\n    throw new CialloHttpError(resp.status, problem, detail);\n  }\n}\n\n",
+    )
+    sb.write_string(
+      "export function createClient(options: ClientOptions) {\n  const fetchImpl = options.fetch ?? globalThis.fetch;\n  const base = options.baseUrl.replace(/\\/+$/, \"\");\n  const csrfHeaderName = options.csrfHeaderName ?? \"x-csrf-token\";\n  const csrfTokenField = options.csrfTokenField ?? \"csrf_token\";\n  let cachedCsrfToken: string | null = null;\n  let csrfCacheGen = 0;\n  let csrfInflight: Promise<string | null> | null = null;\n  function setCachedCsrfToken(token: string | null): void {\n    csrfCacheGen += 1;\n    csrfInflight = null;\n    cachedCsrfToken = token && token.length > 0 ? token : null;\n  }\n  async function fetchCsrfToken(): Promise<string | null> {\n    if (!options.csrfEndpoint) return null;\n    if (options.csrfEndpoint.startsWith(\"//\")) return null;\n    if (csrfInflight) return csrfInflight;\n    const isAbs = /^https?:\\/\\//i.test(options.csrfEndpoint);\n    const csrfPath = isAbs\n      ? options.csrfEndpoint\n      : (options.csrfEndpoint.startsWith(\"/\") ? options.csrfEndpoint : `/${options.csrfEndpoint}`);\n    const csrfUrl = isAbs ? options.csrfEndpoint : `${base}${csrfPath}`;\n    const gen = csrfCacheGen;\n    let pending: Promise<string | null> | null = null;\n    pending = (async () => {\n      try {\n        const csrfHeaders = mergeHeadersCaseInsensitive(options.headers);\n        const reqCtx: RequestContext = { method: \"GET\", path: csrfPath, url: csrfUrl, headers: csrfHeaders };\n        if (options.onRequest) {\n          await options.onRequest(reqCtx);\n        }\n        const init: RequestInit = { method: reqCtx.method, headers: reqCtx.headers };\n        if (options.credentials !== undefined) {\n          init.credentials = options.credentials;\n        }\n        const resp = await fetchImpl(reqCtx.url, init);\n        if (options.onResponse) {\n          await options.onResponse(resp, reqCtx);\n        }\n        if (!resp.ok) return null;\n        let token: string | null = null;\n        try {\n          const data: unknown = await resp.json();\n          if (typeof data === \"object\" && data !== null) {\n            const val = (data as Record<string, unknown>)[csrfTokenField];\n            if (typeof val === \"string\" && val.length > 0) {\n              token = val;\n            }\n          }\n        } catch {}\n        if (!token && options.csrfCookieNames && options.csrfCookieNames.length > 0) {\n          token = readBrowserCookie(options.csrfCookieNames);\n        }\n        if (token && gen === csrfCacheGen) {\n          cachedCsrfToken = token;\n        }\n        return token;\n      } catch {\n        return null;\n      } finally {\n        if (csrfInflight === pending) {\n          csrfInflight = null;\n        }\n      }\n    })();\n    csrfInflight = pending;\n    return pending;\n  }\n  async function requestRaw(method: string, path: string, query?: Record<string, unknown>, body?: unknown, reqOpts?: RequestOptions, bodyContentType?: string): Promise<Response> {\n    let url = base + path;\n    if (query) {\n      const usp = new URLSearchParams();\n      for (const [k, v] of Object.entries(query)) {\n        if (v === undefined || v === null) continue;\n        if (Array.isArray(v)) {\n          for (const item of v) {\n            if (item !== undefined && item !== null) usp.append(k, String(item));\n          }\n        } else {\n          usp.set(k, String(v));\n        }\n      }\n      const qs = usp.toString();\n      if (qs.length > 0) url += \"?\" + qs;\n    }\n    const headers = mergeHeadersCaseInsensitive(options.headers, reqOpts?.headers);\n    if ((method === \"POST\" || method === \"PUT\" || method === \"PATCH\" || method === \"DELETE\") && !hasHeaderCaseInsensitive(headers, csrfHeaderName)) {\n      let csrfToken: string | null | undefined = undefined;\n      if (options.getCsrfToken) {\n        csrfToken = await options.getCsrfToken();\n      }\n      if (!csrfToken && options.csrfCookieNames && options.csrfCookieNames.length > 0) {\n        csrfToken = readBrowserCookie(options.csrfCookieNames);\n      }\n      if (!csrfToken && cachedCsrfToken) {\n        csrfToken = cachedCsrfToken;\n      }\n      if (!csrfToken && options.csrfEndpoint) {\n        csrfToken = await fetchCsrfToken();\n      }\n      if (csrfToken) {\n        setHeaderCaseInsensitive(headers, csrfHeaderName, csrfToken);\n      }\n    }\n    let payload: BodyInit | undefined = undefined;\n    if (body !== undefined) {\n      if (typeof FormData !== \"undefined\" && body instanceof FormData) {\n        for (const k of Object.keys(headers)) {\n          if (k.toLowerCase() === \"content-type\") delete headers[k];\n        }\n        payload = body;\n      } else if (body instanceof URLSearchParams) {\n        setHeaderCaseInsensitive(headers, \"content-type\", \"application/x-www-form-urlencoded\");\n        payload = body;\n      } else if (\n        (typeof Blob !== \"undefined\" && body instanceof Blob) ||\n        body instanceof ArrayBuffer ||\n        ArrayBuffer.isView(body)\n      ) {\n        if (bodyContentType && !hasHeaderCaseInsensitive(headers, \"content-type\")) {\n          setHeaderCaseInsensitive(headers, \"content-type\", bodyContentType);\n        }\n        payload = body as BodyInit;\n      } else if (bodyContentType === \"text/plain; charset=utf-8\" && typeof body === \"string\") {\n        if (!hasHeaderCaseInsensitive(headers, \"content-type\")) {\n          setHeaderCaseInsensitive(headers, \"content-type\", bodyContentType);\n        }\n        payload = body;\n      } else {\n        setHeaderCaseInsensitive(headers, \"content-type\", \"application/json\");\n        payload = JSON.stringify(body);\n      }\n    }\n    const reqCtx: RequestContext = { method, path, url, headers };\n    if (reqOpts?.signal !== undefined) {\n      reqCtx.signal = reqOpts.signal;\n    }\n    if (options.onRequest) {\n      await options.onRequest(reqCtx);\n    }\n    const fetchInit: RequestInit = {\n      method: reqCtx.method,\n      headers: reqCtx.headers,\n    };\n    if (payload !== undefined) {\n      fetchInit.body = payload;\n    }\n    if (reqCtx.signal !== undefined) {\n      fetchInit.signal = reqCtx.signal;\n    }\n    if (options.credentials !== undefined) {\n      fetchInit.credentials = options.credentials;\n    }\n    const resp = await fetchImpl(reqCtx.url, fetchInit);\n    if (options.onResponse) {\n      await options.onResponse(resp, reqCtx);\n    }\n    if (!resp.ok) {\n      const problem = await readProblemDetails(resp);\n      throw new CialloHttpError(resp.status, problem, `HTTP ${resp.status}`);\n    }\n    return resp;\n  }\n  return {\n    setCachedCsrfToken,\n",
     )
   } else {
     sb.write_string(
@@ -289,6 +298,12 @@ pub fn generate_eden_ts(
   }
 
   // Emit one method per operation
+  let safe_methods : Array[String] = []
+  let used_names : Map[String, Bool] = Map([])
+  if with_runtime {
+    used_names["safe"] = true
+    used_names["setCachedCsrfToken"] = true
+  }
   match root.get("paths") {
     Some(Object(paths)) =>
       paths.each((oa_path, path_val) => {
@@ -301,7 +316,21 @@ pub fn generate_eden_ts(
                     Some(String(id)) => id
                     _ => "\{meth_lower}_\{oa_path}"
                   }
-                  let mname = ts_method_name(op_id)
+                  let raw_mname = ts_method_name(op_id)
+                  let mut mname = raw_mname
+                  if used_names.contains(mname) {
+                    let mut suffix = 2
+                    let candidate = "\{raw_mname}Op"
+                    if !used_names.contains(candidate) {
+                      mname = candidate
+                    } else {
+                      while used_names.contains("\{raw_mname}Op\{suffix}") {
+                        suffix += 1
+                      }
+                      mname = "\{raw_mname}Op\{suffix}"
+                    }
+                  }
+                  used_names[mname] = true
                   let meth_upper = meth_lower.to_upper()
 
                   // Path & query params
@@ -344,7 +373,8 @@ pub fn generate_eden_ts(
                     _ => ()
                   }
 
-                  // Body schema (JSON, multipart/form-data, or application/x-www-form-urlencoded)
+                  // Body schema (JSON, multipart/form-data, application/x-www-form-urlencoded, text/plain, or binary/raw)
+                  let mut body_ct_arg : String? = None
                   let body_ts : String? = match op.get("requestBody") {
                     Some(Object(rb)) =>
                       match rb.get("content") {
@@ -353,7 +383,7 @@ pub fn generate_eden_ts(
                             Some(Object(aj)) =>
                               match aj.get("schema") {
                                 Some(bs) => Some(oa_schema_to_ts(bs))
-                                None => None
+                                None => Some("unknown")
                               }
                             _ =>
                               if ct.contains("multipart/form-data") {
@@ -362,6 +392,25 @@ pub fn generate_eden_ts(
                                   "application/x-www-form-urlencoded",
                                 ) {
                                 Some("URLSearchParams")
+                              } else if with_runtime &&
+                                ct.contains("text/plain") {
+                                body_ct_arg = Some(
+                                  "\"text/plain; charset=utf-8\"",
+                                )
+                                Some("string")
+                              } else if with_runtime && !ct.is_empty() {
+                                let mut first_ct = "application/octet-stream"
+                                let mut picked_ct = false
+                                ct.each((k, _v) => {
+                                  if !picked_ct {
+                                    first_ct = k
+                                    picked_ct = true
+                                  }
+                                })
+                                body_ct_arg = Some(
+                                  "\"\{escape_mbt_string(first_ct)}\"",
+                                )
+                                Some("Blob | ArrayBuffer | ArrayBufferView")
                               } else {
                                 None
                               }
@@ -371,10 +420,11 @@ pub fn generate_eden_ts(
                     _ => None
                   }
 
-                  // Determine response kind (void / json / sse / ndjson)
+                  // Determine response kind (void / json / sse / ndjson / raw binary)
                   let mut is_sse = false
                   let mut is_ndjson = false
                   let mut is_void = false
+                  let mut is_raw = false
                   let mut resp_ts = "unknown"
                   match op.get("responses") {
                     Some(Object(resps)) => {
@@ -416,11 +466,20 @@ pub fn generate_eden_ts(
                                     _ =>
                                       match ct.get("application/json") {
                                         Some(Object(aj)) =>
-                                          resp_ts = match aj.get("schema") {
-                                            Some(s) => oa_schema_to_ts(s)
-                                            None => "unknown"
+                                          match aj.get("schema") {
+                                            Some(Object(sm)) if sm.get("format") ==
+                                              Some(Json::string("binary")) =>
+                                              is_raw = true
+                                            Some(s) =>
+                                              resp_ts = oa_schema_to_ts(s)
+                                            None => resp_ts = "unknown"
                                           }
-                                        _ => is_void = true
+                                        _ =>
+                                          if ct.is_empty() {
+                                            is_void = true
+                                          } else {
+                                            is_raw = true
+                                          }
                                       }
                                   }
                               }
@@ -490,22 +549,59 @@ pub fn generate_eden_ts(
                     Some(_) => "input.body"
                     None => "undefined"
                   }
+                  let req_raw_call = match body_ct_arg {
+                    Some(ct_lit) =>
+                      "requestRaw(\"\{meth_upper}\", \{path_expr}, \{q_arg}, \{b_arg}, requestOptions, \{ct_lit})"
+                    None =>
+                      "requestRaw(\"\{meth_upper}\", \{path_expr}, \{q_arg}, \{b_arg}, requestOptions)"
+                  }
 
                   if is_sse {
                     sb.write_string(
-                      "    async *\{mname}(\{sig_arg}): AsyncGenerator<\{resp_ts}> {\n      const resp = await requestRaw(\"\{meth_upper}\", \{path_expr}, \{q_arg}, \{b_arg}, requestOptions);\n      yield* parseSseStream<\{resp_ts}>(resp);\n    },\n",
+                      "    async *\{mname}(\{sig_arg}): AsyncGenerator<\{resp_ts}> {\n      const resp = await \{req_raw_call};\n      yield* parseSseStream<\{resp_ts}>(resp);\n    },\n",
                     )
+                    if with_runtime {
+                      safe_methods.push(
+                        "      async \{mname}(\{sig_arg}): Promise<ApiResult<AsyncGenerator<\{resp_ts}>>> {\n        try {\n          const resp = await \{req_raw_call};\n          return { ok: true, status: resp.status, data: parseSseStream<\{resp_ts}>(resp) };\n        } catch (err) {\n          return toApiError(err);\n        }\n      },\n",
+                      )
+                    }
                   } else if is_ndjson {
                     sb.write_string(
-                      "    async *\{mname}(\{sig_arg}): AsyncGenerator<\{resp_ts}> {\n      const resp = await requestRaw(\"\{meth_upper}\", \{path_expr}, \{q_arg}, \{b_arg}, requestOptions);\n      yield* parseNdjsonStream<\{resp_ts}>(resp);\n    },\n",
+                      "    async *\{mname}(\{sig_arg}): AsyncGenerator<\{resp_ts}> {\n      const resp = await \{req_raw_call};\n      yield* parseNdjsonStream<\{resp_ts}>(resp);\n    },\n",
                     )
+                    if with_runtime {
+                      safe_methods.push(
+                        "      async \{mname}(\{sig_arg}): Promise<ApiResult<AsyncGenerator<\{resp_ts}>>> {\n        try {\n          const resp = await \{req_raw_call};\n          return { ok: true, status: resp.status, data: parseNdjsonStream<\{resp_ts}>(resp) };\n        } catch (err) {\n          return toApiError(err);\n        }\n      },\n",
+                      )
+                    }
                   } else if is_void {
                     sb.write_string(
-                      "    async \{mname}(\{sig_arg}): Promise<void> {\n      await requestRaw(\"\{meth_upper}\", \{path_expr}, \{q_arg}, \{b_arg}, requestOptions);\n    },\n",
+                      "    async \{mname}(\{sig_arg}): Promise<void> {\n      await \{req_raw_call};\n    },\n",
+                    )
+                    if with_runtime {
+                      safe_methods.push(
+                        "      async \{mname}(\{sig_arg}): Promise<ApiResult<void>> {\n        try {\n          const resp = await \{req_raw_call};\n          return { ok: true, status: resp.status, data: undefined };\n        } catch (err) {\n          return toApiError(err);\n        }\n      },\n",
+                      )
+                    }
+                  } else if is_raw {
+                    sb.write_string(
+                      "    async \{mname}(\{sig_arg}): Promise<Response> {\n      return \{req_raw_call};\n    },\n",
+                    )
+                    if with_runtime {
+                      safe_methods.push(
+                        "      async \{mname}(\{sig_arg}): Promise<ApiResult<Response>> {\n        try {\n          const resp = await \{req_raw_call};\n          return { ok: true, status: resp.status, data: resp };\n        } catch (err) {\n          return toApiError(err);\n        }\n      },\n",
+                      )
+                    }
+                  } else if with_runtime {
+                    sb.write_string(
+                      "    async \{mname}(\{sig_arg}): Promise<\{resp_ts}> {\n      const resp = await \{req_raw_call};\n      return readJsonOrThrow<\{resp_ts}>(resp);\n    },\n",
+                    )
+                    safe_methods.push(
+                      "      async \{mname}(\{sig_arg}): Promise<ApiResult<\{resp_ts}>> {\n        try {\n          const resp = await \{req_raw_call};\n          return { ok: true, status: resp.status, data: await readJsonOrThrow<\{resp_ts}>(resp) };\n        } catch (err) {\n          return toApiError(err);\n        }\n      },\n",
                     )
                   } else {
                     sb.write_string(
-                      "    async \{mname}(\{sig_arg}): Promise<\{resp_ts}> {\n      const resp = await requestRaw(\"\{meth_upper}\", \{path_expr}, \{q_arg}, \{b_arg}, requestOptions);\n      return (await resp.json()) as \{resp_ts};\n    },\n",
+                      "    async \{mname}(\{sig_arg}): Promise<\{resp_ts}> {\n      const resp = await \{req_raw_call};\n      return (await resp.json()) as \{resp_ts};\n    },\n",
                     )
                   }
                 }
@@ -516,6 +612,13 @@ pub fn generate_eden_ts(
         }
       })
     _ => ()
+  }
+  if with_runtime {
+    sb.write_string("    safe: {\n")
+    for sm in safe_methods {
+      sb.write_string(sm)
+    }
+    sb.write_string("    },\n")
   }
   sb.write_string("  };\n}\n")
   if with_runtime {

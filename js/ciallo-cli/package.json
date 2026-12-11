@@ -1,0 +1,44 @@
+{
+  "name": "@unmbt/ciallo-cli",
+  "version": "0.5.0",
+  "description": "Cross-platform fullstack codegen and multi-target build orchestrator CLI for unmbt/ciallo",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "ciallo": "dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "keywords": [
+    "ciallo",
+    "moonbit",
+    "cli",
+    "fullstack",
+    "codegen",
+    "ssr",
+    "cloudflare-workers"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/unmbt/ciallo.git",
+    "directory": "js/ciallo-cli"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test test/*.test.mjs"
+  }
+}

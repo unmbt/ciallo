@@ -246,6 +246,11 @@ pub(all) struct CsrfOptions {
   allow_multipart_form_field : Bool
   /// Hard upper bound in bytes when `allow_multipart_form_field=true` (default `65536` / 64 KiB).
   max_multipart_csrf_bytes : Int64
+  /// Whether cookies issued by `ensure_csrf` / `rotate_csrf` set the `Secure` attribute (default `false`;
+  /// automatically forced `true` for RFC 6265bis `__Host-` / `__Secure-` cookie names).
+  cookie_secure : Bool
+  /// `SameSite` attribute for cookies issued by `ensure_csrf` / `rotate_csrf` (default `Lax`).
+  cookie_same_site : @http.SameSite
 }
 
 ///|
@@ -261,6 +266,8 @@ pub fn CsrfOptions::CsrfOptions(
   use_fetch_metadata~ : Bool = true,
   allow_multipart_form_field~ : Bool = false,
   max_multipart_csrf_bytes~ : Int64 = 65536L,
+  cookie_secure~ : Bool = false,
+  cookie_same_site~ : @http.SameSite = @http.SameSite::Lax,
 ) -> CsrfOptions {
   {
     cookie_name,
@@ -278,6 +285,8 @@ pub fn CsrfOptions::CsrfOptions(
     } else {
       65536L
     },
+    cookie_secure,
+    cookie_same_site,
   }
 }
 
@@ -478,6 +487,136 @@ async fn extract_csrf_form_field(
 }
 
 ///|
+/// Request-accessible CSRF token issuer registered automatically by `CsrfBundle::install`.
+pub struct CsrfIssuer {
+  priv options : CsrfOptions
+}
+
+///|
+/// Provider key under which `CsrfBundle` registers its `CsrfIssuer`.
+pub let csrf_issuer_key : @runtime.ContextKey[CsrfIssuer] = @runtime.ContextKey::ContextKey(
+  "ciallo.security.csrf_issuer",
+  missing_status=500,
+  missing_detail="CsrfBundle is not installed",
+)
+
+///|
+let issued_csrf_local_key : @runtime.ContextKey[(String, String)] = @runtime.ContextKey::ContextKey(
+  "ciallo.security.csrf_issued_local",
+  missing_status=500,
+)
+
+///|
+fn resolve_csrf_session_id(ctx : @core.Context, opts : CsrfOptions) -> String {
+  if opts.bind_session {
+    match ctx.get(session_key) {
+      Some(sess) => sess.peek_id().unwrap_or("")
+      None =>
+        match opts.session_cookie_name {
+          Some(sc) => ctx.cookie(sc).unwrap_or("")
+          None => ""
+        }
+    }
+  } else {
+    match opts.session_cookie_name {
+      Some(sc) =>
+        match ctx.get(session_key) {
+          Some(sess) => sess.peek_id().unwrap_or("")
+          None => ctx.cookie(sc).unwrap_or("")
+        }
+      None => ""
+    }
+  }
+}
+
+///|
+fn effective_csrf_cookie_secure(opts : CsrfOptions) -> Bool {
+  let lower = opts.cookie_name.to_lower()
+  opts.cookie_secure ||
+  lower.has_prefix("__host-") ||
+  lower.has_prefix("__secure-") ||
+  opts.cookie_same_site == @http.SameSite::None
+}
+
+///|
+/// Ensures the current request has a valid CSRF cookie (reusing a valid existing cookie when
+/// `force_rotate=false`) and returns the token value for client headers or forms.
+/// Requires `CsrfBundle` to be installed on the host `App`; raises `500` otherwise.
+pub fn ensure_csrf(
+  ctx : @core.Context,
+  force_rotate~ : Bool = false,
+) -> String raise @core.HttpError {
+  let issuer = match ctx.get_state(csrf_issuer_key) {
+    Some(i) => i
+    None =>
+      raise @core.HttpError::internal(
+        "CsrfBundle is not installed (missing csrf_issuer_key provider)",
+      )
+  }
+  let opts = issuer.options
+  let sid = resolve_csrf_session_id(ctx, opts)
+  if !force_rotate {
+    match ctx.get(issued_csrf_local_key) {
+      Some((cached_tok, cached_sid)) if !cached_tok.is_empty() &&
+        cached_sid == sid => return cached_tok
+      _ => ()
+    }
+    match ctx.cookie(opts.cookie_name) {
+      Some(existing) if !existing.is_empty() =>
+        match opts.secret {
+          Some(sec) =>
+            if verify_signed_csrf_token(
+                existing[:],
+                secret=sec[:],
+                session_id=sid,
+              ) {
+              return existing
+            }
+          None => return existing
+        }
+      _ => ()
+    }
+  }
+  let raw_nonce = security_random_bytes(16) catch {
+    err =>
+      raise @core.HttpError::internal(
+        "failed to generate CSRF nonce: \{Repr(err)}",
+      )
+  }
+  let nonce = @crypto.base64url_encode(raw_nonce[:])
+  let token = match opts.secret {
+    Some(sec) => issue_csrf_token(secret=sec[:], nonce~, session_id=sid)
+    None => nonce
+  }
+  let secure = effective_csrf_cookie_secure(opts)
+  let cookie = @http.Cookie::Cookie(
+    opts.cookie_name,
+    token,
+    options=@http.CookieOptions::CookieOptions(
+      path="/",
+      http_only=false,
+      secure~,
+      same_site=opts.cookie_same_site,
+    ),
+  )
+  if cookie.to_set_cookie_header().is_empty() {
+    raise @core.HttpError::internal(
+      "invalid CSRF cookie configuration for '\{opts.cookie_name}'",
+    )
+  }
+  ctx.set_cookie(cookie)
+  ctx.set(issued_csrf_local_key, (token, sid))
+  token
+}
+
+///|
+/// Unconditionally mints a fresh CSRF token bound to the current session ID and writes
+/// a new `Set-Cookie` header (use after `sess.regenerate()` on login/register).
+pub fn rotate_csrf(ctx : @core.Context) -> String raise @core.HttpError {
+  ensure_csrf(ctx, force_rotate=true)
+}
+
+///|
 /// Modern two-layer CSRF protection bundle:
 /// 1. Fetch Metadata (`Sec-Fetch-Site` + `Origin`) guard for SSR-friendly progressive `<form method="POST">`
 ///    with deduplicated `Vary: Sec-Fetch-Site`.
@@ -502,6 +641,23 @@ pub impl @core.CapabilityBundle for CsrfBundle with fn meta(_self) -> @core.Plug
 ///|
 pub impl @core.CapabilityBundle for CsrfBundle with fn install(self, app) -> Unit raise @core.AppBuildError {
   let opts = self.options
+  let probe = @http.Cookie::Cookie(
+    opts.cookie_name,
+    "probe",
+    options=@http.CookieOptions::CookieOptions(
+      path="/",
+      http_only=false,
+      secure=effective_csrf_cookie_secure(opts),
+      same_site=opts.cookie_same_site,
+    ),
+  )
+  if probe.to_set_cookie_header().is_empty() {
+    raise @core.AppBuildError::InvalidGuardConfig(
+      reason="CsrfBundle cookie_name '\{opts.cookie_name}' violates RFC 6265bis cookie rules",
+      loc=None,
+    )
+  }
+  ignore(app.provide(csrf_issuer_key, { options: opts, }, allow_override=true))
   ignore(
     app.on_before_handle(scope=@core.Scope::Global, ctx => {
       let meth = ctx.request().meth
@@ -594,25 +750,7 @@ pub impl @core.CapabilityBundle for CsrfBundle with fn install(self, app) -> Uni
           }
           match opts.secret {
             Some(sec) => {
-              let sid = if opts.bind_session {
-                match ctx.get(session_key) {
-                  Some(sess) => sess.peek_id().unwrap_or("")
-                  None =>
-                    match opts.session_cookie_name {
-                      Some(sc) => ctx.cookie(sc).unwrap_or("")
-                      None => ""
-                    }
-                }
-              } else {
-                match opts.session_cookie_name {
-                  Some(sc) =>
-                    match ctx.get(session_key) {
-                      Some(sess) => sess.peek_id().unwrap_or("")
-                      None => ctx.cookie(sc).unwrap_or("")
-                    }
-                  None => ""
-                }
-              }
+              let sid = resolve_csrf_session_id(ctx, opts)
               if !verify_signed_csrf_token(
                   c_tok[:],
                   secret=sec[:],

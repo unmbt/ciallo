@@ -165,3 +165,319 @@ async test "Session _sid stays stable across updates, rotates on regenerate(), a
   assert_eq(r6.cookies.length(), 0)
   assert_false(r6.headers.has("set-cookie"))
 }
+
+///|
+test "derive_session_key normalizes arbitrary secrets to 32 bytes and host_cookie_name is idempotent" {
+  let exact = Bytes::make(32, b'\x5A')
+  let k_exact = @ciallo_security.derive_session_key(exact[:])
+  assert_eq(k_exact.expose(), exact)
+
+  let short = b"dev-secret"
+  let k_short = @ciallo_security.derive_session_key(short[:])
+  assert_eq(k_short.expose().length(), 32)
+  assert_eq(k_short.expose(), @crypto.sha256(short[:]))
+
+  let long = Bytes::make(64, b'\x7F')
+  let k_long = @ciallo_security.derive_session_key(long[:])
+  assert_eq(k_long.expose().length(), 32)
+  assert_eq(k_long.expose(), @crypto.sha256(long[:]))
+
+  assert_eq(
+    @ciallo_security.host_cookie_name("session", secure=true),
+    "__Host-session",
+  )
+  assert_eq(
+    @ciallo_security.host_cookie_name("__Host-session", secure=true),
+    "__Host-session",
+  )
+  assert_eq(
+    @ciallo_security.host_cookie_name("session", secure=false),
+    "session",
+  )
+  assert_eq(
+    @ciallo_security.host_cookie_name("__Host-session", secure=false),
+    "__Host-session",
+  )
+  assert_eq(
+    @ciallo_security.host_cookie_name("__host-session", secure=true),
+    "__host-session",
+  )
+}
+
+///|
+async test "CsrfBundle works regardless of SessionBundle registration order and validates cookie name at build time" {
+  let entropy_seq : Ref[Int32] = { val: 10, }
+  @ciallo_security.set_wasm_entropy_source(len => {
+    let n = entropy_seq.val
+    entropy_seq.val = n + 1
+    Bytes::make(len, (n % 251 + 1).to_byte())
+  })
+  // Build-time rejection of invalid cookie name
+  let mut bad_cfg_rejected = false
+  let _ = @core.App::App().use_bundle(
+    @ciallo_security.CsrfBundle::CsrfBundle(
+      options=@ciallo_security.CsrfOptions::CsrfOptions(cookie_name="bad;name"),
+    ),
+  ) catch {
+    @core.AppBuildError::InvalidGuardConfig(..) => {
+      bad_cfg_rejected = true
+      @core.App::App()
+    }
+    err => raise err
+  }
+  assert_true(bad_cfg_rejected)
+
+  // CsrfBundle installed BEFORE SessionBundle must still bind to session `_sid`
+  let sess_key = @ciallo_security.derive_session_key(b"order-test-secret"[:])
+  let csrf_secret = b"csrf-order-secret-32-bytes-long!"
+  let clock = @runtime.FixedClock::FixedClock(start_micros=3_000_000_000L)
+  let nonce_seq : Ref[Int32] = { val: 1, }
+  let sid_seq : Ref[Int32] = { val: 1, }
+  let app = @core.App::App()
+    .use_bundle(
+      @ciallo_security.CsrfBundle::CsrfBundle(
+        options=@ciallo_security.CsrfOptions::CsrfOptions(
+          cookie_name="__host-csrf",
+          secret=csrf_secret,
+          bind_session=true,
+          cookie_secure=false,
+        ),
+      ),
+    )
+    .use_bundle(
+      @ciallo_security.SessionBundle::SessionBundle(
+        options=@ciallo_security.SessionOptions::SessionOptions(
+          keys=[sess_key],
+          cookie_name="sess",
+          cookie_options=@http.CookieOptions::CookieOptions(
+            path="/",
+            http_only=true,
+            secure=false,
+            same_site=@http.SameSite::Lax,
+          ),
+          clock~,
+          nonce_generator=() => {
+            let n = nonce_seq.val
+            nonce_seq.val = n + 1
+            Bytes::make(12, n.to_byte())
+          },
+          id_generator=() => {
+            let n = sid_seq.val
+            sid_seq.val = n + 1
+            Bytes::make(16, n.to_byte())
+          },
+        ),
+      ),
+    )
+    .get("/init", ctx => {
+      let sess = ctx.require(@ciallo_security.session_key)
+      sess.set_string("uid", "u1")
+      let tok = @ciallo_security.rotate_csrf(ctx)
+      ctx.text_response(tok)
+    })
+    .post("/act", ctx => ctx.text_response("ok"))
+
+  let r1 = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="http://localhost/init"),
+  )
+  assert_eq(r1.status, 200)
+  let tok = r1.body.read_all_text()
+  let mut sess_cookie = ""
+  let mut csrf_secure = false
+  for c in r1.cookies {
+    if c.name == "sess" {
+      sess_cookie = c.value
+    } else if c.name == "__host-csrf" {
+      csrf_secure = c.secure
+    }
+  }
+  assert_false(sess_cookie.is_empty())
+  assert_true(csrf_secure)
+
+  // Authenticated POST with matching session-bound CSRF succeeds even when CsrfBundle was registered first
+  let r_ok = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/act",
+      headers=@http.Headers::Headers(entries=[
+        ("cookie", "sess=\{sess_cookie}; __host-csrf=\{tok}"),
+        ("x-csrf-token", tok),
+      ]),
+    ),
+  )
+  assert_eq(r_ok.status, 200)
+
+  // Anonymous CSRF token MUST be rejected for authenticated session
+  let anon_tok = @ciallo_security.issue_csrf_token(
+    secret=csrf_secret[:],
+    nonce="anon-nonce",
+    session_id="",
+  )
+  let r_bad = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/act",
+      headers=@http.Headers::Headers(entries=[
+        ("cookie", "sess=\{sess_cookie}; __host-csrf=\{anon_tok}"),
+        ("x-csrf-token", anon_tok),
+      ]),
+    ),
+  )
+  assert_eq(r_bad.status, 403)
+}
+
+///|
+async test "ensure_csrf and rotate_csrf manage anonymous issuance, idempotent reuse, session rotation, and missing bundle 500" {
+  let entropy_seq : Ref[Int32] = { val: 1, }
+  @ciallo_security.set_wasm_entropy_source(len => {
+    let n = entropy_seq.val
+    entropy_seq.val = n + 1
+    Bytes::make(len, (n % 251 + 1).to_byte())
+  })
+
+  // 1. Missing CsrfBundle -> clear 500 Internal Server Error
+  let bare_app = @core.App::App().get("/csrf", ctx => {
+    let tok = @ciallo_security.ensure_csrf(ctx)
+    ctx.text_response(tok)
+  })
+  let bare_resp = bare_app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="http://localhost/csrf"),
+  )
+  assert_eq(bare_resp.status, 500)
+
+  // 2. Full SessionBundle + CsrfBundle flow
+  let sess_key = @ciallo_security.derive_session_key(b"my-passphrase"[:])
+  let csrf_secret = b"csrf-hmac-secret-key-for-testing"
+  let clock = @runtime.FixedClock::FixedClock(start_micros=2_000_000_000L)
+  let nonce_seq : Ref[Int32] = { val: 1, }
+  let sid_seq : Ref[Int32] = { val: 50, }
+  let app = @core.App::App()
+    .use_bundle(
+      @ciallo_security.SessionBundle::SessionBundle(
+        options=@ciallo_security.SessionOptions::SessionOptions(
+          keys=[sess_key],
+          cookie_name=@ciallo_security.host_cookie_name("session", secure=false),
+          cookie_options=@http.CookieOptions::CookieOptions(
+            path="/",
+            http_only=true,
+            secure=false,
+            same_site=@http.SameSite::Lax,
+          ),
+          clock~,
+          nonce_generator=() => {
+            let n = nonce_seq.val
+            nonce_seq.val = n + 1
+            Bytes::make(12, n.to_byte())
+          },
+          id_generator=() => {
+            let n = sid_seq.val
+            sid_seq.val = n + 1
+            Bytes::make(16, n.to_byte())
+          },
+        ),
+      ),
+    )
+    .use_bundle(
+      @ciallo_security.CsrfBundle::CsrfBundle(
+        options=@ciallo_security.CsrfOptions::CsrfOptions(
+          cookie_name=@ciallo_security.host_cookie_name("csrf", secure=false),
+          secret=csrf_secret,
+          bind_session=true,
+          cookie_secure=false,
+          cookie_same_site=@http.SameSite::Lax,
+        ),
+      ),
+    )
+    .get("/csrf", ctx => {
+      let tok1 = @ciallo_security.ensure_csrf(ctx)
+      let tok2 = @ciallo_security.ensure_csrf(ctx)
+      assert_eq(tok1, tok2)
+      ctx.text_response(tok1)
+    })
+    .post("/login", ctx => {
+      let sess = ctx.require(@ciallo_security.session_key)
+      sess.set_string("uid", "u1")
+      ignore(sess.regenerate())
+      let rotated = @ciallo_security.rotate_csrf(ctx)
+      let same = @ciallo_security.ensure_csrf(ctx)
+      assert_eq(rotated, same)
+      ctx.text_response(rotated)
+    })
+    .post("/action", ctx => ctx.text_response("ok"))
+
+  // Anonymous first call issues cookie
+  let r1 = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="http://localhost/csrf"),
+  )
+  assert_eq(r1.status, 200)
+  let anon_tok = r1.body.read_all_text()
+  assert_false(anon_tok.is_empty())
+  assert_eq(r1.cookies.length(), 1)
+  assert_eq(r1.cookies[0].name, "csrf")
+  assert_eq(r1.cookies[0].value, anon_tok)
+
+  // Second anonymous call with valid cookie reuses token without re-issuing Set-Cookie
+  let r2 = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="http://localhost/csrf",
+      headers=@http.Headers::Headers(entries=[("cookie", "csrf=\{anon_tok}")]),
+    ),
+  )
+  assert_eq(r2.status, 200)
+  assert_eq(r2.body.read_all_text(), anon_tok)
+  assert_eq(r2.cookies.length(), 0)
+
+  // Login using anonymous CSRF token regenerates session and rotates CSRF token
+  let r_login = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/login",
+      headers=@http.Headers::Headers(entries=[
+        ("cookie", "csrf=\{anon_tok}"),
+        ("x-csrf-token", anon_tok),
+      ]),
+    ),
+  )
+  assert_eq(r_login.status, 200)
+  let auth_tok = r_login.body.read_all_text()
+  assert_true(auth_tok != anon_tok)
+  let mut sess_val = ""
+  let mut csrf_cookie_val = ""
+  for c in r_login.cookies {
+    if c.name == "session" {
+      sess_val = c.value
+    } else if c.name == "csrf" {
+      csrf_cookie_val = c.value
+    }
+  }
+  assert_false(sess_val.is_empty())
+  assert_eq(csrf_cookie_val, auth_tok)
+
+  // Old anonymous token MUST be rejected after session regeneration
+  let r_stale = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/action",
+      headers=@http.Headers::Headers(entries=[
+        ("cookie", "session=\{sess_val}; csrf=\{anon_tok}"),
+        ("x-csrf-token", anon_tok),
+      ]),
+    ),
+  )
+  assert_eq(r_stale.status, 403)
+
+  // Rotated token bound to new session succeeds
+  let r_ok = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/action",
+      headers=@http.Headers::Headers(entries=[
+        ("cookie", "session=\{sess_val}; csrf=\{auth_tok}"),
+        ("x-csrf-token", auth_tok),
+      ]),
+    ),
+  )
+  assert_eq(r_ok.status, 200)
+  assert_eq(r_ok.body.read_all_text(), "ok")
+}

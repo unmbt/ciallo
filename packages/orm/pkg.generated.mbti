@@ -54,6 +54,10 @@ pub fn in_subquery(@ast.Expr, @ast.SelectAst) -> @ast.Expr
 #callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor] insert_many_exec(E, table~ : String, columns~ : Array[String], rows~ : Array[Array[@unmbt/ciallo-orm/schema.SqlValue]], batch_size? : Int32, tenant_col? : String, on_conflict? : @ast.OnConflict, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
 
+pub fn[T : @unmbt/ciallo-orm/schema.ToSqlValue] named_in_chunks(Array[T], max_bind_params~ : Int32, reserve? : Int32, prefix? : String, start_index? : Int32) -> Array[(String, Array[(String, @unmbt/ciallo-orm/schema.SqlValue)])]
+
+pub fn[T : @unmbt/ciallo-orm/schema.ToSqlValue] named_in_params(prefix? : String, Array[T], start_index? : Int32) -> (String, Array[(String, @unmbt/ciallo-orm/schema.SqlValue)])
+
 pub fn not_exists(@ast.SelectAst) -> @ast.Expr
 
 pub fn not_in_subquery(@ast.Expr, @ast.SelectAst) -> @ast.Expr
@@ -83,6 +87,8 @@ pub fn[A, B, C] select3(@ast.Projection[A], @ast.Projection[B], @ast.Projection[
 pub fn sql_placeholders(Int32, dialect? : @dialect.DialectKind, start_index? : Int32) -> String
 
 pub fn[Table] sum_i64(@ast.Col[Table, Int64]) -> @ast.Projection[Int64?]
+
+pub fn[T : @unmbt/ciallo-orm/schema.ToSqlValue] to_sql_values(Array[T]) -> Array[@unmbt/ciallo-orm/schema.SqlValue]
 
 pub fn window_expr(func~ : @ast.WindowFunc, partition_by? : Array[@ast.Expr], order_by? : Array[@ast.OrderBy]) -> @ast.Expr
 

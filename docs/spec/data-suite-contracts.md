@@ -1086,3 +1086,37 @@ declare pub fn[E] D1Driver::from_env(
 /// SqliteConfig 新增 create_parent_dirs~ : Bool = true（非内存、非只读文件库自动递归建父目录）
 declare pub fn sqlite_parent_dir(path : String) -> String?
 ```
+
+### 6.5 `v0.5` Round 2 数据套件 DX 增补（`orm/query` / `migrate`）
+
+```moonbit
+// --- unmbt/ciallo-orm/query (re-exported by unmbt/ciallo-orm, -all+native+js+wasm) ---
+/// 类型安全值数组转换为 Array[SqlValue]
+declare pub fn[T : @schema.ToSqlValue] to_sql_values(
+  values : Array[T],
+) -> Array[@schema.SqlValue]
+
+/// 为 raw_query / raw_exec 展开命名 IN (...) 占位符与参数列表（自动清洗非法前缀，兼容 SQLite `?` 与 Postgres `$N`）
+declare pub fn[T : @schema.ToSqlValue] named_in_params(
+  prefix~ : String = "in_",
+  values : Array[T],
+  start_index~ : Int32 = 1,
+) -> (String, Array[(String, @schema.SqlValue)])
+
+/// 单次遍历按 max_bind_params - reserve 分片并生成每批命名 IN (...) 占位符与参数数组
+declare pub fn[T : @schema.ToSqlValue] named_in_chunks(
+  items : Array[T],
+  max_bind_params~ : Int32,
+  reserve~ : Int32 = 0,
+  prefix~ : String = "in_",
+  start_index~ : Int32 = 1,
+) -> Array[(String, Array[(String, @schema.SqlValue)])]
+
+// --- unmbt/ciallo-migrate (packages/migrate, Native + JS conditional target) ---
+/// 一步初始化内存 SQLite（可选套 D1GuardDriver，默认 true）并执行迁移，自动保证连接关闭与取消安全
+declare pub async fn[R] with_memory_migrated_db(
+  migrations : Array[MigrationFile],
+  d1_guard~ : Bool = true,
+  f : async (@orm_query.Db) -> R,
+) -> R
+```

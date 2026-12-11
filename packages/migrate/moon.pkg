@@ -9,8 +9,30 @@ import {
   "unmbt/ciallo-orm/driver",
 }
 
+#cfg(target = "native")
+import {
+  "unmbt/ciallo-driver-sqlite" @sqlite,
+  "unmbt/ciallo-orm/query" @orm_query,
+  "unmbt/ciallo-orm/testing" @orm_testing,
+}
+
+#cfg(target = "js")
+import {
+  "unmbt/ciallo-driver-sqlite" @sqlite,
+  "unmbt/ciallo-orm/query" @orm_query,
+  "unmbt/ciallo-orm/testing" @orm_testing,
+}
+
 import {
   "unmbt/ciallo-migrate" @migrate,
 } for "test"
 
 supported_targets = "-all+native+js+wasm"
+
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/async" ],
+  targets: {
+    "test_db.mbt": [ "native", "js" ],
+    "test_db_test.mbt": [ "native", "js" ],
+  },
+)

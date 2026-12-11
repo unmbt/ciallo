@@ -381,3 +381,101 @@ async test "ORM review regressions: dialect empty conflict/set_columns, row leng
   assert_true(last_sql.contains("ORDER BY \"events\".\"score\" DESC"))
   assert_false(last_sql.contains("\"name\" ASC"))
 }
+
+///|
+test "TASK-04: to_sql_values, named_in_params, and named_in_chunks work with expand_named_sql across dialects" {
+  // 1. to_sql_values across String, Int32, Int64
+  let s_vals = @query.to_sql_values(["a", "b"])
+  assert_eq(s_vals, [@schema.SqlValue::Text("a"), @schema.SqlValue::Text("b")])
+  let i32_vals = @query.to_sql_values([1, 2])
+  assert_eq(i32_vals, [@schema.SqlValue::Int32(1), @schema.SqlValue::Int32(2)])
+  let i64_vals = @query.to_sql_values([10L, 20L])
+  assert_eq(i64_vals, [
+    @schema.SqlValue::Int64(10L),
+    @schema.SqlValue::Int64(20L),
+  ])
+
+  // 2. Empty input returns ("", []) and []
+  let empty_str : Array[String] = []
+  let (empty_ph, empty_params) = @query.named_in_params(empty_str)
+  assert_eq(empty_ph, "")
+  assert_eq(empty_params.length(), 0)
+  assert_eq(@query.named_in_chunks(empty_str, max_bind_params=100).length(), 0)
+
+  // 3. Default prefix, custom prefix/start_index, invalid prefix sanitization
+  let (ph1, params1) = @query.named_in_params(["t1", "t2", "t3"])
+  assert_eq(ph1, ":in_1, :in_2, :in_3")
+  assert_eq(params1, [
+    ("in_1", @schema.SqlValue::Text("t1")),
+    ("in_2", @schema.SqlValue::Text("t2")),
+    ("in_3", @schema.SqlValue::Text("t3")),
+  ])
+
+  let (ph2, params2) = @query.named_in_params(
+    prefix="p",
+    [100L, 200L],
+    start_index=3,
+  )
+  assert_eq(ph2, ":p3, :p4")
+  assert_eq(params2, [
+    ("p3", @schema.SqlValue::Int64(100L)),
+    ("p4", @schema.SqlValue::Int64(200L)),
+  ])
+
+  // Invalid prefix (empty / leading digit / hyphen) sanitized to valid SQL named param
+  let (ph_empty_pref, _) = @query.named_in_params(prefix="", [7])
+  assert_eq(ph_empty_pref, ":in_1")
+  let (ph_digit_pref, _) = @query.named_in_params(prefix="1bad-x", [7])
+  assert_eq(ph_digit_pref, ":in_1bad_x1")
+
+  // 4. expand_named_sql integration (SQLite `?` and Postgres `$N`)
+  let all_params : Array[(String, @schema.SqlValue)] = [
+    ("uid", @schema.SqlValue::Text("u1")),
+  ]
+  for p in params1 {
+    all_params.push(p)
+  }
+  let sql = "SELECT id FROM tasks WHERE user_id = :uid AND id IN (\{ph1})"
+  let sqlite_compiled = @query.expand_named_sql(
+    @dialect.DialectKind::Sqlite,
+    sql,
+    all_params,
+  )
+  assert_eq(
+    sqlite_compiled.sql,
+    "SELECT id FROM tasks WHERE user_id = ? AND id IN (?, ?, ?)",
+  )
+  assert_eq(sqlite_compiled.params.length(), 4)
+  let pg_compiled = @query.expand_named_sql(
+    @dialect.DialectKind::Postgres,
+    sql,
+    all_params,
+  )
+  assert_eq(
+    pg_compiled.sql,
+    "SELECT id FROM tasks WHERE user_id = $1 AND id IN ($2, $3, $4)",
+  )
+  assert_eq(pg_compiled.params.length(), 4)
+
+  // 5. named_in_chunks with reserve deduction
+  let chunks = @query.named_in_chunks(
+    [10, 20, 30, 40, 50],
+    max_bind_params=4,
+    reserve=2,
+    prefix="id_",
+    start_index=1,
+  )
+  assert_eq(chunks.length(), 3)
+  assert_eq(chunks[0].0, ":id_1, :id_2")
+  assert_eq(chunks[0].1, [
+    ("id_1", @schema.SqlValue::Int32(10)),
+    ("id_2", @schema.SqlValue::Int32(20)),
+  ])
+  assert_eq(chunks[1].0, ":id_1, :id_2")
+  assert_eq(chunks[1].1, [
+    ("id_1", @schema.SqlValue::Int32(30)),
+    ("id_2", @schema.SqlValue::Int32(40)),
+  ])
+  assert_eq(chunks[2].0, ":id_1")
+  assert_eq(chunks[2].1, [("id_1", @schema.SqlValue::Int32(50))])
+}

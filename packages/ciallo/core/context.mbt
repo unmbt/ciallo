@@ -341,6 +341,20 @@ pub fn Context::param(self : Context, name : StringView) -> String? {
 }
 
 ///|
+/// Extracts a required non-empty path parameter or raises `400 Bad Request`.
+#callsite(autofill(loc))
+pub fn Context::require_param(
+  self : Context,
+  name : StringView,
+  loc~ : SourceLoc,
+) -> String raise HttpError {
+  match self.param(name) {
+    Some(v) if !v.is_empty() => v
+    _ => raise HttpError::bad_request("missing path param '\{name}'", loc~)
+  }
+}
+
+///|
 pub fn Context::queries(
   self : Context,
 ) -> Map[String, Array[String]] raise HttpError {
@@ -555,6 +569,149 @@ pub fn Context::multipart_reader(
   }
   self.on_cleanup(() => reader.close())
   reader
+}
+
+///|
+/// Single uploaded file extracted from a `multipart/form-data` request.
+#derive(Eq, Debug)
+pub(all) struct UploadedFile {
+  field_name : String
+  file_name : String
+  content_type : String
+  data : Bytes
+}
+
+///|
+fn attach_loc(err : HttpError, loc : SourceLoc) -> HttpError {
+  match err {
+    HttpError::BadRequest(m, ..) => HttpError::BadRequest(m, loc=Some(loc))
+    HttpError::Unauthorized(m, ..) => HttpError::Unauthorized(m, loc=Some(loc))
+    HttpError::Forbidden(m, ..) => HttpError::Forbidden(m, loc=Some(loc))
+    HttpError::NotFound(m, ..) => HttpError::NotFound(m, loc=Some(loc))
+    HttpError::MethodNotAllowed(a, ..) =>
+      HttpError::MethodNotAllowed(a, loc=Some(loc))
+    HttpError::PayloadTooLarge(l, ..) =>
+      HttpError::PayloadTooLarge(l, loc=Some(loc))
+    HttpError::UnsupportedMediaType(m, ..) =>
+      HttpError::UnsupportedMediaType(m, loc=Some(loc))
+    HttpError::UnprocessableEntity(i, ..) =>
+      HttpError::UnprocessableEntity(i, loc=Some(loc))
+    HttpError::TooManyRequests(m, ..) =>
+      HttpError::TooManyRequests(m, loc=Some(loc))
+    HttpError::InternalError(m, ..) =>
+      HttpError::InternalError(m, loc=Some(loc))
+    HttpError::Custom(status~, code~, message~, extensions~, ..) =>
+      HttpError::Custom(status~, code~, message~, extensions~, loc=Some(loc))
+  }
+}
+
+///|
+fn map_upload_stream_error(
+  err : Error,
+  max_bytes : Int64,
+  loc : SourceLoc,
+) -> HttpError {
+  match err {
+    HttpError::UnsupportedMediaType(m, ..) =>
+      HttpError::BadRequest(m, loc=Some(loc))
+    @http.StreamError::PayloadTooLarge(_) =>
+      HttpError::PayloadTooLarge(max_bytes, loc=Some(loc))
+    @http.StreamError::StreamReadError(m) =>
+      HttpError::BadRequest("invalid multipart upload: \{m}", loc=Some(loc))
+    @http.StreamError::StreamAborted(m) =>
+      HttpError::BadRequest("upload stream aborted: \{m}", loc=Some(loc))
+    other => attach_loc(error_to_http_error(other), loc)
+  }
+}
+
+///|
+/// Streams a `multipart/form-data` request to extract a single uploaded file matching `field`
+/// (or a fallback file part carrying a non-empty filename when `fallback_any_file=true`),
+/// sanitizes its filename, enforces `max_bytes` / `max_parts`, and drains all remaining parts
+/// to prevent connection leaks. An exact `part.name == field` match always takes precedence
+/// over an earlier fallback part.
+#callsite(autofill(loc))
+pub async fn Context::read_uploaded_file(
+  self : Context,
+  field~ : String = "file",
+  fallback_any_file~ : Bool = true,
+  default_file_name~ : String = "upload.bin",
+  max_bytes~ : Int64 = 10_485_760L,
+  max_parts~ : Int32 = 8,
+  loc~ : SourceLoc,
+) -> UploadedFile raise HttpError {
+  let eff_max_bytes = if max_bytes < 0L { 0L } else { max_bytes }
+  let eff_max_parts = if max_parts < 1 { 1 } else { max_parts }
+  let limits = @http.MultipartLimits::MultipartLimits(
+    max_parts=eff_max_parts,
+    max_part_bytes=eff_max_bytes,
+  )
+  let reader = self.multipart_reader(limits~) catch {
+    err => raise map_upload_stream_error(err, eff_max_bytes, loc)
+  }
+  defer reader.close()
+  let mut uploaded : UploadedFile? = None
+  let mut uploaded_is_exact = false
+  for ;; {
+    let part = match
+      (reader.next_part() catch {
+        err => raise map_upload_stream_error(err, eff_max_bytes, loc)
+      }) {
+      Some(p) => p
+      None => break
+    }
+    let has_non_empty_filename = match part.filename {
+      Some(raw_f) => !raw_f.trim().is_empty()
+      None => false
+    }
+    let is_exact = part.name == field
+    let is_fallback = fallback_any_file && has_non_empty_filename
+    let should_capture = if is_exact {
+      !uploaded_is_exact
+    } else if is_fallback {
+      uploaded is None
+    } else {
+      false
+    }
+    if should_capture {
+      let safe_name = if has_non_empty_filename {
+        match part.safe_filename {
+          Some(sf) if !sf.is_empty() => sf
+          _ =>
+            match part.filename {
+              Some(raw_f) => @http.sanitize_filename(raw_f[:])
+              None => @http.sanitize_filename(default_file_name[:])
+            }
+        }
+      } else {
+        @http.sanitize_filename(default_file_name[:])
+      }
+      let data = part.read_all_bytes(max_bytes=eff_max_bytes) catch {
+        err => raise map_upload_stream_error(err, eff_max_bytes, loc)
+      }
+      uploaded = Some({
+        field_name: part.name,
+        file_name: safe_name,
+        content_type: part.content_type,
+        data,
+      })
+      if is_exact {
+        uploaded_is_exact = true
+      }
+    } else {
+      part.drain() catch {
+        err => raise map_upload_stream_error(err, eff_max_bytes, loc)
+      }
+    }
+  }
+  match uploaded {
+    Some(f) => f
+    None =>
+      raise HttpError::bad_request(
+        "missing uploaded file part '\{field}'",
+        loc~,
+      )
+  }
 }
 
 ///|
@@ -943,6 +1100,148 @@ pub fn Context::text_response(
   status~ : Int32 = 200,
 ) -> @http.Response {
   @http.Response::text(text, status~)
+}
+
+///|
+fn is_safe_header_value(raw : String) -> Bool {
+  if raw.trim().is_empty() {
+    return false
+  }
+  for ch in raw {
+    let c = ch.to_int()
+    if c < 0x20 || c >= 0x7F {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn is_bidi_or_c1_control(c : Int32) -> Bool {
+  (c >= 0x80 && c <= 0x9F) ||
+  c == 0x061C ||
+  c == 0x200E ||
+  c == 0x200F ||
+  (c >= 0x202A && c <= 0x202E) ||
+  (c >= 0x2066 && c <= 0x2069)
+}
+
+///|
+fn strip_unsafe_unicode_filename(s : String) -> String {
+  let sb = StringBuilder()
+  for ch in s {
+    let c = ch.to_int()
+    if c < 0x20 || c == 0x7F || is_bidi_or_c1_control(c) {
+      continue
+    }
+    sb.write_char(ch)
+  }
+  let cleaned = sb.to_string().trim().to_owned()
+  if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+    "upload"
+  } else {
+    cleaned
+  }
+}
+
+///|
+fn ascii_fallback_filename(s : String) -> (String, Bool) {
+  let sb = StringBuilder()
+  let mut has_non_ascii = false
+  for ch in s {
+    let c = ch.to_int()
+    if c < 0x20 || c >= 0x7F {
+      has_non_ascii = true
+      sb.write_char('_')
+    } else if ch == '"' || ch == '\\' || ch == ';' {
+      sb.write_char('_')
+    } else {
+      sb.write_char(ch)
+    }
+  }
+  let cleaned = sb.to_string().trim().to_owned()
+  let fallback = if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+    "upload"
+  } else {
+    cleaned
+  }
+  (fallback, has_non_ascii)
+}
+
+///|
+fn hex_upper_nibble(n : Int32) -> Char {
+  if n < 10 {
+    (48 + n).unsafe_to_char()
+  } else {
+    (55 + n).unsafe_to_char()
+  }
+}
+
+///|
+fn rfc5987_encode_utf8(s : String) -> String {
+  let bytes = @utf8.encode(s)
+  let sb = StringBuilder()
+  for b in bytes {
+    let v = b.to_int()
+    let is_attr_char = (v >= 0x41 && v <= 0x5A) ||
+      (v >= 0x61 && v <= 0x7A) ||
+      (v >= 0x30 && v <= 0x39) ||
+      v == 0x21 ||
+      v == 0x23 ||
+      v == 0x24 ||
+      v == 0x26 ||
+      v == 0x2B ||
+      v == 0x2D ||
+      v == 0x2E ||
+      v == 0x5E ||
+      v == 0x5F ||
+      v == 0x60 ||
+      v == 0x7C ||
+      v == 0x7E
+    if is_attr_char {
+      sb.write_char(v.unsafe_to_char())
+    } else {
+      sb.write_char('%')
+      sb.write_char(hex_upper_nibble((v >> 4) & 0x0F))
+      sb.write_char(hex_upper_nibble(v & 0x0F))
+    }
+  }
+  sb.to_string()
+}
+
+///|
+/// Builds a hardened file download response with sanitized ASCII-safe `Content-Disposition`
+/// (plus RFC 5987 `filename*=UTF-8''...` for non-ASCII filenames so JS/Edge Fetch `Headers`
+/// never throw ByteString errors), mandatory `X-Content-Type-Options: nosniff`, and
+/// ASCII-safe `Content-Type`.
+pub fn Context::attachment_response(
+  _self : Context,
+  filename~ : String,
+  content_type~ : String = "application/octet-stream",
+  data~ : Bytes,
+  inline_disposition~ : Bool = false,
+) -> @http.Response {
+  let sanitized = strip_unsafe_unicode_filename(
+    @http.sanitize_filename(filename[:]),
+  )
+  let (ascii_name, has_non_ascii) = ascii_fallback_filename(sanitized)
+  let safe_ct = if is_safe_header_value(content_type) {
+    content_type.trim().to_owned()
+  } else {
+    "application/octet-stream"
+  }
+  let disposition = if inline_disposition { "inline" } else { "attachment" }
+  let disp_value = if has_non_ascii {
+    let encoded = rfc5987_encode_utf8(sanitized)
+    "\{disposition}; filename=\"\{ascii_name}\"; filename*=UTF-8''\{encoded}"
+  } else {
+    "\{disposition}; filename=\"\{ascii_name}\""
+  }
+  let headers = @http.Headers::Headers()
+  headers.set("content-type", safe_ct)
+  headers.set("x-content-type-options", "nosniff")
+  headers.set("content-disposition", disp_value)
+  @http.Response::Response(status=200, headers~, body=@http.Body::Bytes(data))
 }
 
 ///|

@@ -2,7 +2,7 @@
 
 > **基线状态**：已承接此前三波全栈 DX 增强（`JsNativeModuleEngine` ALS Loopback、`D1GuardDriver`、双模 `OrmBundle`、`JsEnv` / `CfAssetsSource`、`QjsSsrEngine::ssr_bundle`、SQLite 自动建父目录、`unmbt/ciallo-blob`、`ciallo-gen migrate embed`、`OpenApiDocsBundle`、联合 `ciallo-qjs-pack`、`@unmbt/vite-plugin-ciallo`、`@unmbt/ciallo-testing` 与 `eden --with-runtime`），并在 `unmbt/flow-board` 四运行时（Native+SQLite / Bun / Node / Cloudflare Workers+D1+R2）全链路联调通过  
 > **问题来源**：`unmbt/flow-board` 完成第一轮减负与真机浏览器实测后，进一步暴露出的**类型安全断层**（如手写 `apiFetch<TaskCardDto>` 与后端 `TaskDetailResp` 错配引发页面崩溃）以及剩余高频框架胶水代码  
-> **当前状态**：`Planned`
+> **当前状态**：`Completed (ciallo)`（Wave 1–3 在 `unmbt/ciallo` 全部落盘并通过全量门禁，下游 `unmbt/flow-board` 迁移按第 6 节独立推进）
 
 ---
 
@@ -74,7 +74,7 @@
 
 ## 2. Wave 1：端到端类型安全与认证/CSRF 闭环（P0）
 
-### - [ ] `TASK-01` [P0] `ciallo-gen eden --target ts` 增强：`safe` Result Client、`csrfEndpoint` 自动兜底与 Multipart/Binary 支持
+### - [x] `TASK-01` [P0] `ciallo-gen eden --target ts` 增强：`safe` Result Client、`csrfEndpoint` 自动兜底与 Multipart/Binary 支持
 
 - **定位**：`packages/gen/eden_ts.mbt`、`packages/gen/eden_ts_test.mbt`、`packages/ciallo/openapi/`（如需补齐 multipart/binary OpenAPI 响应标注辅助）
 - **现状痛点**：
@@ -108,7 +108,7 @@
 
 ---
 
-### - [ ] `TASK-02` [P0] `unmbt/ciallo-security` 补齐 `CsrfBundle` 上下文签发/轮换与 Session 密钥/Cookie 辅助
+### - [x] `TASK-02` [P0] `unmbt/ciallo-security` 补齐 `CsrfBundle` 上下文签发/轮换与 Session 密钥/Cookie 辅助
 
 - **定位**：`packages/kit-security/{http_guards.mbt,session.mbt}`、`packages/kit-security/session_sid_csrf_proxy_test.mbt`
 - **现状痛点**：
@@ -142,7 +142,7 @@
 
 ## 3. Wave 2：核心路由、ORM 批量 SQL 与全栈测试体验收敛（P1）
 
-### - [ ] `TASK-03` [P1] `packages/ciallo/core` 补齐 `require_param`、`read_uploaded_file`、`attachment_response` 与 `require_key_guard`
+### - [x] `TASK-03` [P1] `packages/ciallo/core` 补齐 `require_param`、`read_uploaded_file`、`attachment_response` 与 `require_key_guard`
 
 - **定位**：`packages/ciallo/core/{context.mbt,guards.mbt}`、`packages/ciallo/exports.mbt`
 - **现状痛点**：
@@ -206,7 +206,7 @@
 
 ---
 
-### - [ ] `TASK-04` [P1] `unmbt/ciallo-orm/query` 补齐 `IN (...)` 命名参数与值集合辅助
+### - [x] `TASK-04` [P1] `unmbt/ciallo-orm/query` 补齐 `IN (...)` 命名参数与值集合辅助
 
 - **定位**：`packages/orm/query/batch_and_cursor.mbt`、`packages/orm/query/query.mbt`、`packages/orm/exports.mbt`
 - **现状痛点**：
@@ -236,7 +236,7 @@
 
 ---
 
-### - [ ] `TASK-05` [P1] 全栈测试基础设施：`MockSsrEngine` 与 `with_memory_migrated_db`
+### - [x] `TASK-05` [P1] 全栈测试基础设施：`MockSsrEngine` 与 `with_memory_migrated_db`
 
 - **定位**：
   - `packages/ssr/mock_engine.mbt`（新建，归属 `unmbt/ciallo-ssr`）
@@ -276,7 +276,7 @@
 
 ## 4. Wave 3：工具链统一编排与 JS 伴生包发版闭环（P2）
 
-### - [ ] `TASK-06` [P2] 补齐 `js/` 伴生 npm 包自动化发版工作流 & 轻量全栈任务编排 CLI（`@unmbt/ciallo-cli`）
+### - [x] `TASK-06` [P2] 补齐 `js/` 伴生 npm 包自动化发版工作流 & 轻量全栈任务编排 CLI（`@unmbt/ciallo-cli`）
 
 - **定位**：
   - `.github/workflows/npm-release.yml`（新建，独立于 `moonset-release.yml`，遵守 `ADR-020` 物理隔离原则）

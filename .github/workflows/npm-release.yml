@@ -1,0 +1,123 @@
+name: Release JS Companion Packages (npm)
+
+on:
+  push:
+    tags:
+      - 'js-v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run pnpm publish with --dry-run instead of publishing to npmjs'
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: npm-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  publish-npm:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+          cache: 'pnpm'
+          cache-dependency-path: 'js/pnpm-lock.yaml'
+      - name: Install, build, typecheck, and test JS workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --dir js install --frozen-lockfile
+          pnpm --dir js -r build
+          pnpm --dir js -r typecheck
+          pnpm --dir js -r test
+      - name: Verify js-v* tag matches workspace package versions
+        if: startsWith(github.ref, 'refs/tags/js-v')
+        shell: bash
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          expected="${TAG_NAME#js-v}"
+          EXPECTED_VERSION="$expected" node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const expected = process.env.EXPECTED_VERSION;
+            const jsRoot = path.resolve("js");
+            const dirs = fs.readdirSync(jsRoot, { withFileTypes: true })
+              .filter((d) => d.isDirectory())
+              .map((d) => path.join(jsRoot, d.name, "package.json"))
+              .filter((p) => fs.existsSync(p));
+            let verifiedCount = 0;
+            for (const pkgPath of dirs) {
+              const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+              if (pkg.private) continue;
+              if (pkg.version !== expected) {
+                console.error(`Version mismatch in ${pkgPath}: expected ${expected}, found ${pkg.version}`);
+                process.exit(1);
+              }
+              console.log(`Verified ${pkg.name}@${pkg.version}`);
+              verifiedCount += 1;
+            }
+            if (verifiedCount === 0) {
+              console.error("No public packages found in js/");
+              process.exit(1);
+            }
+          '
+      - name: Dry-run publish workspace packages
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: dry-run
+        run: |
+          set -euo pipefail
+          pnpm --dir js -r publish --access public --no-git-checks --dry-run
+      - name: Publish workspace packages to npm
+        if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/js-v')) || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_FULL: ${{ github.ref }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$GITHUB_REF_FULL" != "refs/heads/master" ] && [[ "$GITHUB_REF_FULL" != refs/tags/js-v* ]]; then
+            echo "::error::Manual non-dry-run npm publish is only allowed from master or a js-v* tag (got $GITHUB_REF_FULL)"
+            exit 1
+          fi
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::error::NPM_TOKEN secret is required to publish JS companion packages"
+            exit 1
+          fi
+          publish_args=(--dir js -r publish --access public --no-git-checks --provenance)
+          pkg_version=$(node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const jsRoot = path.resolve("js");
+            for (const d of fs.readdirSync(jsRoot, { withFileTypes: true })) {
+              if (!d.isDirectory()) continue;
+              const p = path.join(jsRoot, d.name, "package.json");
+              if (!fs.existsSync(p)) continue;
+              const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
+              if (!pkg.private && pkg.version) {
+                process.stdout.write(pkg.version);
+                process.exit(0);
+              }
+            }
+          ')
+          if [[ "$pkg_version" == *-* ]]; then
+            publish_args+=(--tag next)
+          fi
+          pnpm "${publish_args[@]}"

@@ -37,6 +37,13 @@ pub fn DevProxyEngine::DevProxyEngine(upstream_origin~ : String, client~ : &@run
 pub fn DevProxyEngine::install_hmr_ws(Self, @core.App, path? : String) -> Unit raise @core.AppBuildError
 pub impl SsrEngine for DevProxyEngine
 
+pub struct MockSsrEngine {
+  // private fields
+}
+pub fn MockSsrEngine::from_fn(name? : String, async (@http.Request, SsrRenderContext) -> @http.Response raise SsrError) -> Self
+pub fn MockSsrEngine::static_html(String, status? : Int32, name? : String) -> Self
+pub impl SsrEngine for MockSsrEngine
+
 pub struct SsrBundle {
   engine : &SsrEngine
   assets : &@ciallo-static.AssetSource?

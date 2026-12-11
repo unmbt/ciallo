@@ -15,6 +15,8 @@ import {
 // Values
 pub let remote_addr_key : @runtime.ContextKey[String]
 
+pub fn[T] require_key_guard(@runtime.ContextKey[T], cache_control? : String, include_providers? : Bool) -> async (Context) -> @http.Response?
+
 // Errors
 #non_exhaustive
 #derive(@debug.Debug)
@@ -133,6 +135,7 @@ pub struct Context {
 }
 pub fn Context::app(Self) -> App
 pub fn Context::append_header(Self, StringView, StringView) -> Unit
+pub fn Context::attachment_response(Self, filename~ : String, content_type? : String, data~ : Bytes, inline_disposition? : Bool) -> @http.Response
 pub async fn Context::bytes(Self, max_bytes? : Int64) -> Bytes
 pub fn Context::clock(Self) -> &@runtime.Clock
 pub fn Context::cookie(Self, StringView) -> String?
@@ -160,10 +163,14 @@ pub fn Context::params(Self) -> @router.RouteParams
 pub fn Context::queries(Self) -> Map[String, Array[String]] raise HttpError
 pub fn Context::query(Self, StringView) -> String? raise HttpError
 pub fn[T : @json.FromJson + @schema.Schema] Context::query_as(Self) -> T raise
+#callsite(autofill(loc))
+pub async fn Context::read_uploaded_file(Self, field? : String, fallback_any_file? : Bool, default_file_name? : String, max_bytes? : Int64, max_parts? : Int32, loc~ : SourceLoc) -> UploadedFile raise HttpError
 pub fn Context::remove_header(Self, StringView) -> Unit
 pub fn Context::replace_request_body(Self, @http.Body, remove_content_encoding? : Bool) -> Unit
 pub fn Context::request(Self) -> @http.Request
 pub fn[T] Context::require(Self, @runtime.ContextKey[T]) -> T raise HttpError
+#callsite(autofill(loc))
+pub fn Context::require_param(Self, StringView, loc~ : SourceLoc) -> String raise HttpError
 pub fn Context::route_pattern(Self) -> String?
 pub fn Context::run_background_cleanups(Self) -> Unit
 pub fn[T] Context::set(Self, @runtime.ContextKey[T], T) -> Unit
@@ -291,6 +298,14 @@ pub async fn[InMsg, OutMsg] TypedWsPeer::close(Self[InMsg, OutMsg], code? : @htt
 pub fn[InMsg, OutMsg] TypedWsPeer::raw(Self[InMsg, OutMsg]) -> &@runtime.WsPeer
 pub async fn[InMsg, OutMsg] TypedWsPeer::recv(Self[InMsg, OutMsg]) -> InMsg? raise @http.WsError
 pub async fn[InMsg, OutMsg] TypedWsPeer::send(Self[InMsg, OutMsg], OutMsg) -> Unit raise @http.WsError
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UploadedFile {
+  field_name : String
+  file_name : String
+  content_type : String
+  data : Bytes
+}
 
 pub struct WsHub {
   max_queue_size : Int32
