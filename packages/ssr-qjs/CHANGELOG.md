@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.5.0 - 2026-12-11
+
+### Minor Changes
+
+- [`027153a`](https://github.com/unmbt/ciallo/commit/027153aebbab9d936090e312779ad758cc151ddb) Thanks [@Wyatex](https://github.com/Wyatex)! - v0.5 Wave 1 fullstack DX enhancements (`TASK-01`..`TASK-06`):
+  - `unmbt/ciallo-ssr` (`TASK-01`, `TASK-05`): add idempotent `AsyncLocalStorage`-scoped `globalThis.fetch` loopback interception to `JsNativeModuleEngine::from_esm_handler(patch_global_fetch~ = true)` with clean outer ALS restoration; add optional `lifecycle` / `health_check` auto-registration and per-request `asset_source_key` support to `SsrBundle`.
+  - `unmbt/ciallo-ssr-qjs` (`TASK-05`): add `QjsSsrEngine::ssr_bundle(...)` convenience helper wiring `SsrEngine`, `Lifecycle`, and `HealthCheck` in one call.
+  - `unmbt/ciallo-orm` (`TASK-02`, `TASK-03`, `TASK-06`): add `D1GuardDriver` to `unmbt/ciallo-orm/testing` enforcing Cloudflare D1's 100 bind-parameter cap, buffered-batch transactions, no write/RETURNING queries in tx, no interactive write-then-read, and savepoint watermark rollback; extend `unmbt/ciallo-orm/plugin` with dual-mode `OrmBundle` (`bundle`, `bundle_per_request`, `actor_id_extractor`) supporting both singleton DB and per-request Cloudflare D1 `Env` bindings; add `chunk_by_bind_limit` and `sql_placeholders` to `unmbt/ciallo-orm/query` (re-exported at root).
+  - `unmbt/ciallo-js` & `unmbt/ciallo-driver-d1` (`TASK-04`): add `JsEnv::{has, get_var, copy_vars, get_fetcher, get_binding_raw}`, `JsFetcher`, and `CfAssetsSource` (`impl @static.AssetSource`) to `unmbt/ciallo-js`; add zero-dependency `D1Database::from_env` and `D1Driver::from_env` to `unmbt/ciallo-driver-d1`.
+  - `unmbt/ciallo-driver-sqlite` (`TASK-06`): add `SqliteConfig::create_parent_dirs` (default `true`) and `sqlite_parent_dir` to automatically create missing parent directories for file-backed SQLite databases on Native and JS (Node/Bun).
+- [`255d259`](https://github.com/unmbt/ciallo/commit/255d2595b1051de1e5d3ca029ef4c37236963ceb) Thanks [@Wyatex](https://github.com/Wyatex)! - v0.5 Wave 2 fullstack DX enhancements (`TASK-07`..`TASK-10`):
+  - `unmbt/ciallo-blob` (`TASK-07`): new Tier 2 cross-target writable blob/attachment storage package providing `BlobStore`, `BlobObject`, `BlobError`, strict `validate_blob_key`, `MemoryBlobStore`, symlink/realpath-hardened `FsBlobStore` (Native `@fs` + JS `node:fs/promises` with isolated `data/` + `meta/` sidecar layout), zero-dependency Cloudflare `R2BlobStore` (`--target js`, `JsR2Bucket::from_env` / `R2BlobStore::from_js_env`), and dual-mode `BlobBundle` with RFC 9457 `blob_error_mapper`.
+  - `unmbt/ciallo-gen` (`TASK-08`): add `collect_migration_files`, `generate_migrations_embed_source`, and `ciallo-gen migrate embed --dir <dir> -o <out.mbt> [--fn-name ...] [--migrate-alias ...] [--check]` supporting both Wrangler `<ver>_<name>.sql` and `.up.sql`/`.down.sql` conventions with `moon fmt`-clean raw multiline output.
+  - `unmbt/ciallo` (`TASK-09`): add `OpenApiDocsOptions` and `OpenApiDocsBundle` (in `unmbt/ciallo/core`, re-exported at root) mounting `hide_from_openapi=true` `GET /openapi.json` (lazily generated and cached on first request regardless of route/mount registration order) and Scalar `GET /docs`.
+  - `unmbt/ciallo-ssr-qjs` (`TASK-10`): add combined single-command packaging mode (`--server-dir`, `--client-dir`, `--out-dir`, `--server-fn`, `--assets-fn`, `--check`) to `ciallo-qjs-pack` emitting `qjs_bundle.gen.mbt`, `qjs_bundle.gen.c`, and `assets.gen.mbt` in one invocation while preserving 100% legacy flag compatibility.
+
+### Patch Changes
+
+- Updated dependencies [[`027153a`](https://github.com/unmbt/ciallo/commit/027153aebbab9d936090e312779ad758cc151ddb), [`255d259`](https://github.com/unmbt/ciallo/commit/255d2595b1051de1e5d3ca029ef4c37236963ceb), [`28774b5`](https://github.com/unmbt/ciallo/commit/28774b5696164633cfc22e3a0708da818dd561ca)]:
+  - unmbt/ciallo@0.5.0
+  - unmbt/ciallo-ssr@0.5.0
+
 ## 0.4.0 - 2026-12-08
 
 ### Minor Changes

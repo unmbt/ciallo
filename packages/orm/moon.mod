@@ -1,6 +1,6 @@
 name = "unmbt/ciallo-orm"
 
-version = "0.3.0"
+version = "0.4.0"
 
 readme = "README.mbt.md"
 
@@ -20,5 +20,5 @@ import {
   "unmbt/webstd@0.3.0",
   "unmbt/ciallo-id@0.4.0",
   "unmbt/ciallo-data@0.2.1",
-  "unmbt/ciallo@0.4.0",
+  "unmbt/ciallo@0.5.0",
 }

@@ -1,6 +1,6 @@
 name = "unmbt/ciallo-ssr"
 
-version = "0.4.0"
+version = "0.5.0"
 
 readme = "README.mbt.md"
 
@@ -18,7 +18,7 @@ supported_targets = "-all+native+js+wasm"
 
 import {
   "unmbt/webstd@0.3.0",
-  "unmbt/ciallo@0.4.0",
+  "unmbt/ciallo@0.5.0",
   "unmbt/ciallo-static@0.4.0",
   "unmbt/ciallo-data@0.2.1",
 }
