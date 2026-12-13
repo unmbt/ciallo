@@ -606,16 +606,12 @@ fn attach_loc(err : HttpError, loc : SourceLoc) -> HttpError {
 }
 
 ///|
-fn map_upload_stream_error(
-  err : Error,
-  max_bytes : Int64,
-  loc : SourceLoc,
-) -> HttpError {
+fn map_upload_stream_error(err : Error, loc : SourceLoc) -> HttpError {
   match err {
     HttpError::UnsupportedMediaType(m, ..) =>
       HttpError::BadRequest(m, loc=Some(loc))
-    @http.StreamError::PayloadTooLarge(_) =>
-      HttpError::PayloadTooLarge(max_bytes, loc=Some(loc))
+    @http.StreamError::PayloadTooLarge(limit) =>
+      HttpError::PayloadTooLarge(limit, loc=Some(loc))
     @http.StreamError::StreamReadError(m) =>
       HttpError::BadRequest("invalid multipart upload: \{m}", loc=Some(loc))
     @http.StreamError::StreamAborted(m) =>
@@ -647,7 +643,7 @@ pub async fn Context::read_uploaded_file(
     max_part_bytes=eff_max_bytes,
   )
   let reader = self.multipart_reader(limits~) catch {
-    err => raise map_upload_stream_error(err, eff_max_bytes, loc)
+    err => raise map_upload_stream_error(err, loc)
   }
   defer reader.close()
   let mut uploaded : UploadedFile? = None
@@ -655,7 +651,7 @@ pub async fn Context::read_uploaded_file(
   for ;; {
     let part = match
       (reader.next_part() catch {
-        err => raise map_upload_stream_error(err, eff_max_bytes, loc)
+        err => raise map_upload_stream_error(err, loc)
       }) {
       Some(p) => p
       None => break
@@ -687,7 +683,7 @@ pub async fn Context::read_uploaded_file(
         @http.sanitize_filename(default_file_name[:])
       }
       let data = part.read_all_bytes(max_bytes=eff_max_bytes) catch {
-        err => raise map_upload_stream_error(err, eff_max_bytes, loc)
+        err => raise map_upload_stream_error(err, loc)
       }
       uploaded = Some({
         field_name: part.name,
@@ -700,7 +696,7 @@ pub async fn Context::read_uploaded_file(
       }
     } else {
       part.drain() catch {
-        err => raise map_upload_stream_error(err, eff_max_bytes, loc)
+        err => raise map_upload_stream_error(err, loc)
       }
     }
   }

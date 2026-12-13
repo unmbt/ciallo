@@ -42,7 +42,10 @@ pub fn[T] require_key_guard(
             loc=None,
           )
       }
-      let resp = err.to_response(trace_id=ctx.trace_id())
+      let resp = err.to_response(
+        trace_id=ctx.trace_id(),
+        instance=ctx.request().url.path,
+      )
       match cache_control {
         Some(cc) if !cc.is_empty() => {
           let headers = resp.headers.clone()

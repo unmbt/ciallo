@@ -303,6 +303,7 @@ async test "require_key_guard enforces ContextKey presence with declared missing
   assert_eq(r_unauth.headers.get("cache-control"), Some("no-store"))
   let unauth_body = r_unauth.body.read_all_text()
   assert_true(unauth_body.contains("login required"))
+  assert_true(unauth_body.contains("\"/private\""))
 
   // Present auth_key -> 200 + Cache-Control: no-store
   let r_ok = app.fetch(
