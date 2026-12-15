@@ -338,15 +338,29 @@ jobs:
         run: |
           set -euo pipefail
           moon build examples/cf-worker --target js --release
-          npm install --no-save miniflare
+          npm install --no-save "miniflare@^5"
           node --input-type=module <<'EOF'
+          import fs from "node:fs";
           import { Miniflare } from "miniflare";
+          const entry = "examples/cf-worker/worker.mjs";
+          const bundle = "_build/js/release/build/unmbt/ciallo-example-worker/ciallo-example-worker.js";
           const mf = new Miniflare({
-            modules: true,
-            modulesRoot: ".",
-            modulesRules: [{ type: "ESModule", include: ["**/*.js", "**/*.mjs"] }],
-            scriptPath: "./examples/cf-worker/worker.mjs",
-            compatibilityDate: "2025-11-01",
+            workers: [
+              {
+                config: {
+                  name: "ciallo-example-worker",
+                  compatibilityDate: "2025-11-01",
+                  manifest: {
+                    mainModule: entry,
+                    modulesRoot: process.cwd(),
+                    modules: {
+                      [entry]: { type: "esm", contents: fs.readFileSync(entry, "utf8") },
+                      [bundle]: { type: "esm", contents: fs.readFileSync(bundle, "utf8") },
+                    },
+                  },
+                },
+              },
+            ],
           });
           try {
             const res = await mf.dispatchFetch("https://ciallo.test/health");

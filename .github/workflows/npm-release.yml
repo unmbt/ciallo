@@ -51,31 +51,31 @@ jobs:
         run: |
           set -euo pipefail
           expected="${TAG_NAME#js-v}"
-          EXPECTED_VERSION="$expected" node -e '
-            const fs = require("node:fs");
-            const path = require("node:path");
-            const expected = process.env.EXPECTED_VERSION;
-            const jsRoot = path.resolve("js");
-            const dirs = fs.readdirSync(jsRoot, { withFileTypes: true })
-              .filter((d) => d.isDirectory())
-              .map((d) => path.join(jsRoot, d.name, "package.json"))
-              .filter((p) => fs.existsSync(p));
-            let verifiedCount = 0;
-            for (const pkgPath of dirs) {
-              const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
-              if (pkg.private) continue;
-              if (pkg.version !== expected) {
-                console.error(`Version mismatch in ${pkgPath}: expected ${expected}, found ${pkg.version}`);
-                process.exit(1);
-              }
-              console.log(`Verified ${pkg.name}@${pkg.version}`);
-              verifiedCount += 1;
-            }
-            if (verifiedCount === 0) {
-              console.error("No public packages found in js/");
+          EXPECTED_VERSION="$expected" node <<'EOF'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const expected = process.env.EXPECTED_VERSION;
+          const jsRoot = path.resolve("js");
+          const dirs = fs.readdirSync(jsRoot, { withFileTypes: true })
+            .filter((d) => d.isDirectory())
+            .map((d) => path.join(jsRoot, d.name, "package.json"))
+            .filter((p) => fs.existsSync(p));
+          let verifiedCount = 0;
+          for (const pkgPath of dirs) {
+            const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+            if (pkg.private) continue;
+            if (pkg.version !== expected) {
+              console.error(`Version mismatch in ${pkgPath}: expected ${expected}, found ${pkg.version}`);
               process.exit(1);
             }
-          '
+            console.log(`Verified ${pkg.name}@${pkg.version}`);
+            verifiedCount += 1;
+          }
+          if (verifiedCount === 0) {
+            console.error("No public packages found in js/");
+            process.exit(1);
+          }
+          EOF
       - name: Dry-run publish workspace packages
         if: github.event_name == 'workflow_dispatch' && inputs.dry_run
         shell: bash
