@@ -28,6 +28,8 @@ pub fn sha256_str_hex(StringView) -> String
 
 pub fn split_sql_statements(StringView) -> Array[String]
 
+pub fn split_sql_statements_for(@dialect.DialectKind, StringView) -> Array[String]
+
 pub async fn verify_migrations(&@driver.SqlDriver, Array[MigrationFile]) -> Unit
 
 pub async fn[R] with_memory_migrated_db(Array[MigrationFile], d1_guard? : Bool, async (@query.Db) -> R) -> R

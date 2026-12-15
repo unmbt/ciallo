@@ -8,7 +8,7 @@
 > 2. 前后端协议采用 **`ciallo` 原生 REST + RFC 9457 `ProblemDetails`**（不强套 Java 风格 `{ code, message, data }` 外壳），前端全面消费 `ciallo-gen eden --target ts --with-runtime` 产物实现全链路 `vue-tsc` 严格类型检查；
 > 3. MoonBit 后端坚持惯用 **`snake_case` 字段名**，通过 `ciallo-gen` 自动映射 JSON/OpenAPI/TS 为 **`camelCase`**，对标现有管理前端零字段改名；
 > 4. 支撑下游落地：认证与 RBAC（用户/角色树/菜单树/授权候选）、`job-server` 独立定时任务、字典管理、区划管理及大文件流式导入、统一文件管理、操作/行为审计日志、以及动态 HTTP 代理中心。  
-> **当前状态**：`Planned (Ready for Review)` — 仅规划落盘，尚未启动编码
+> **当前状态**：`In Progress (Wave 1 & Wave 2 Completed)` — `TASK-01` ~ `TASK-06` 已落盘验收，待推进 Wave 3 ~ Wave 5
 
 ---
 
@@ -95,7 +95,7 @@
 
 ## 2. Wave 1：全链路 TS 类型闭环与多应用 Monorepo 编排（P0）
 
-### - [ ] `TASK-01` [P0] `ciallo-gen schema` 支持 Struct `rename_all="camelCase"` 与字段级 `#ciallo.rename(...)`
+### - [x] `TASK-01` [P0] `ciallo-gen schema` 支持 Struct `rename_all="camelCase"` 与字段级 `#ciallo.rename(...)`
 
 - **定位**：`packages/gen/schema_gen.mbt`、`packages/gen/ast_codegen_test.mbt`、`packages/gen/wave_d_codegen_test.mbt`
 - **现状痛点**：
@@ -116,7 +116,7 @@
 
 ---
 
-### - [ ] `TASK-02` [P0] `ciallo-gen eden --target ts --with-runtime` 增强：Tag 分组、具名 I/O 类型与错误/重放拦截钩子
+### - [x] `TASK-02` [P0] `ciallo-gen eden --target ts --with-runtime` 增强：Tag 分组、具名 I/O 类型与错误/重放拦截钩子
 
 - **定位**：`packages/gen/eden_ts.mbt`、`packages/gen/eden_ts_runtime_test.mbt`、`packages/gen/eden_typed_params_test.mbt`
 - **现状痛点**：
@@ -155,7 +155,7 @@
 
 ---
 
-### - [ ] `TASK-03` [P0] `@unmbt/ciallo-cli` 支持多后端 / 多前端 Monorepo 编排
+### - [x] `TASK-03` [P0] `@unmbt/ciallo-cli` 支持多后端 / 多前端 Monorepo 编排
 
 - **定位**：`js/ciallo-cli/src/{config.ts,commands.ts,cli.ts}`、`js/ciallo-cli/test/cli.test.mjs`、`docs/decisions/021-cli-orchestration-and-npm-release.md`（补充修订说明）
 - **现状痛点**：
@@ -172,7 +172,7 @@
 
 ## 3. Wave 2：MySQL 官方驱动与 ORM / 迁移生产闭环（P0）
 
-### - [ ] `TASK-04` [P0] 新增官方驱动模块 `packages/driver-mysql`（`unmbt/ciallo-driver-mysql`）
+### - [x] `TASK-04` [P0] 新增官方驱动模块 `packages/driver-mysql`（`unmbt/ciallo-driver-mysql`）
 
 - **定位**：新建 `packages/driver-mysql/`（加入根 `moon.work` 与 `.changeset` 体系）+ 新建 `docs/decisions/022-mysql-driver-and-dialect-completeness.md`
 - **模块 DAG 与结构设计（严格镜像 `packages/driver-pg` + `packages/redis` 传输模式）**：
@@ -195,7 +195,7 @@
 
 ---
 
-### - [ ] `TASK-05` [P0] 补齐 `orm/dialect`、`migrate` 与 `kit-queue-outbox` 的 MySQL 生产级兼容
+### - [x] `TASK-05` [P0] 补齐 `orm/dialect`、`migrate` 与 `kit-queue-outbox` 的 MySQL 生产级兼容
 
 - **定位**：`packages/orm/dialect/dialect.mbt`、`packages/migrate/{runner.mbt,schema_diff.mbt}`、`packages/kit-queue-outbox/`
 - **现状痛点**：
@@ -214,7 +214,7 @@
 
 ---
 
-### - [ ] `TASK-06` [P1] `ciallo-orm/query` 企业级 Hook 增强：操作人审计、防全表写与逻辑删除策略
+### - [x] `TASK-06` [P1] `ciallo-orm/query` 企业级 Hook 增强：操作人审计、防全表写与逻辑删除策略
 
 - **定位**：`packages/orm/query/hooks.mbt`、`packages/orm/query/hooks_preload_test.mbt`、`packages/orm/exports.mbt`
 - **现状痛点**：

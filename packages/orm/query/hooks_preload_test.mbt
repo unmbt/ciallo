@@ -79,8 +79,13 @@ async test "SoftDeleteHook, TenantHook, and AuditHook optimistic lock conflict" 
   mock.push_exec_result(@driver.ExecResult::ExecResult(rows_affected=1L))
   ignore(db.delete(del, ctx~))
   let del_sql = mock.recorded_queries()[1].sql
-  assert_true(del_sql.has_prefix("UPDATE \"docs\" SET \"deleted_at\" = $1"))
-  assert_true(del_sql.contains("\"tenant_id\" = $3"))
+  assert_true(
+    del_sql.has_prefix(
+      "UPDATE \"docs\" SET \"deleted_at\" = $1, \"updated_at\" = $2",
+    ),
+  )
+  assert_true(del_sql.contains("\"deleted_at\" IS NULL"))
+  assert_true(del_sql.contains("\"tenant_id\" = $4"))
 
   // Optimistic lock conflict when rows_affected == 0
   let upd = @ast.UpdateAst::UpdateAst(
@@ -329,4 +334,440 @@ async test "QueryHook closes JOIN, preload, DbTx, find_page subquery, and LIKE e
     _ => ()
   }
   assert_true(spoof_blocked)
+
+  // TenantHook::on_before_update MUST reject cross-tenant row reassignment via SET tenant_col = 'other' (case-insensitive)
+  let mut reassign_blocked = false
+  ignore(
+    rev_db.update(
+      @ast.UpdateAst::UpdateAst(
+        table="docs",
+        tenant_col="tenant_id",
+        assignments=[
+          ("TENANT_ID", @ast.Expr::Param(@schema.SqlValue::Text("tenant-b"))),
+        ],
+        where_clause=@ast.Expr::Binary(
+          left=@ast.Expr::Column(table="docs", name="id"),
+          op=@ast.BinaryOp::Eq,
+          right=@ast.Expr::Param(@schema.SqlValue::Int64(1L)),
+        ),
+      ),
+    ),
+  ) catch {
+    @codec.DataError::AuthFailed(_) => reassign_blocked = true
+    _ => ()
+  }
+  assert_true(reassign_blocked)
+
+  // TenantHook::on_before_insert MUST reject cross-tenant UPSERT (`DoUpdate` without tenant_col in target_columns)
+  let mut upsert_blocked = false
+  ignore(
+    rev_db.insert(
+      @ast.InsertAst::InsertAst(
+        table="docs",
+        tenant_col="tenant_id",
+        columns=["id", "title"],
+        values=[[@schema.SqlValue::Int64(1L), @schema.SqlValue::Text("hijack")]],
+        on_conflict=@ast.OnConflict::OnConflict(
+          target_columns=["id"],
+          action=@ast.ConflictAction::DoUpdate(set_columns=["title"]),
+        ),
+      ),
+    ),
+  ) catch {
+    @codec.DataError::AuthFailed(_) => upsert_blocked = true
+    _ => ()
+  }
+  assert_true(upsert_blocked)
+}
+
+///|
+async test "TASK-06: AuditHook actor_id/Millis, BlockAttackHook full-table guard, and SoftDeleteHook ZeroOrId" {
+  // 1. AuditHook with created_by/updated_by + TimestampUnit::Millis
+  let mock = @driver.MemoryMockDriver::MemoryMockDriver(
+    dialect=@dialect.DialectKind::MySql,
+  )
+  let db = @query.Db::Db(
+    mock,
+    hooks=[
+      @query.AuditHook::AuditHook(
+        created_at_col="created_at",
+        updated_at_col="updated_at",
+        created_by_col="created_by",
+        updated_by_col="updated_by",
+        timestamp_unit=@query.TimestampUnit::Millis,
+      )
+      as &@query.QueryHook,
+      @query.BlockAttackHook::BlockAttackHook() as &@query.QueryHook,
+      @query.SoftDeleteHook::SoftDeleteHook(
+        strategy=@query.SoftDeleteStrategy::ZeroOrId(id_col="id"),
+      )
+      as &@query.QueryHook,
+    ],
+    default_ctx=@query.QueryContext::QueryContext(
+      actor_id="admin-1",
+      now_micros=1_700_000_123_456L,
+    ),
+  )
+
+  // INSERT injects millis timestamps + created_by + updated_by
+  mock.push_exec_result(@driver.ExecResult::ExecResult(rows_affected=1L))
+  ignore(
+    db.insert(
+      @ast.InsertAst::InsertAst(table="sys_user", columns=["username"], values=[
+        [@schema.SqlValue::Text("alice")],
+      ]),
+    ),
+  )
+  let ins_q = mock.recorded_queries()[0]
+  assert_true(
+    ins_q.sql.contains("`created_at`, `updated_at`, `created_by`, `updated_by`"),
+  )
+  assert_eq(ins_q.params[1], @schema.SqlValue::Int64(1_700_000_123L))
+  assert_eq(ins_q.params[3], @schema.SqlValue::Text("admin-1"))
+  assert_eq(ins_q.params[4], @schema.SqlValue::Text("admin-1"))
+
+  // Anonymous INSERT (actor_id = None) does NOT forge created_by/updated_by
+  mock.clear_recorded()
+  mock.push_exec_result(@driver.ExecResult::ExecResult(rows_affected=1L))
+  let anon_db = db.with_context(
+    @query.QueryContext::QueryContext(now_micros=1_700_000_999_000L),
+  )
+  ignore(
+    anon_db.insert(
+      @ast.InsertAst::InsertAst(table="sys_user", columns=["username"], values=[
+        [@schema.SqlValue::Text("guest")],
+      ]),
+    ),
+  )
+  let anon_q = mock.recorded_queries()[0]
+  assert_false(anon_q.sql.contains("created_by"))
+  assert_false(anon_q.sql.contains("updated_by"))
+
+  // UPDATE injects updated_at + updated_by without touching created_by
+  mock.clear_recorded()
+  mock.push_exec_result(@driver.ExecResult::ExecResult(rows_affected=1L))
+  ignore(
+    db.update(
+      @ast.UpdateAst::UpdateAst(
+        table="sys_user",
+        assignments=[
+          ("nickname", @ast.Expr::Param(@schema.SqlValue::Text("Ali"))),
+        ],
+        where_clause=@ast.Expr::Binary(
+          left=@ast.Expr::Column(table="sys_user", name="id"),
+          op=@ast.BinaryOp::Eq,
+          right=@ast.Expr::Param(@schema.SqlValue::Int64(10L)),
+        ),
+      ),
+    ),
+  )
+  let upd_q = mock.recorded_queries()[0]
+  assert_true(upd_q.sql.contains("`updated_at` = ?"))
+  assert_true(upd_q.sql.contains("`updated_by` = ?"))
+  assert_false(upd_q.sql.contains("created_by"))
+
+  // 2. BlockAttackHook rejects UPDATE/DELETE with no WHERE or tautological WHERE
+  let mut blocked_no_where_upd = false
+  ignore(
+    db.update(
+      @ast.UpdateAst::UpdateAst(table="sys_user", assignments=[
+        ("status", @ast.Expr::Param(@schema.SqlValue::Int32(0))),
+      ]),
+    ),
+  ) catch {
+    @codec.DataError::QueryRejected(_) => blocked_no_where_upd = true
+    _ => ()
+  }
+  assert_true(blocked_no_where_upd)
+
+  let mut blocked_tautology_del = false
+  ignore(
+    db.delete(
+      @ast.DeleteAst::DeleteAst(
+        table="sys_user",
+        where_clause=@ast.Expr::Raw(sql="(1 = 1)", params=[]),
+      ),
+    ),
+  ) catch {
+    @codec.DataError::QueryRejected(_) => blocked_tautology_del = true
+    _ => ()
+  }
+  assert_true(blocked_tautology_del)
+
+  // Parameterized Expr::Raw tautology (`id = ? OR 1 = 1`) must also be rejected
+  let mut blocked_param_raw = false
+  ignore(
+    db.delete(
+      @ast.DeleteAst::DeleteAst(
+        table="sys_user",
+        where_clause=@ast.Expr::Raw(
+          sql="id = ? OR 1 = 1 # trailing mysql comment",
+          params=[@schema.SqlValue::Int64(1L)],
+        ),
+      ),
+    ),
+  ) catch {
+    @codec.DataError::QueryRejected(_) => blocked_param_raw = true
+    _ => ()
+  }
+  assert_true(blocked_param_raw)
+
+  // Valid non-tautological multi-clause Expr::Raw with string literals MUST NOT be falsely blocked
+  mock.clear_recorded()
+  mock.push_exec_result(@driver.ExecResult::ExecResult(rows_affected=1L))
+  ignore(
+    db.update(
+      @ast.UpdateAst::UpdateAst(
+        table="sys_user",
+        assignments=[("status", @ast.Expr::Param(@schema.SqlValue::Int32(2)))],
+        where_clause=@ast.Expr::Raw(sql="'active' = status AND 'x' <> 'y'", params=[]),
+      ),
+    ),
+  )
+  assert_eq(mock.recorded_queries().length(), 1)
+
+  // Fifth-pass regressions for BlockAttackHook:
+  // (a) Param(Bool(true)) and NOT(Param(Bool(false))) must be rejected
+  let mut blocked_bool_true = false
+  ignore(
+    db.delete(
+      @ast.DeleteAst::DeleteAst(
+        table="sys_user",
+        where_clause=@ast.Expr::Param(@schema.SqlValue::Bool(true)),
+      ),
+    ),
+  ) catch {
+    @codec.DataError::QueryRejected(_) => blocked_bool_true = true
+    _ => ()
+  }
+  assert_true(blocked_bool_true)
+
+  // (b) Cross-type Int32(1) = Double(1.0) must be rejected as tautology
+  let mut blocked_cross_num = false
+  ignore(
+    db.delete(
+      @ast.DeleteAst::DeleteAst(
+        table="sys_user",
+        where_clause=@ast.Expr::Binary(
+          left=@ast.Expr::Param(@schema.SqlValue::Int32(1)),
+          op=@ast.BinaryOp::Eq,
+          right=@ast.Expr::Param(@schema.SqlValue::Double(1.0)),
+        ),
+      ),
+    ),
+  ) catch {
+    @codec.DataError::QueryRejected(_) => blocked_cross_num = true
+    _ => ()
+  }
+  assert_true(blocked_cross_num)
+
+  // (c) Quote-aware raw SQL: `(')' = ')')` must be rejected; `'a b' = 'ab'` and `` `a or true` = ? `` must pass
+  let mut blocked_paren_quote = false
+  ignore(
+    db.delete(
+      @ast.DeleteAst::DeleteAst(
+        table="sys_user",
+        where_clause=@ast.Expr::Raw(sql="(')' = ')')", params=[]),
+      ),
+    ),
+  ) catch {
+    @codec.DataError::QueryRejected(_) => blocked_paren_quote = true
+    _ => ()
+  }
+  assert_true(blocked_paren_quote)
+
+  // Sixth & seventh-pass regressions: OR adjacent to quotes, MySQL backslash/executable comments,
+  // PG nested block comments, parenthesized literals, unparenthesized/nested NOT, and MySQL `<=>`
+  for
+    bypass_sql in [
+      "name = 'x'OR 1=1", "id = 1 OR'a'='a'", "name = 'a\\'' OR 1=1", "`x'y` = 1 OR/*c*/1=1",
+      "01 = 1", "-0 = 0", "1 < 2", "/*!1=1*/", "id = 1 /*!50000 OR 1=1 */", "/* /* */ x */ 1 = 1",
+      "(1) = (1)", "NOT ((1 = 0))", "NOT 1 = 0", "1 <=> 1", "'\\n' = '\n'",
+    ] {
+    let mut blocked = false
+    ignore(
+      db.delete(
+        @ast.DeleteAst::DeleteAst(
+          table="sys_user",
+          where_clause=@ast.Expr::Raw(sql=bypass_sql, params=[]),
+        ),
+      ),
+    ) catch {
+      @codec.DataError::QueryRejected(_) => blocked = true
+      _ => ()
+    }
+    assert_true(blocked)
+  }
+
+  // Legitimate queries (including PG `#` bitwise XOR in parens and `'\n' = 'n'`) MUST NOT be falsely blocked
+  for
+    safe_sql in [
+      "`a or true` = ? AND 'a b' = 'ab' AND 01 <> 1 AND '1' <> 1", "1 = (1 # mask) AND id = ?",
+      "'\\n' = 'n' AND id = ?",
+    ] {
+    mock.clear_recorded()
+    mock.push_exec_result(@driver.ExecResult::ExecResult(rows_affected=1L))
+    ignore(
+      db.update(
+        @ast.UpdateAst::UpdateAst(
+          table="sys_user",
+          assignments=[("status", @ast.Expr::Param(@schema.SqlValue::Int32(2)))],
+          where_clause=@ast.Expr::Raw(sql=safe_sql, params=[
+            @schema.SqlValue::Int32(1),
+          ]),
+        ),
+      ),
+    )
+    assert_eq(mock.recorded_queries().length(), 1)
+  }
+
+  // (d) FULL JOIN followed by RIGHT JOIN must inject null-safe predicate into downstream RIGHT JOIN ON
+  let full_chain_mock = @driver.MemoryMockDriver::MemoryMockDriver(
+    dialect=@dialect.DialectKind::Postgres,
+  )
+  let full_chain_db = @query.Db::Db(
+    full_chain_mock,
+    hooks=[@query.TenantHook::TenantHook() as &@query.QueryHook],
+    default_ctx=@query.QueryContext::QueryContext(tenant_id="tenant-a"),
+  )
+  full_chain_mock.push_query_result([])
+  let _ : Array[@schema.SqlRow] = full_chain_db.find_all(
+    @ast.SelectAst::SelectAst(
+      from_table="a_tbl",
+      tenant_col="tenant_id",
+      joins=[
+        @ast.JoinClause::{
+          kind: @ast.JoinKind::Full,
+          table: "b_tbl",
+          alias_: None,
+          on: @ast.Expr::Binary(
+            left=@ast.Expr::Column(table="a_tbl", name="id"),
+            op=@ast.BinaryOp::Eq,
+            right=@ast.Expr::Column(table="b_tbl", name="a_id"),
+          ),
+        },
+        @ast.JoinClause::{
+          kind: @ast.JoinKind::Right,
+          table: "c_tbl",
+          alias_: None,
+          on: @ast.Expr::Binary(
+            left=@ast.Expr::Column(table="a_tbl", name="id"),
+            op=@ast.BinaryOp::Eq,
+            right=@ast.Expr::Column(table="c_tbl", name="a_id"),
+          ),
+        },
+      ],
+      join_metas=[
+        @ast.JoinTableMeta::{
+          join_index: 0,
+          soft_delete_col: None,
+          tenant_col: Some("tenant_id"),
+        },
+      ],
+    ),
+  )
+  let chain_sql = full_chain_mock.recorded_queries()[0].sql
+  let rj_pos = chain_sql.find("RIGHT JOIN").unwrap()
+  let where_pos = chain_sql.find("WHERE").unwrap()
+  let rj_on_slice = chain_sql[rj_pos:where_pos].to_owned()
+  assert_true(rj_on_slice.contains("\"a_tbl\".\"tenant_id\" IS NULL"))
+  assert_true(rj_on_slice.contains("\"b_tbl\".\"tenant_id\" IS NULL"))
+
+  // RIGHT JOIN / FULL JOIN under TenantHook & SoftDeleteHook MUST filter via WHERE (preventing cross-tenant/deleted leak)
+  let join_mock = @driver.MemoryMockDriver::MemoryMockDriver(
+    dialect=@dialect.DialectKind::Postgres,
+  )
+  let join_db = @query.Db::Db(
+    join_mock,
+    hooks=[
+      @query.TenantHook::TenantHook() as &@query.QueryHook,
+      @query.SoftDeleteHook::SoftDeleteHook(
+        strategy=@query.SoftDeleteStrategy::ZeroOrId(id_col="id"),
+      )
+      as &@query.QueryHook,
+    ],
+    default_ctx=@query.QueryContext::QueryContext(tenant_id="tenant-a"),
+  )
+  join_mock.push_query_result([])
+  let _ : Array[@schema.SqlRow] = join_db.find_all(
+    @ast.SelectAst::SelectAst(
+      from_table="shared_items",
+      joins=[
+        @ast.JoinClause::{
+          kind: @ast.JoinKind::Right,
+          table: "orders",
+          alias_: None,
+          on: @ast.Expr::Binary(
+            left=@ast.Expr::Column(table="shared_items", name="id"),
+            op=@ast.BinaryOp::Eq,
+            right=@ast.Expr::Column(table="orders", name="item_id"),
+          ),
+        },
+      ],
+      join_metas=[
+        @ast.JoinTableMeta::{
+          join_index: 0,
+          soft_delete_col: Some("deleted"),
+          tenant_col: Some("tenant_id"),
+        },
+      ],
+    ),
+  )
+  let rj_sql = join_mock.recorded_queries()[0].sql
+  assert_true(rj_sql.contains("WHERE"))
+  assert_true(rj_sql.contains("\"orders\".\"tenant_id\" = $1"))
+  assert_true(rj_sql.contains("\"orders\".\"deleted\" = $2"))
+
+  // 3. SoftDeleteHook ZeroOrId: SELECT filters `deleted = 0`, DELETE rewrites to `SET deleted = id`
+  mock.clear_recorded()
+  mock.push_query_result([])
+  let _ : Array[@schema.SqlRow] = db.find_all(
+    @ast.SelectAst::SelectAst(from_table="sys_user", soft_delete_col="deleted"),
+  )
+  let sel_q = mock.recorded_queries()[0]
+  assert_true(sel_q.sql.contains("`sys_user`.`deleted` = ?"))
+  assert_eq(sel_q.params[0], @schema.SqlValue::Int64(0L))
+
+  mock.clear_recorded()
+  mock.push_exec_result(@driver.ExecResult::ExecResult(rows_affected=1L))
+  ignore(
+    db.delete(
+      @ast.DeleteAst::DeleteAst(
+        table="sys_user",
+        soft_delete_col="deleted",
+        where_clause=@ast.Expr::Binary(
+          left=@ast.Expr::Column(table="sys_user", name="id"),
+          op=@ast.BinaryOp::Eq,
+          right=@ast.Expr::Param(@schema.SqlValue::Int64(42L)),
+        ),
+      ),
+    ),
+  )
+  let del_q = mock.recorded_queries()[0]
+  assert_true(
+    del_q.sql.has_prefix("UPDATE `sys_user` SET `deleted` = `sys_user`.`id`"),
+  )
+
+  // skip_soft_delete=true performs physical DELETE
+  mock.clear_recorded()
+  mock.push_exec_result(@driver.ExecResult::ExecResult(rows_affected=1L))
+  let hard_db = db.with_context(
+    @query.QueryContext::QueryContext(skip_soft_delete=true),
+  )
+  ignore(
+    hard_db.delete(
+      @ast.DeleteAst::DeleteAst(
+        table="sys_user",
+        soft_delete_col="deleted",
+        where_clause=@ast.Expr::Binary(
+          left=@ast.Expr::Column(table="sys_user", name="id"),
+          op=@ast.BinaryOp::Eq,
+          right=@ast.Expr::Param(@schema.SqlValue::Int64(42L)),
+        ),
+      ),
+    ),
+  )
+  assert_true(
+    mock.recorded_queries()[0].sql.has_prefix("DELETE FROM `sys_user`"),
+  )
 }

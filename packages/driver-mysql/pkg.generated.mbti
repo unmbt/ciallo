@@ -1,0 +1,133 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-driver-mysql"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-data/pool",
+  "unmbt/ciallo-driver-mysql/proto",
+  "unmbt/ciallo-orm/dialect",
+  "unmbt/ciallo-orm/driver",
+  "unmbt/ciallo-orm/schema",
+}
+
+// Values
+pub fn caching_sha2_password(String, BytesView) -> Bytes
+
+pub fn default_mysql_connector() -> MysqlConnector
+
+pub fn encode_handshake_response41(user~ : String, auth_response~ : Bytes, database? : String, auth_plugin? : String, capabilities? : UInt32, max_packet_size? : UInt32, charset? : Byte) -> Bytes
+
+pub fn encode_packet(Bytes, Byte) -> (Bytes, Byte)
+
+pub fn encode_ssl_request(capabilities? : UInt32, max_packet_size? : UInt32, charset? : Byte) -> Bytes
+
+pub fn map_mysql_error(@proto.ErrPacket) -> @codec.DataError
+
+pub fn mysql_native_password(String, BytesView) -> Bytes
+
+pub fn parse_eof_packet(Bytes) -> @proto.EofPacket raise @codec.DataError
+
+pub fn parse_err_packet(Bytes) -> @proto.ErrPacket raise @codec.DataError
+
+pub fn parse_handshake_v10(Bytes) -> @proto.HandshakeV10 raise @codec.DataError
+
+pub fn parse_ok_packet(Bytes) -> @proto.OkPacket raise @codec.DataError
+
+pub fn sha1(BytesView) -> Bytes
+
+// Errors
+
+// Types and methods
+pub struct MockMysqlTransport {
+  // private fields
+}
+pub fn MockMysqlTransport::MockMysqlTransport(responses? : Array[Bytes], responder? : (Bytes) -> Array[Bytes]) -> Self
+pub fn MockMysqlTransport::is_closed(Self) -> Bool
+pub fn MockMysqlTransport::push_response(Self, Bytes) -> Unit
+pub fn MockMysqlTransport::set_responder(Self, (Bytes) -> Array[Bytes]) -> Unit
+pub fn MockMysqlTransport::written_frames(Self) -> Array[Bytes]
+pub impl MysqlTransport for MockMysqlTransport
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MysqlConfig {
+  host : String
+  port : Int32
+  user : String
+  password : String
+  database : String
+  charset : String
+  timezone : String?
+  ssl_mode : SslMode
+  connect_timeout_ms : Int32
+  statement_cache_size : Int32
+  pool : @pool.PoolConfig
+}
+pub fn MysqlConfig::MysqlConfig(host? : String, port? : Int32, user? : String, password? : String, database? : String, charset? : String, timezone? : String, ssl_mode? : SslMode, connect_timeout_ms? : Int32, statement_cache_size? : Int32, pool? : @pool.PoolConfig) -> Self
+pub fn MysqlConfig::from_url(StringView) -> Self raise @codec.DataError
+
+pub struct MysqlConnection {
+  // private fields
+}
+pub async fn MysqlConnection::close(Self) -> Unit noraise
+pub fn MysqlConnection::connection_id(Self) -> UInt32
+pub async fn MysqlConnection::exec_sql(Self, String, Array[@schema.SqlValue]) -> (Array[@schema.SqlRow], @driver.ExecResult) raise @codec.DataError
+pub async fn MysqlConnection::handshake(&MysqlTransport, MysqlConfig) -> Self raise @codec.DataError
+pub fn MysqlConnection::is_closed(Self) -> Bool
+pub async fn MysqlConnection::ping(Self) -> Bool raise @codec.DataError
+pub async fn MysqlConnection::query_text(Self, String) -> (Array[@schema.SqlRow], @driver.ExecResult) raise @codec.DataError
+pub fn MysqlConnection::server_version(Self) -> String
+
+pub struct MysqlConnector {
+  open : async (MysqlConfig) -> &MysqlTransport raise @codec.DataError
+}
+pub fn MysqlConnector::MysqlConnector(open~ : async (MysqlConfig) -> &MysqlTransport raise @codec.DataError) -> Self
+
+pub struct MysqlDriver {
+  // private fields
+}
+pub fn MysqlDriver::MysqlDriver(MysqlConfig) -> Self
+pub async fn MysqlDriver::acquire_advisory_lock(Self, Int64) -> (async () -> Unit) raise @codec.DataError
+pub async fn MysqlDriver::begin_tx(Self) -> &@driver.SqlTx raise @codec.DataError
+pub async fn MysqlDriver::close(Self) -> Unit
+pub fn MysqlDriver::config(Self) -> MysqlConfig
+pub fn MysqlDriver::dialect(Self) -> @dialect.DialectKind
+pub async fn MysqlDriver::execute(Self, String, Array[@schema.SqlValue]) -> @driver.ExecResult raise @codec.DataError
+pub fn MysqlDriver::from_url(StringView) -> Self raise @codec.DataError
+pub fn MysqlDriver::max_bind_params(Self) -> Int32
+pub async fn MysqlDriver::query_rows(Self, String, Array[@schema.SqlValue]) -> Array[@schema.SqlRow] raise @codec.DataError
+pub async fn MysqlDriver::run_background(Self) -> Unit
+pub fn MysqlDriver::with_connector(MysqlConfig, MysqlConnector) -> Self
+pub impl @driver.SqlDriver for MysqlDriver
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum SslMode {
+  Disable
+  Prefer
+  Require
+}
+
+// Type aliases
+pub using @proto {type ColumnDefPacket}
+
+pub using @proto {type EofPacket}
+
+pub using @proto {type ErrPacket}
+
+pub using @proto {type HandshakeV10}
+
+pub using @proto {type MysqlPacketDecoder}
+
+pub using @proto {type OkPacket}
+
+pub using @proto {type StmtPrepareOk}
+
+// Traits
+pub(open) trait MysqlTransport {
+  async fn write_all(Self, Bytes) -> Unit raise @codec.DataError
+  async fn read_chunk(Self) -> Bytes? raise @codec.DataError
+  async fn upgrade_tls(Self, String) -> Unit raise @codec.DataError
+  fn is_tls(Self) -> Bool
+  async fn close(Self) -> Unit
+}

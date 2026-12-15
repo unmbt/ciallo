@@ -1,0 +1,14 @@
+import {
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/json",
+  "moonbitlang/core/string",
+  "unmbt/webstd/crypto",
+  "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-orm/schema" @orm_schema,
+}
+
+import {
+  "unmbt/ciallo-driver-mysql/proto",
+} for "test"
+
+supported_targets = "-all+native+js+wasm+wasm-gc"

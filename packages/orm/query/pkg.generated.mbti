@@ -65,9 +65,17 @@ pub fn[T : @unmbt/ciallo-orm/schema.ToSqlValue] to_sql_values(Array[T]) -> Array
 pub struct AuditHook {
   created_at_col : String?
   updated_at_col : String?
+  created_by_col : String?
+  updated_by_col : String?
+  timestamp_unit : TimestampUnit
 }
-pub fn AuditHook::AuditHook(created_at_col? : String, updated_at_col? : String) -> Self
+pub fn AuditHook::AuditHook(created_at_col? : String, updated_at_col? : String, created_by_col? : String, updated_by_col? : String, timestamp_unit? : TimestampUnit) -> Self
 pub impl QueryHook for AuditHook
+
+pub struct BlockAttackHook {
+}
+pub fn BlockAttackHook::BlockAttackHook() -> Self
+pub impl QueryHook for BlockAttackHook
 
 #derive(Eq, @debug.Debug)
 pub(all) struct CursorKeySpec {
@@ -220,14 +228,28 @@ pub fn[A, B, C] SelectBuilder3::limit(Self[A, B, C], Int32) -> Self[A, B, C]
 pub fn[A, B, C] SelectBuilder3::where_(Self[A, B, C], @ast.Expr) -> Self[A, B, C]
 
 pub struct SoftDeleteHook {
+  strategy : SoftDeleteStrategy
 }
-pub fn SoftDeleteHook::SoftDeleteHook() -> Self
+pub fn SoftDeleteHook::SoftDeleteHook(strategy? : SoftDeleteStrategy) -> Self
 pub impl QueryHook for SoftDeleteHook
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum SoftDeleteStrategy {
+  TimestampNull
+  ZeroOrId(id_col~ : String)
+}
 
 pub struct TenantHook {
 }
 pub fn TenantHook::TenantHook() -> Self
 pub impl QueryHook for TenantHook
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TimestampUnit {
+  Micros
+  Millis
+}
 
 // Type aliases
 
@@ -237,4 +259,5 @@ pub(open) trait QueryHook {
   fn on_before_insert(Self, @ast.InsertAst, QueryContext) -> @ast.InsertAst raise @codec.DataError = _
   fn on_before_update(Self, @ast.UpdateAst, QueryContext) -> @ast.UpdateAst raise @codec.DataError = _
   fn on_before_delete(Self, @ast.DeleteAst, QueryContext) -> DeleteRewrite raise @codec.DataError = _
+  fn on_before_soft_delete(Self, @ast.UpdateAst, QueryContext) -> @ast.UpdateAst raise @codec.DataError = _
 }

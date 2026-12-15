@@ -1,5 +1,6 @@
 export type {
   BuildConfig,
+  CialloAppConfig,
   CialloConfig,
   EdenGenConfig,
   GenConfig,

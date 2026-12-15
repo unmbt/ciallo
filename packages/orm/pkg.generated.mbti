@@ -103,6 +103,8 @@ pub using @query {type AuditHook}
 
 pub using @ast {type BinaryOp}
 
+pub using @query {type BlockAttackHook}
+
 pub using @ast {type Col}
 
 pub using @unmbt/ciallo-orm/schema {type ColumnIndex}
@@ -165,6 +167,8 @@ pub using @ast {type SelectColumn}
 
 pub using @query {type SoftDeleteHook}
 
+pub using @query {type SoftDeleteStrategy}
+
 pub using @ast {type SortDir}
 
 pub using @unmbt/ciallo-orm/schema {type SqlRow}
@@ -174,6 +178,8 @@ pub using @unmbt/ciallo-orm/schema {type SqlValue}
 pub using @ast {type TableRef}
 
 pub using @query {type TenantHook}
+
+pub using @query {type TimestampUnit}
 
 pub using @ast {type UnaryOp}
 

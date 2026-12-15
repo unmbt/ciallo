@@ -94,6 +94,7 @@ pub impl FromSqlValue for Int32 with fn from_sql_value(v) -> Int32 raise @codec.
   match v {
     Int32(n) => n
     Int64(n) => n.to_int()
+    Bool(b) => if b { 1 } else { 0 }
     _ =>
       raise @codec.DataError::DecodeFailed(
         field="<int32>",
@@ -107,6 +108,7 @@ pub impl FromSqlValue for Int64 with fn from_sql_value(v) -> Int64 raise @codec.
   match v {
     Int64(n) => n
     Int32(n) => n.to_int64()
+    Bool(b) => if b { 1L } else { 0L }
     Text(s) =>
       @string.parse_int64(s) catch {
         _ =>

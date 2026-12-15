@@ -27,7 +27,7 @@ export interface GenConfig {
   schemas?: SchemaGenConfig[];
   openapiTestPkg?: string;
   openapiTestTarget?: string;
-  eden?: EdenGenConfig;
+  eden?: EdenGenConfig | EdenGenConfig[];
 }
 
 export interface QjsPackConfig {
@@ -55,14 +55,19 @@ export interface BuildConfig {
   cf?: TargetBuildConfig;
 }
 
-export interface CialloConfig {
-  cialloRoot?: string;
-  cialloGenVersion?: string;
+export interface CialloAppConfig {
+  cwd?: string;
   frontendDir?: string;
   frontendPackageManager?: PackageManager;
   frontendBuildScript?: string;
   gen?: GenConfig;
   build?: BuildConfig;
+}
+
+export interface CialloConfig extends Omit<CialloAppConfig, "cwd"> {
+  cialloRoot?: string;
+  cialloGenVersion?: string;
+  apps?: Record<string, CialloAppConfig>;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -109,6 +114,162 @@ function assertOptionalBoolean(
   return v;
 }
 
+function parseEdenEntry(raw: unknown, path: string): EdenGenConfig {
+  if (!isRecord(raw)) {
+    throw new Error(`Invalid ciallo config: '${path}' must be an object`);
+  }
+  const targetRaw = assertOptionalString(raw, "target", path);
+  if (targetRaw !== undefined && targetRaw !== "ts" && targetRaw !== "mbt") {
+    throw new Error(
+      `Invalid ciallo config: '${path}.target' must be 'ts' or 'mbt'`,
+    );
+  }
+  const withRuntime = assertOptionalBoolean(raw, "withRuntime", path);
+  if (targetRaw === "mbt" && withRuntime === true) {
+    throw new Error(
+      `Invalid ciallo config: '${path}.withRuntime' is only supported when '${path}.target' is 'ts'`,
+    );
+  }
+  return {
+    from: assertString(raw, "from", path),
+    out: assertString(raw, "out", path),
+    target: targetRaw,
+    withRuntime,
+  };
+}
+
+function parseGenConfig(raw: unknown, path: string): GenConfig {
+  if (!isRecord(raw)) {
+    throw new Error(`Invalid ciallo config: '${path}' must be an object`);
+  }
+  const gen: GenConfig = {};
+  if (raw["migrations"] !== undefined) {
+    if (!isRecord(raw["migrations"])) {
+      throw new Error(
+        `Invalid ciallo config: '${path}.migrations' must be an object`,
+      );
+    }
+    const m = raw["migrations"];
+    gen.migrations = {
+      dir: assertString(m, "dir", `${path}.migrations`),
+      out: assertString(m, "out", `${path}.migrations`),
+      fnName: assertOptionalString(m, "fnName", `${path}.migrations`),
+      migrateAlias: assertOptionalString(
+        m,
+        "migrateAlias",
+        `${path}.migrations`,
+      ),
+    };
+  }
+  if (raw["schemas"] !== undefined) {
+    if (!Array.isArray(raw["schemas"])) {
+      throw new Error(
+        `Invalid ciallo config: '${path}.schemas' must be an array`,
+      );
+    }
+    gen.schemas = raw["schemas"].map((item, idx) => {
+      if (!isRecord(item)) {
+        throw new Error(
+          `Invalid ciallo config: '${path}.schemas[${idx}]' must be an object`,
+        );
+      }
+      return {
+        input: assertString(item, "input", `${path}.schemas[${idx}]`),
+        output: assertString(item, "output", `${path}.schemas[${idx}]`),
+      };
+    });
+  }
+  gen.openapiTestPkg = assertOptionalString(raw, "openapiTestPkg", path);
+  gen.openapiTestTarget = assertOptionalString(raw, "openapiTestTarget", path);
+  if (raw["eden"] !== undefined) {
+    if (Array.isArray(raw["eden"])) {
+      if (raw["eden"].length === 0) {
+        throw new Error(
+          `Invalid ciallo config: '${path}.eden' array must not be empty`,
+        );
+      }
+      gen.eden = raw["eden"].map((item, idx) =>
+        parseEdenEntry(item, `${path}.eden[${idx}]`),
+      );
+    } else {
+      gen.eden = parseEdenEntry(raw["eden"], `${path}.eden`);
+    }
+  }
+  return gen;
+}
+
+function parseBuildConfig(raw: unknown, path: string): BuildConfig {
+  if (!isRecord(raw)) {
+    throw new Error(`Invalid ciallo config: '${path}' must be an object`);
+  }
+  const build: BuildConfig = {};
+  const parseTarget = (obj: unknown, name: string): TargetBuildConfig => {
+    if (!isRecord(obj)) {
+      throw new Error(
+        `Invalid ciallo config: '${path}.${name}' must be an object`,
+      );
+    }
+    return {
+      pkg: assertString(obj, "pkg", `${path}.${name}`),
+      release: assertOptionalBoolean(obj, "release", `${path}.${name}`),
+      denyWarn: assertOptionalBoolean(obj, "denyWarn", `${path}.${name}`),
+      skipFrontend: assertOptionalBoolean(
+        obj,
+        "skipFrontend",
+        `${path}.${name}`,
+      ),
+    };
+  };
+  if (raw["native"] !== undefined) {
+    const base = parseTarget(raw["native"], "native");
+    const nativeRaw = raw["native"] as Record<string, unknown>;
+    const nativeCfg: NativeBuildConfig = { ...base };
+    if (nativeRaw["qjsPack"] !== undefined) {
+      if (!isRecord(nativeRaw["qjsPack"])) {
+        throw new Error(
+          `Invalid ciallo config: '${path}.native.qjsPack' must be an object`,
+        );
+      }
+      const q = nativeRaw["qjsPack"];
+      nativeCfg.qjsPack = {
+        serverDir: assertString(q, "serverDir", `${path}.native.qjsPack`),
+        clientDir: assertOptionalString(
+          q,
+          "clientDir",
+          `${path}.native.qjsPack`,
+        ),
+        outDir: assertString(q, "outDir", `${path}.native.qjsPack`),
+        entry: assertOptionalString(q, "entry", `${path}.native.qjsPack`),
+        cPrefix: assertOptionalString(q, "cPrefix", `${path}.native.qjsPack`),
+      };
+    }
+    build.native = nativeCfg;
+  }
+  if (raw["js"] !== undefined) {
+    build.js = parseTarget(raw["js"], "js");
+  }
+  if (raw["cf"] !== undefined) {
+    build.cf = parseTarget(raw["cf"], "cf");
+  }
+  return build;
+}
+
+function parsePackageManager(
+  obj: Record<string, unknown>,
+  path: string,
+): PackageManager | undefined {
+  const pm = assertOptionalString(obj, "frontendPackageManager", path);
+  if (pm !== undefined) {
+    if (pm !== "pnpm" && pm !== "bun" && pm !== "npm") {
+      throw new Error(
+        `Invalid ciallo config: '${path}.frontendPackageManager' must be 'pnpm', 'bun', or 'npm'`,
+      );
+    }
+    return pm;
+  }
+  return undefined;
+}
+
 export function parseConfig(raw: unknown): CialloConfig {
   if (!isRecord(raw)) {
     throw new Error("Invalid ciallo config: root must be a JSON object");
@@ -122,127 +283,56 @@ export function parseConfig(raw: unknown): CialloConfig {
     "frontendBuildScript",
     "config",
   );
-  const pm = assertOptionalString(raw, "frontendPackageManager", "config");
-  if (pm !== undefined) {
-    if (pm !== "pnpm" && pm !== "bun" && pm !== "npm") {
-      throw new Error(
-        "Invalid ciallo config: 'config.frontendPackageManager' must be 'pnpm', 'bun', or 'npm'",
-      );
-    }
-    cfg.frontendPackageManager = pm;
-  }
+  cfg.frontendPackageManager = parsePackageManager(raw, "config");
 
   if (raw["gen"] !== undefined) {
-    if (!isRecord(raw["gen"])) {
-      throw new Error("Invalid ciallo config: 'gen' must be an object");
-    }
-    const g = raw["gen"];
-    const gen: GenConfig = {};
-    if (g["migrations"] !== undefined) {
-      if (!isRecord(g["migrations"])) {
-        throw new Error("Invalid ciallo config: 'gen.migrations' must be an object");
-      }
-      const m = g["migrations"];
-      gen.migrations = {
-        dir: assertString(m, "dir", "gen.migrations"),
-        out: assertString(m, "out", "gen.migrations"),
-        fnName: assertOptionalString(m, "fnName", "gen.migrations"),
-        migrateAlias: assertOptionalString(m, "migrateAlias", "gen.migrations"),
-      };
-    }
-    if (g["schemas"] !== undefined) {
-      if (!Array.isArray(g["schemas"])) {
-        throw new Error("Invalid ciallo config: 'gen.schemas' must be an array");
-      }
-      gen.schemas = g["schemas"].map((item, idx) => {
-        if (!isRecord(item)) {
-          throw new Error(
-            `Invalid ciallo config: 'gen.schemas[${idx}]' must be an object`,
-          );
-        }
-        return {
-          input: assertString(item, "input", `gen.schemas[${idx}]`),
-          output: assertString(item, "output", `gen.schemas[${idx}]`),
-        };
-      });
-    }
-    gen.openapiTestPkg = assertOptionalString(g, "openapiTestPkg", "gen");
-    gen.openapiTestTarget = assertOptionalString(g, "openapiTestTarget", "gen");
-    if (g["eden"] !== undefined) {
-      if (!isRecord(g["eden"])) {
-        throw new Error("Invalid ciallo config: 'gen.eden' must be an object");
-      }
-      const e = g["eden"];
-      const targetRaw = assertOptionalString(e, "target", "gen.eden");
-      if (targetRaw !== undefined && targetRaw !== "ts" && targetRaw !== "mbt") {
-        throw new Error(
-          "Invalid ciallo config: 'gen.eden.target' must be 'ts' or 'mbt'",
-        );
-      }
-      const withRuntime = assertOptionalBoolean(e, "withRuntime", "gen.eden");
-      if (targetRaw === "mbt" && withRuntime === true) {
-        throw new Error(
-          "Invalid ciallo config: 'gen.eden.withRuntime' is only supported when 'gen.eden.target' is 'ts'",
-        );
-      }
-      gen.eden = {
-        from: assertString(e, "from", "gen.eden"),
-        out: assertString(e, "out", "gen.eden"),
-        target: targetRaw,
-        withRuntime,
-      };
-    }
-    cfg.gen = gen;
+    cfg.gen = parseGenConfig(raw["gen"], "gen");
   }
 
   if (raw["build"] !== undefined) {
-    if (!isRecord(raw["build"])) {
-      throw new Error("Invalid ciallo config: 'build' must be an object");
+    cfg.build = parseBuildConfig(raw["build"], "build");
+  }
+
+  if (raw["apps"] !== undefined) {
+    if (!isRecord(raw["apps"])) {
+      throw new Error("Invalid ciallo config: 'apps' must be an object");
     }
-    const b = raw["build"];
-    const build: BuildConfig = {};
-    const parseTarget = (
-      obj: unknown,
-      name: string,
-    ): TargetBuildConfig => {
-      if (!isRecord(obj)) {
-        throw new Error(`Invalid ciallo config: 'build.${name}' must be an object`);
+    const apps: Record<string, CialloAppConfig> = Object.create(null);
+    for (const [appName, appRaw] of Object.entries(raw["apps"])) {
+      if (
+        appName.trim().length === 0 ||
+        appName === "__proto__" ||
+        appName === "prototype" ||
+        appName === "constructor"
+      ) {
+        throw new Error(
+          `Invalid ciallo config: invalid app name '${appName}' in 'apps'`,
+        );
       }
-      return {
-        pkg: assertString(obj, "pkg", `build.${name}`),
-        release: assertOptionalBoolean(obj, "release", `build.${name}`),
-        denyWarn: assertOptionalBoolean(obj, "denyWarn", `build.${name}`),
-        skipFrontend: assertOptionalBoolean(obj, "skipFrontend", `build.${name}`),
-      };
-    };
-    if (b["native"] !== undefined) {
-      const base = parseTarget(b["native"], "native");
-      const nativeRaw = b["native"] as Record<string, unknown>;
-      const nativeCfg: NativeBuildConfig = { ...base };
-      if (nativeRaw["qjsPack"] !== undefined) {
-        if (!isRecord(nativeRaw["qjsPack"])) {
-          throw new Error(
-            "Invalid ciallo config: 'build.native.qjsPack' must be an object",
-          );
-        }
-        const q = nativeRaw["qjsPack"];
-        nativeCfg.qjsPack = {
-          serverDir: assertString(q, "serverDir", "build.native.qjsPack"),
-          clientDir: assertOptionalString(q, "clientDir", "build.native.qjsPack"),
-          outDir: assertString(q, "outDir", "build.native.qjsPack"),
-          entry: assertOptionalString(q, "entry", "build.native.qjsPack"),
-          cPrefix: assertOptionalString(q, "cPrefix", "build.native.qjsPack"),
-        };
+      if (!isRecord(appRaw)) {
+        throw new Error(
+          `Invalid ciallo config: 'apps.${appName}' must be an object`,
+        );
       }
-      build.native = nativeCfg;
+      const appPath = `apps.${appName}`;
+      const appCfg: CialloAppConfig = {};
+      appCfg.cwd = assertOptionalString(appRaw, "cwd", appPath);
+      appCfg.frontendDir = assertOptionalString(appRaw, "frontendDir", appPath);
+      appCfg.frontendBuildScript = assertOptionalString(
+        appRaw,
+        "frontendBuildScript",
+        appPath,
+      );
+      appCfg.frontendPackageManager = parsePackageManager(appRaw, appPath);
+      if (appRaw["gen"] !== undefined) {
+        appCfg.gen = parseGenConfig(appRaw["gen"], `${appPath}.gen`);
+      }
+      if (appRaw["build"] !== undefined) {
+        appCfg.build = parseBuildConfig(appRaw["build"], `${appPath}.build`);
+      }
+      apps[appName] = appCfg;
     }
-    if (b["js"] !== undefined) {
-      build.js = parseTarget(b["js"], "js");
-    }
-    if (b["cf"] !== undefined) {
-      build.cf = parseTarget(b["cf"], "cf");
-    }
-    cfg.build = build;
+    cfg.apps = apps;
   }
 
   return cfg;

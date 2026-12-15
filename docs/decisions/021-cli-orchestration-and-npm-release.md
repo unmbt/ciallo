@@ -33,3 +33,8 @@
 
 - CI（`ci.yml` 的 `js-workspace` 矩阵）自动覆盖 `@unmbt/ciallo-cli` 的 `build` / `typecheck` / `test`（Ubuntu + Windows 双平台）；
 - `.github/workflows/npm-release.yml` 纳入 `scripts/lint-workflows.mbtx` 与 `actionlint` 门禁，严禁在 `run:` 块中直接插值 `${{ inputs.* }}` 或 `${{ github.event.* }}`。
+
+## 4. 修订补充（v0.5 Round 3 / `TASK-03`：多应用 Monorepo 编排）
+
+- 在保持单应用顶层 `gen` / `build` 配置 100% 向后兼容的前提下，扩展 `CialloConfig` 支持 `apps?: Record<string, CialloAppConfig>`，以及 `gen.eden` 支持单对象或 `EdenGenConfig[]` 多目标数组输出；
+- `ciallo gen` 与 `ciallo build <native|js|cf>` 统一支持 `--app <name>` 按应用过滤执行；未指定 `--app` 时按声明顺序编排全部配置应用，`ciallo gen --check` 覆盖所有已配置应用的迁移嵌入、Schema、OpenAPI 与 Eden 产物漂移校验。

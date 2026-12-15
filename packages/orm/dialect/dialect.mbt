@@ -74,10 +74,64 @@ fn Compiler::push_param(self : Compiler, value : @schema.SqlValue) -> Unit {
 priv enum RawSqlState {
   Normal
   SingleQuote
+  EscapeSingleQuote
   DoubleQuote
   Backtick
   LineComment
-  BlockComment
+  BlockComment(Int32)
+  DollarQuote(String)
+}
+
+///|
+fn is_sql_ident_cu(cu : UInt16) -> Bool {
+  (cu >= 'a' && cu <= 'z') ||
+  (cu >= 'A' && cu <= 'Z') ||
+  (cu >= '0' && cu <= '9') ||
+  cu == '_' ||
+  cu == '$' ||
+  cu >= 0x80
+}
+
+///|
+fn parse_pg_dollar_tag(sql : String, start : Int32, len : Int32) -> String? {
+  if start >= len || sql.code_unit_at(start) != '$' {
+    return None
+  }
+  if start > 0 && is_sql_ident_cu(sql.code_unit_at(start - 1)) {
+    return None
+  }
+  let mut j = start + 1
+  if j < len && sql.code_unit_at(j) == '$' {
+    return Some("$$")
+  }
+  if j >= len {
+    return None
+  }
+  let first = sql.code_unit_at(j)
+  let valid_start = (first >= 'a' && first <= 'z') ||
+    (first >= 'A' && first <= 'Z') ||
+    first == '_' ||
+    first >= 0x80
+  if !valid_start {
+    return None
+  }
+  j += 1
+  while j < len {
+    let c = sql.code_unit_at(j)
+    if c == '$' {
+      return Some(sql[start:j + 1].to_owned())
+    }
+    let valid_cont = (c >= 'a' && c <= 'z') ||
+      (c >= 'A' && c <= 'Z') ||
+      (c >= '0' && c <= '9') ||
+      c == '_' ||
+      c >= 0x80
+    if !valid_cont {
+      return None
+    }
+    j += 1
+  }
+  None
 }
 
 ///|
@@ -89,12 +143,14 @@ fn write_sql_code_unit(
 ) -> Int32 {
   let cu = sql.code_unit_at(i)
   if cu >= 0xD800 && cu <= 0xDBFF && i + 1 < len {
-    buf.write_string(sql[i:i + 2].to_owned())
-    i + 2
-  } else {
-    buf.write_char(cu.to_int().unsafe_to_char())
-    i + 1
+    let low = sql.code_unit_at(i + 1)
+    if low >= 0xDC00 && low <= 0xDFFF {
+      buf.write_string(sql[i:i + 2].to_owned())
+      return i + 2
+    }
   }
+  buf.write_char(cu.to_int().unsafe_to_char())
+  i + 1
 }
 
 ///|
@@ -110,7 +166,16 @@ fn Compiler::write_expr(self : Compiler, expr : @ast.Expr) -> Unit {
         let cu = sql.code_unit_at(i)
         match state {
           Normal =>
-            if cu == '\'' {
+            if self.dialect == DialectKind::Postgres &&
+              (cu == 'E' || cu == 'e') &&
+              i + 1 < len &&
+              sql.code_unit_at(i + 1) == '\'' &&
+              (i == 0 || !is_sql_ident_cu(sql.code_unit_at(i - 1))) {
+              state = EscapeSingleQuote
+              self.buf.write_char(cu.to_int().unsafe_to_char())
+              self.buf.write_char('\'')
+              i += 2
+            } else if cu == '\'' {
               state = SingleQuote
               self.buf.write_char('\'')
               i += 1
@@ -118,18 +183,42 @@ fn Compiler::write_expr(self : Compiler, expr : @ast.Expr) -> Unit {
               state = DoubleQuote
               self.buf.write_char('"')
               i += 1
-            } else if cu == '`' {
+            } else if self.dialect != DialectKind::Postgres && cu == '`' {
               state = Backtick
               self.buf.write_char('`')
               i += 1
+            } else if self.dialect == DialectKind::Postgres && cu == '$' {
+              match parse_pg_dollar_tag(sql, i, len) {
+                Some(tag) => {
+                  state = DollarQuote(tag)
+                  self.buf.write_string(tag)
+                  i += tag.length()
+                }
+                None => {
+                  self.buf.write_char('$')
+                  i += 1
+                }
+              }
             } else if cu == '-' && i + 1 < len && sql.code_unit_at(i + 1) == '-' {
               state = LineComment
               self.buf.write_string("--")
               i += 2
+            } else if self.dialect == DialectKind::MySql && cu == '#' {
+              state = LineComment
+              self.buf.write_char('#')
+              i += 1
             } else if cu == '/' && i + 1 < len && sql.code_unit_at(i + 1) == '*' {
-              state = BlockComment
-              self.buf.write_string("/*")
-              i += 2
+              if self.dialect == DialectKind::MySql &&
+                i + 2 < len &&
+                sql.code_unit_at(i + 2) == '!' {
+                // MySQL executable comment `/*!...*/`: stay in Normal state so `?` expands
+                self.buf.write_string("/*!")
+                i += 3
+              } else {
+                state = BlockComment(1)
+                self.buf.write_string("/*")
+                i += 2
+              }
             } else if cu == '?' {
               if i + 1 < len && sql.code_unit_at(i + 1) == '?' {
                 self.buf.write_char('?')
@@ -146,7 +235,26 @@ fn Compiler::write_expr(self : Compiler, expr : @ast.Expr) -> Unit {
               i = write_sql_code_unit(self.buf, sql, i, len)
             }
           SingleQuote =>
-            if cu == '\'' {
+            if self.dialect == DialectKind::MySql && cu == '\\' && i + 1 < len {
+              self.buf.write_char('\\')
+              i = write_sql_code_unit(self.buf, sql, i + 1, len)
+            } else if cu == '\'' {
+              self.buf.write_char('\'')
+              if i + 1 < len && sql.code_unit_at(i + 1) == '\'' {
+                self.buf.write_char('\'')
+                i += 2
+              } else {
+                state = Normal
+                i += 1
+              }
+            } else {
+              i = write_sql_code_unit(self.buf, sql, i, len)
+            }
+          EscapeSingleQuote =>
+            if cu == '\\' && i + 1 < len {
+              self.buf.write_char('\\')
+              i = write_sql_code_unit(self.buf, sql, i + 1, len)
+            } else if cu == '\'' {
               self.buf.write_char('\'')
               if i + 1 < len && sql.code_unit_at(i + 1) == '\'' {
                 self.buf.write_char('\'')
@@ -159,7 +267,10 @@ fn Compiler::write_expr(self : Compiler, expr : @ast.Expr) -> Unit {
               i = write_sql_code_unit(self.buf, sql, i, len)
             }
           DoubleQuote =>
-            if cu == '"' {
+            if self.dialect == DialectKind::MySql && cu == '\\' && i + 1 < len {
+              self.buf.write_char('\\')
+              i = write_sql_code_unit(self.buf, sql, i + 1, len)
+            } else if cu == '"' {
               self.buf.write_char('"')
               if i + 1 < len && sql.code_unit_at(i + 1) == '"' {
                 self.buf.write_char('"')
@@ -192,14 +303,31 @@ fn Compiler::write_expr(self : Compiler, expr : @ast.Expr) -> Unit {
             } else {
               i = write_sql_code_unit(self.buf, sql, i, len)
             }
-          BlockComment =>
-            if cu == '*' && i + 1 < len && sql.code_unit_at(i + 1) == '/' {
+          BlockComment(depth) =>
+            if self.dialect == DialectKind::Postgres &&
+              cu == '/' &&
+              i + 1 < len &&
+              sql.code_unit_at(i + 1) == '*' {
+              self.buf.write_string("/*")
+              state = BlockComment(depth + 1)
+              i += 2
+            } else if cu == '*' && i + 1 < len && sql.code_unit_at(i + 1) == '/' {
               self.buf.write_string("*/")
-              state = Normal
+              state = if depth <= 1 { Normal } else { BlockComment(depth - 1) }
               i += 2
             } else {
               i = write_sql_code_unit(self.buf, sql, i, len)
             }
+          DollarQuote(tag) => {
+            let tlen = tag.length()
+            if cu == '$' && i + tlen <= len && sql[i:i + tlen].to_owned() == tag {
+              self.buf.write_string(tag)
+              state = Normal
+              i += tlen
+            } else {
+              i = write_sql_code_unit(self.buf, sql, i, len)
+            }
+          }
         }
       }
     }
@@ -220,6 +348,13 @@ fn Compiler::write_expr(self : Compiler, expr : @ast.Expr) -> Unit {
           self.write_expr(right)
           self.buf.write_string(") ESCAPE '\\')")
         }
+        (@ast.BinaryOp::ILike, MySql) => {
+          self.buf.write_string("(LOWER(")
+          self.write_expr(left)
+          self.buf.write_string(") LIKE LOWER(")
+          self.write_expr(right)
+          self.buf.write_string(") ESCAPE '\\\\')")
+        }
         (@ast.BinaryOp::Like, _) => {
           self.buf.write_char('(')
           self.write_expr(left)
@@ -235,10 +370,7 @@ fn Compiler::write_expr(self : Compiler, expr : @ast.Expr) -> Unit {
           self.write_expr(left)
           self.buf.write_string(" ILIKE ")
           self.write_expr(right)
-          match self.dialect {
-            MySql => self.buf.write_string(" ESCAPE '\\\\')")
-            Postgres | Sqlite => self.buf.write_string(" ESCAPE '\\')")
-          }
+          self.buf.write_string(" ESCAPE '\\')")
         }
         _ => {
           self.buf.write_char('(')
@@ -581,19 +713,28 @@ fn Compiler::write_select(self : Compiler, ast : @ast.SelectAst) -> Unit {
       }
     }
   }
-  match ast.limit {
-    Some(lim) => {
-      self.buf.write_string(" LIMIT ")
-      self.push_param(@schema.SqlValue::Int32(lim))
-    }
-    None => ()
-  }
-  match ast.offset {
-    Some(off) => {
-      self.buf.write_string(" OFFSET ")
+  match (self.dialect, ast.limit, ast.offset) {
+    (MySql, None, Some(off)) => {
+      // MySQL requires LIMIT whenever OFFSET is present
+      self.buf.write_string(" LIMIT 18446744073709551615 OFFSET ")
       self.push_param(@schema.SqlValue::Int32(off))
     }
-    None => ()
+    _ => {
+      match ast.limit {
+        Some(lim) => {
+          self.buf.write_string(" LIMIT ")
+          self.push_param(@schema.SqlValue::Int32(lim))
+        }
+        None => ()
+      }
+      match ast.offset {
+        Some(off) => {
+          self.buf.write_string(" OFFSET ")
+          self.push_param(@schema.SqlValue::Int32(off))
+        }
+        None => ()
+      }
+    }
   }
   match (self.dialect, ast.lock_mode) {
     (Postgres | MySql, Some(mode)) =>
@@ -683,15 +824,48 @@ pub fn compile_insert(
                 c.write_ident(oc.target_columns[0])
               }
               @ast.ConflictAction::DoUpdate(set_columns~) => {
+                // On MySQL, `ON DUPLICATE KEY UPDATE` fires on ANY primary or unique key
+                // collision (ignoring `target_columns`). When `ast.tenant_col` is present in
+                // `ast.columns`, guard every assignment with `IF(tcol = VALUES(tcol), ...)`
+                // so a collision against another tenant's PK/UK row becomes a safe no-op.
+                let mysql_tenant_guard : String? = match ast.tenant_col {
+                  Some(tcol) => {
+                    let tl = tcol.to_lower()
+                    let mut found : String? = None
+                    for col in ast.columns {
+                      if col.to_lower() == tl {
+                        found = Some(col)
+                        break
+                      }
+                    }
+                    found
+                  }
+                  None => None
+                }
                 c.buf.write_string(" ON DUPLICATE KEY UPDATE ")
                 for i in 0..<set_columns.length() {
                   if i > 0 {
                     c.buf.write_string(", ")
                   }
                   c.write_ident(set_columns[i])
-                  c.buf.write_string(" = VALUES(")
-                  c.write_ident(set_columns[i])
-                  c.buf.write_char(')')
+                  match mysql_tenant_guard {
+                    Some(tcol) => {
+                      c.buf.write_string(" = IF(")
+                      c.write_ident(tcol)
+                      c.buf.write_string(" = VALUES(")
+                      c.write_ident(tcol)
+                      c.buf.write_string("), VALUES(")
+                      c.write_ident(set_columns[i])
+                      c.buf.write_string("), ")
+                      c.write_ident(set_columns[i])
+                      c.buf.write_char(')')
+                    }
+                    None => {
+                      c.buf.write_string(" = VALUES(")
+                      c.write_ident(set_columns[i])
+                      c.buf.write_char(')')
+                    }
+                  }
                 }
               }
             }

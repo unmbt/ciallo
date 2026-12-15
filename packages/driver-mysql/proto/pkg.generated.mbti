@@ -1,0 +1,227 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-driver-mysql/proto"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-orm/schema",
+}
+
+// Values
+pub fn caching_sha2_password(String, BytesView) -> Bytes
+
+pub let cap_connect_with_db : UInt32
+
+pub let cap_deprecate_eof : UInt32
+
+pub let cap_found_rows : UInt32
+
+pub let cap_long_flag : UInt32
+
+pub let cap_long_password : UInt32
+
+pub let cap_plugin_auth : UInt32
+
+pub let cap_plugin_auth_lenenc_client_data : UInt32
+
+pub let cap_protocol_41 : UInt32
+
+pub let cap_secure_connection : UInt32
+
+pub let cap_ssl : UInt32
+
+pub let cap_transactions : UInt32
+
+pub fn charset_id_for_name(String) -> Byte
+
+pub let charset_utf8mb4_general_ci : Byte
+
+pub let col_flag_binary : UInt32
+
+pub let col_flag_unsigned : UInt32
+
+pub let com_ping : Byte
+
+pub let com_query : Byte
+
+pub let com_quit : Byte
+
+pub let com_stmt_close : Byte
+
+pub let com_stmt_execute : Byte
+
+pub let com_stmt_prepare : Byte
+
+pub fn decode_binary_row(Bytes, Array[ColumnDefPacket]) -> Array[@schema.SqlValue] raise @codec.DataError
+
+pub fn decode_text_row(Bytes, Array[ColumnDefPacket]) -> Array[@schema.SqlValue] raise @codec.DataError
+
+pub fn decode_utf8_lossy(BytesView) -> String
+
+pub let default_client_capabilities : UInt32
+
+pub let default_max_assembled_packet_bytes : Int32
+
+pub fn encode_com_ping() -> Bytes
+
+pub fn encode_com_query(String) -> Bytes
+
+pub fn encode_com_quit() -> Bytes
+
+pub fn encode_com_stmt_close(UInt32) -> Bytes
+
+pub fn encode_com_stmt_execute(UInt32, Array[@schema.SqlValue]) -> Bytes
+
+pub fn encode_com_stmt_prepare(String) -> Bytes
+
+pub fn encode_handshake_response41(user~ : String, auth_response~ : Bytes, database? : String, auth_plugin? : String, capabilities? : UInt32, max_packet_size? : UInt32, charset? : Byte) -> Bytes
+
+pub fn encode_packet(Bytes, Byte) -> (Bytes, Byte)
+
+pub fn encode_ssl_request(capabilities? : UInt32, max_packet_size? : UInt32, charset? : Byte) -> Bytes
+
+pub fn encode_utf8_nul(String) -> Bytes
+
+pub let field_type_bit : Byte
+
+pub let field_type_blob : Byte
+
+pub let field_type_date : Byte
+
+pub let field_type_datetime : Byte
+
+pub let field_type_decimal : Byte
+
+pub let field_type_double : Byte
+
+pub let field_type_float : Byte
+
+pub let field_type_int24 : Byte
+
+pub let field_type_json : Byte
+
+pub let field_type_long : Byte
+
+pub let field_type_long_blob : Byte
+
+pub let field_type_longlong : Byte
+
+pub let field_type_medium_blob : Byte
+
+pub let field_type_newdecimal : Byte
+
+pub let field_type_null : Byte
+
+pub let field_type_short : Byte
+
+pub let field_type_string : Byte
+
+pub let field_type_time : Byte
+
+pub let field_type_timestamp : Byte
+
+pub let field_type_tiny : Byte
+
+pub let field_type_tiny_blob : Byte
+
+pub let field_type_var_string : Byte
+
+pub let field_type_varchar : Byte
+
+pub let field_type_year : Byte
+
+pub fn is_eof_packet(Bytes) -> Bool
+
+pub fn is_resultset_terminator(Bytes, deprecate_eof? : Bool, is_binary? : Bool) -> Bool
+
+pub fn map_mysql_error(ErrPacket) -> @codec.DataError
+
+pub let max_packet_payload : Int32
+
+pub fn mysql_native_password(String, BytesView) -> Bytes
+
+pub fn parse_column_def(Bytes) -> ColumnDefPacket raise @codec.DataError
+
+pub fn parse_eof_packet(Bytes) -> EofPacket raise @codec.DataError
+
+pub fn parse_err_packet(Bytes) -> ErrPacket raise @codec.DataError
+
+pub fn parse_handshake_v10(Bytes) -> HandshakeV10 raise @codec.DataError
+
+pub fn parse_ok_packet(Bytes) -> OkPacket raise @codec.DataError
+
+pub fn parse_resultset_column_count(Bytes) -> Int32 raise @codec.DataError
+
+pub fn parse_stmt_prepare_ok(Bytes) -> StmtPrepareOk raise @codec.DataError
+
+pub fn sha1(BytesView) -> Bytes
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct ColumnDefPacket {
+  schema : String
+  table : String
+  org_table : String
+  name : String
+  org_name : String
+  charset : UInt32
+  column_length : UInt32
+  column_type : Byte
+  flags : UInt32
+  decimals : Byte
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct EofPacket {
+  warnings : UInt32
+  status_flags : UInt32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ErrPacket {
+  error_code : UInt32
+  sql_state : String
+  message : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct HandshakeV10 {
+  protocol_version : Byte
+  server_version : String
+  connection_id : UInt32
+  scramble : Bytes
+  capability_flags : UInt32
+  character_set : Byte
+  status_flags : UInt32
+  auth_plugin_name : String
+}
+
+pub struct MysqlPacketDecoder {
+  // private fields
+}
+pub fn MysqlPacketDecoder::MysqlPacketDecoder(max_assembled_bytes? : Int32) -> Self
+pub fn MysqlPacketDecoder::feed(Self, BytesView) -> Unit
+pub fn MysqlPacketDecoder::next_packet(Self) -> (Bytes, Byte)? raise @codec.DataError
+
+#derive(Eq, @debug.Debug)
+pub(all) struct OkPacket {
+  affected_rows : UInt64
+  last_insert_id : UInt64
+  status_flags : UInt32
+  warnings : UInt32
+  info : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StmtPrepareOk {
+  stmt_id : UInt32
+  num_columns : Int32
+  num_params : Int32
+  warning_count : Int32
+}
+
+// Type aliases
+
+// Traits

@@ -31,11 +31,27 @@ test "AST schema_gen handles nested generics, trailing commas, multi-line attrs,
     out.contains("@schema.schema_ref_of((None : Map[String, Array[Int32]]?))"),
   )
   assert_true(out.contains("@schema.SchemaNode::integer(min=1L, max=100L"))
+  assert_true(out.contains("format=\"uint32\""))
   assert_true(out.contains("format=\"uint64\""))
   assert_false(out.contains("\"password_hash\""))
   assert_true(
     out.contains("contains_dynamic_or_sensitive(_proxy) -> Bool {\n  true\n}"),
   )
+
+  // Int32 with only min=1 must preserve max=2147483647L and format="int32"
+  let page_src =
+    #|#ciallo.schema
+    #|#derive(Debug, Eq)
+    #|pub(all) struct PageParams {
+    #|  /// #ciallo.int(min=1)
+    #|  page_num : Int32?
+    #|}
+  let page_out = @ciallo_gen.generate_schema_source(
+    page_src,
+    file_name="page.mbt",
+  )
+  assert_true(page_out.contains("min=1L, max=2147483647L"))
+  assert_true(page_out.contains("format=\"int32\""))
 }
 
 ///|

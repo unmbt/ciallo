@@ -2,12 +2,14 @@
 using @queue {type QueueError}
 
 ///|
-/// DDL for the `_ciallo_outbox` transactional outbox table (PostgreSQL or SQLite/D1),
+/// DDL for the `_ciallo_outbox` transactional outbox table (PostgreSQL, MySQL 5.7+/8.0+, or SQLite/D1),
 /// including composite polling index `(status, available_at_ms, created_at_ms)`.
 pub fn outbox_table_ddl(dialect : @dialect.DialectKind) -> String {
   match dialect {
     Postgres =>
       "CREATE TABLE IF NOT EXISTS _ciallo_outbox (id TEXT PRIMARY KEY, queue TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', available_at_ms BIGINT NOT NULL DEFAULT 0, locked_at_ms BIGINT, created_at_ms BIGINT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 5, last_error TEXT);\nCREATE INDEX IF NOT EXISTS idx_ciallo_outbox_poll ON _ciallo_outbox (status, available_at_ms, created_at_ms);"
+    MySql =>
+      "CREATE TABLE IF NOT EXISTS `_ciallo_outbox` (`id` VARCHAR(64) PRIMARY KEY, `queue` VARCHAR(191) NOT NULL, `payload` LONGTEXT NOT NULL, `status` VARCHAR(32) NOT NULL DEFAULT 'PENDING', `available_at_ms` BIGINT NOT NULL DEFAULT 0, `locked_at_ms` BIGINT NULL, `created_at_ms` BIGINT NOT NULL, `attempts` INT NOT NULL DEFAULT 0, `max_attempts` INT NOT NULL DEFAULT 5, `last_error` TEXT NULL, INDEX `idx_ciallo_outbox_poll` (`status`, `available_at_ms`, `created_at_ms`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
     _ =>
       "CREATE TABLE IF NOT EXISTS _ciallo_outbox (id TEXT PRIMARY KEY, queue TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING', available_at_ms INTEGER NOT NULL DEFAULT 0, locked_at_ms INTEGER, created_at_ms INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 5, last_error TEXT);\nCREATE INDEX IF NOT EXISTS idx_ciallo_outbox_poll ON _ciallo_outbox (status, available_at_ms, created_at_ms);"
   }
@@ -122,29 +124,95 @@ pub async fn OutboxQueue::poll_and_dispatch(
   let now = self.clock.now_ms()
   let stale_before = now - self.lease_timeout_ms
   let safe_limit = if limit > 0 { limit } else { 1 }
-  let claim_sql = match db.dialect() {
+  let rows : Array[@orm_schema.SqlRow] = match db.dialect() {
+    MySql => {
+      // MySQL 5.7+ / 8.0+ compatible transactional claim (no UPDATE ... RETURNING, no self-referencing subquery)
+      let claimed_rows : Ref[Array[@orm_schema.SqlRow]] = { val: [], }
+      db.transaction(tx => {
+        let selected = tx.exec_query_rows(
+          "SELECT `id`, `queue`, `payload`, `status`, `created_at_ms`, `attempts`, `max_attempts` FROM `_ciallo_outbox` WHERE (`status` = 'PENDING' AND `available_at_ms` <= ?) OR (`status` = 'PROCESSING' AND `locked_at_ms` <= ?) ORDER BY `created_at_ms` ASC LIMIT ? FOR UPDATE",
+          [
+            @orm_schema.SqlValue::Int64(now),
+            @orm_schema.SqlValue::Int64(stale_before),
+            @orm_schema.SqlValue::Int32(safe_limit),
+          ],
+          loc,
+        )
+        if !selected.is_empty() {
+          let placeholders : Array[String] = []
+          let upd_params : Array[@orm_schema.SqlValue] = [
+            @orm_schema.SqlValue::Int64(now),
+          ]
+          let updated_rows : Array[@orm_schema.SqlRow] = []
+          for r in selected {
+            let rid : String = r.decode_by_name("id")
+            let rqueue : String = r.decode_by_name("queue")
+            let rpayload : String = r.decode_by_name("payload")
+            let rcreated : Int64 = r.decode_by_name("created_at_ms")
+            let ratt : Int32 = r.decode_by_name("attempts") catch { _ => 0 }
+            let rmax : Int32 = r.decode_by_name("max_attempts") catch {
+              _ => self.max_attempts
+            }
+            placeholders.push("?")
+            upd_params.push(@orm_schema.SqlValue::Text(rid))
+            updated_rows.push(
+              @orm_schema.SqlRow::SqlRow(
+                columns=[
+                  "id", "queue", "payload", "status", "created_at_ms", "attempts",
+                  "max_attempts",
+                ],
+                values=[
+                  @orm_schema.SqlValue::Text(rid),
+                  @orm_schema.SqlValue::Text(rqueue),
+                  @orm_schema.SqlValue::Text(rpayload),
+                  @orm_schema.SqlValue::Text("PROCESSING"),
+                  @orm_schema.SqlValue::Int64(rcreated),
+                  @orm_schema.SqlValue::Int32(ratt + 1),
+                  @orm_schema.SqlValue::Int32(rmax),
+                ],
+              ),
+            )
+          }
+          let ph = placeholders.join(", ")
+          ignore(
+            tx.exec_mutate(
+              "UPDATE `_ciallo_outbox` SET `status` = 'PROCESSING', `locked_at_ms` = ?, `attempts` = `attempts` + 1 WHERE `id` IN (\{ph})",
+              upd_params,
+              loc,
+            ),
+          )
+          claimed_rows.val = updated_rows
+        }
+      }) catch {
+        err => raise QueueError::BackendFailure("\{Repr(err)}")
+      }
+      claimed_rows.val
+    }
     Postgres =>
-      "UPDATE _ciallo_outbox SET status = 'PROCESSING', locked_at_ms = $1, attempts = attempts + 1 WHERE id IN (SELECT id FROM _ciallo_outbox WHERE (status = 'PENDING' AND available_at_ms <= $1) OR (status = 'PROCESSING' AND locked_at_ms <= $2) ORDER BY created_at_ms ASC LIMIT $3 FOR UPDATE SKIP LOCKED) RETURNING id, queue, payload, status, created_at_ms, attempts, max_attempts"
+      db.exec_query_rows(
+        "UPDATE _ciallo_outbox SET status = 'PROCESSING', locked_at_ms = $1, attempts = attempts + 1 WHERE id IN (SELECT id FROM _ciallo_outbox WHERE (status = 'PENDING' AND available_at_ms <= $1) OR (status = 'PROCESSING' AND locked_at_ms <= $2) ORDER BY created_at_ms ASC LIMIT $3 FOR UPDATE SKIP LOCKED) RETURNING id, queue, payload, status, created_at_ms, attempts, max_attempts",
+        [
+          @orm_schema.SqlValue::Int64(now),
+          @orm_schema.SqlValue::Int64(stale_before),
+          @orm_schema.SqlValue::Int32(safe_limit),
+        ],
+        loc,
+      ) catch {
+        err => raise QueueError::BackendFailure("\{Repr(err)}")
+      }
     _ =>
-      "UPDATE _ciallo_outbox SET status = 'PROCESSING', locked_at_ms = ?, attempts = attempts + 1 WHERE id IN (SELECT id FROM _ciallo_outbox WHERE (status = 'PENDING' AND available_at_ms <= ?) OR (status = 'PROCESSING' AND locked_at_ms <= ?) ORDER BY created_at_ms ASC LIMIT ?) RETURNING id, queue, payload, status, created_at_ms, attempts, max_attempts"
-  }
-  let claim_params : Array[@orm_schema.SqlValue] = match db.dialect() {
-    Postgres =>
-      [
-        @orm_schema.SqlValue::Int64(now),
-        @orm_schema.SqlValue::Int64(stale_before),
-        @orm_schema.SqlValue::Int32(safe_limit),
-      ]
-    _ =>
-      [
-        @orm_schema.SqlValue::Int64(now),
-        @orm_schema.SqlValue::Int64(now),
-        @orm_schema.SqlValue::Int64(stale_before),
-        @orm_schema.SqlValue::Int32(safe_limit),
-      ]
-  }
-  let rows = db.exec_query_rows(claim_sql, claim_params, loc) catch {
-    err => raise QueueError::BackendFailure("\{Repr(err)}")
+      db.exec_query_rows(
+        "UPDATE _ciallo_outbox SET status = 'PROCESSING', locked_at_ms = ?, attempts = attempts + 1 WHERE id IN (SELECT id FROM _ciallo_outbox WHERE (status = 'PENDING' AND available_at_ms <= ?) OR (status = 'PROCESSING' AND locked_at_ms <= ?) ORDER BY created_at_ms ASC LIMIT ?) RETURNING id, queue, payload, status, created_at_ms, attempts, max_attempts",
+        [
+          @orm_schema.SqlValue::Int64(now),
+          @orm_schema.SqlValue::Int64(now),
+          @orm_schema.SqlValue::Int64(stale_before),
+          @orm_schema.SqlValue::Int32(safe_limit),
+        ],
+        loc,
+      ) catch {
+        err => raise QueueError::BackendFailure("\{Repr(err)}")
+      }
   }
   let done_sql = match db.dialect() {
     Postgres =>

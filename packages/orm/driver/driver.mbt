@@ -152,6 +152,37 @@ impl SqlDriver with fn acquire_advisory_lock(self, lock_id) -> (async () -> Unit
         }
       }
     }
+    @dialect.DialectKind::MySql => {
+      let lock_name = "ciallo_lock_\{lock_id}"
+      let rows = self.query_rows("SELECT GET_LOCK(?, 30)", [
+        @schema.SqlValue::Text(lock_name),
+      ])
+      let acquired = if rows.is_empty() || rows[0].values.is_empty() {
+        false
+      } else {
+        match rows[0].values[0] {
+          @schema.SqlValue::Int64(1L)
+          | @schema.SqlValue::Int32(1)
+          | @schema.SqlValue::Text("1") => true
+          _ => false
+        }
+      }
+      if !acquired {
+        raise @codec.DataError::Timeout(
+          op="mysql GET_LOCK(\{lock_name})",
+          elapsed_ms=30_000L,
+        )
+      }
+      () => {
+        ignore(
+          self.query_rows("SELECT RELEASE_LOCK(?)", [
+            @schema.SqlValue::Text(lock_name),
+          ]),
+        ) catch {
+          _ => ()
+        }
+      }
+    }
     _ => () => ()
   }
 }

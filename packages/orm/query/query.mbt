@@ -46,6 +46,7 @@ pub(open) trait QueryHook {
   fn on_before_insert(Self, ast : @ast.InsertAst, ctx : QueryContext) -> @ast.InsertAst raise @codec.DataError = _
   fn on_before_update(Self, ast : @ast.UpdateAst, ctx : QueryContext) -> @ast.UpdateAst raise @codec.DataError = _
   fn on_before_delete(Self, ast : @ast.DeleteAst, ctx : QueryContext) -> DeleteRewrite raise @codec.DataError = _
+  fn on_before_soft_delete(Self, ast : @ast.UpdateAst, ctx : QueryContext) -> @ast.UpdateAst raise @codec.DataError = _
 }
 
 ///|
@@ -66,6 +67,11 @@ impl QueryHook with fn on_before_update(_self, ast, _ctx) -> @ast.UpdateAst rais
 ///|
 impl QueryHook with fn on_before_delete(_self, ast, _ctx) -> DeleteRewrite raise @codec.DataError {
   DeleteRewrite::KeepDelete(ast)
+}
+
+///|
+impl QueryHook with fn on_before_soft_delete(_self, ast, _ctx) -> @ast.UpdateAst raise @codec.DataError {
+  ast
 }
 
 ///|
@@ -321,13 +327,36 @@ async fn[E : @driver.SqlExecutor] exec_rewritten_insert_chunked(
 }
 
 ///|
+fn check_mysql_returning_unsupported(
+  dialect : @dialect.DialectKind,
+  returning : Array[String],
+  op : String,
+) -> Unit raise @codec.DataError {
+  if dialect == @dialect.DialectKind::MySql && !returning.is_empty() {
+    raise @codec.DataError::QueryRejected(
+      "MySQL does not support \{op} ... RETURNING; clear returning columns or use ExecResult.last_insert_id / follow-up SELECT",
+    )
+  }
+}
+
+///|
 pub impl @driver.SqlExecutor for Db with fn exec_insert_ast(self, ast, loc) -> @driver.ExecResult raise @codec.DataError {
+  check_mysql_returning_unsupported(
+    self.driver.dialect(),
+    ast.returning,
+    "INSERT",
+  )
   let rewritten = run_insert_hooks(self.hooks, ast, self.default_ctx)
   exec_rewritten_insert_chunked(self, self.driver.dialect(), rewritten, loc)
 }
 
 ///|
 pub impl @driver.SqlExecutor for Db with fn exec_update_ast(self, ast, loc) -> @driver.ExecResult raise @codec.DataError {
+  check_mysql_returning_unsupported(
+    self.driver.dialect(),
+    ast.returning,
+    "UPDATE",
+  )
   let rewritten = run_update_hooks(self.hooks, ast, self.default_ctx)
   let compiled = @dialect.compile_update(self.driver.dialect(), rewritten)
   let res = self.exec_mutate(compiled.sql, compiled.params, loc)
@@ -346,6 +375,11 @@ pub impl @driver.SqlExecutor for Db with fn exec_update_ast(self, ast, loc) -> @
 
 ///|
 pub impl @driver.SqlExecutor for Db with fn exec_delete_ast(self, ast, loc) -> @driver.ExecResult raise @codec.DataError {
+  check_mysql_returning_unsupported(
+    self.driver.dialect(),
+    ast.returning,
+    "DELETE",
+  )
   match run_delete_hooks(self.hooks, ast, self.default_ctx) {
     KeepDelete(del_ast) => {
       let compiled = @dialect.compile_delete(self.driver.dialect(), del_ast)
@@ -506,6 +540,7 @@ pub impl @driver.SqlExecutor for DbTx with fn exec_insert_ast(self, ast, loc) ->
   if self.closed {
     raise @codec.DataError::TxAlreadyClosed
   }
+  check_mysql_returning_unsupported(self.raw.dialect(), ast.returning, "INSERT")
   let rewritten = run_insert_hooks(self.hooks, ast, self.default_ctx)
   exec_rewritten_insert_chunked(self, self.raw.dialect(), rewritten, loc)
 }
@@ -515,6 +550,7 @@ pub impl @driver.SqlExecutor for DbTx with fn exec_update_ast(self, ast, loc) ->
   if self.closed {
     raise @codec.DataError::TxAlreadyClosed
   }
+  check_mysql_returning_unsupported(self.raw.dialect(), ast.returning, "UPDATE")
   let rewritten = run_update_hooks(self.hooks, ast, self.default_ctx)
   if self.raw.is_buffered_batch() && rewritten.expected_version is Some(_) {
     raise @codec.DataError::BackendError(
@@ -542,6 +578,7 @@ pub impl @driver.SqlExecutor for DbTx with fn exec_delete_ast(self, ast, loc) ->
   if self.closed {
     raise @codec.DataError::TxAlreadyClosed
   }
+  check_mysql_returning_unsupported(self.raw.dialect(), ast.returning, "DELETE")
   match run_delete_hooks(self.hooks, ast, self.default_ctx) {
     KeepDelete(del_ast) => {
       let compiled = @dialect.compile_delete(self.raw.dialect(), del_ast)
@@ -716,6 +753,11 @@ pub async fn[T : @schema.FromRow] DbTx::insert_returning(
   if self.closed {
     raise @codec.DataError::TxAlreadyClosed
   }
+  if self.raw.dialect() == @dialect.DialectKind::MySql {
+    raise @codec.DataError::QueryRejected(
+      "MySQL does not support INSERT ... RETURNING; use insert() with ExecResult.last_insert_id or follow-up SELECT",
+    )
+  }
   let eff_ctx = ctx.unwrap_or(self.default_ctx)
   let with_ret : @ast.InsertAst = if ast.returning.is_empty() {
     { ..ast, returning: ["*"], }
@@ -744,6 +786,11 @@ pub async fn[T : @schema.FromRow] DbTx::update_returning(
 ) -> Array[T] raise @codec.DataError {
   if self.closed {
     raise @codec.DataError::TxAlreadyClosed
+  }
+  if self.raw.dialect() == @dialect.DialectKind::MySql {
+    raise @codec.DataError::QueryRejected(
+      "MySQL does not support UPDATE ... RETURNING; use update() followed by SELECT",
+    )
   }
   let eff_ctx = ctx.unwrap_or(self.default_ctx)
   let with_ret : @ast.UpdateAst = if ast.returning.is_empty() {
@@ -783,6 +830,11 @@ pub async fn[T : @schema.FromRow] DbTx::delete_returning(
 ) -> Array[T] raise @codec.DataError {
   if self.closed {
     raise @codec.DataError::TxAlreadyClosed
+  }
+  if self.raw.dialect() == @dialect.DialectKind::MySql {
+    raise @codec.DataError::QueryRejected(
+      "MySQL does not support DELETE ... RETURNING; query rows before delete() in a transaction",
+    )
   }
   let eff_ctx = ctx.unwrap_or(self.default_ctx)
   let with_ret : @ast.DeleteAst = if ast.returning.is_empty() {
@@ -1202,11 +1254,23 @@ fn run_delete_hooks(
   for h in hooks {
     match h.on_before_delete(cur, ctx) {
       KeepDelete(next) => cur = next
-      RewriteToSoftUpdate(upd) => soft_upd = Some(upd)
+      RewriteToSoftUpdate(upd) => {
+        cur = { ..cur, where_clause: upd.where_clause, }
+        soft_upd = Some(upd)
+      }
     }
   }
   match soft_upd {
-    Some(upd) => RewriteToSoftUpdate({ ..upd, where_clause: cur.where_clause, })
+    Some(upd) => {
+      let mut merged : @ast.UpdateAst = {
+        ..upd,
+        where_clause: cur.where_clause,
+      }
+      for h in hooks {
+        merged = h.on_before_soft_delete(merged, ctx)
+      }
+      RewriteToSoftUpdate(merged)
+    }
     None => KeepDelete(cur)
   }
 }
@@ -1373,9 +1437,7 @@ pub async fn Db::insert(
   loc~ : SourceLoc,
 ) -> @driver.ExecResult raise @codec.DataError {
   let eff_ctx = ctx.unwrap_or(self.default_ctx)
-  let rewritten = run_insert_hooks(self.hooks, ast, eff_ctx)
-  let compiled = @dialect.compile_insert(self.driver.dialect(), rewritten)
-  self.with_context(eff_ctx).exec_mutate(compiled.sql, compiled.params, loc)
+  self.with_context(eff_ctx).exec_insert_ast(ast, loc)
 }
 
 ///|
@@ -1386,6 +1448,11 @@ pub async fn Db::update(
   ctx? : QueryContext,
   loc~ : SourceLoc,
 ) -> @driver.ExecResult raise @codec.DataError {
+  check_mysql_returning_unsupported(
+    self.driver.dialect(),
+    ast.returning,
+    "UPDATE",
+  )
   let eff_ctx = ctx.unwrap_or(self.default_ctx)
   let rewritten = run_update_hooks(self.hooks, ast, eff_ctx)
   let compiled = @dialect.compile_update(self.driver.dialect(), rewritten)
@@ -1413,6 +1480,11 @@ pub async fn Db::delete(
   ctx? : QueryContext,
   loc~ : SourceLoc,
 ) -> @driver.ExecResult raise @codec.DataError {
+  check_mysql_returning_unsupported(
+    self.driver.dialect(),
+    ast.returning,
+    "DELETE",
+  )
   let eff_ctx = ctx.unwrap_or(self.default_ctx)
   match run_delete_hooks(self.hooks, ast, eff_ctx) {
     KeepDelete(del_ast) => {
@@ -1434,6 +1506,11 @@ pub async fn[T : @schema.FromRow] Db::insert_returning(
   ctx? : QueryContext,
   loc~ : SourceLoc,
 ) -> Array[T] raise @codec.DataError {
+  if self.driver.dialect() == @dialect.DialectKind::MySql {
+    raise @codec.DataError::QueryRejected(
+      "MySQL does not support INSERT ... RETURNING; use insert() with ExecResult.last_insert_id or follow-up SELECT",
+    )
+  }
   let eff_ctx = ctx.unwrap_or(self.default_ctx)
   let with_ret : @ast.InsertAst = if ast.returning.is_empty() {
     { ..ast, returning: ["*"], }
@@ -1460,6 +1537,11 @@ pub async fn[T : @schema.FromRow] Db::update_returning(
   ctx? : QueryContext,
   loc~ : SourceLoc,
 ) -> Array[T] raise @codec.DataError {
+  if self.driver.dialect() == @dialect.DialectKind::MySql {
+    raise @codec.DataError::QueryRejected(
+      "MySQL does not support UPDATE ... RETURNING; use update() followed by SELECT",
+    )
+  }
   let eff_ctx = ctx.unwrap_or(self.default_ctx)
   let with_ret : @ast.UpdateAst = if ast.returning.is_empty() {
     { ..ast, returning: ["*"], }
@@ -1496,6 +1578,11 @@ pub async fn[T : @schema.FromRow] Db::delete_returning(
   ctx? : QueryContext,
   loc~ : SourceLoc,
 ) -> Array[T] raise @codec.DataError {
+  if self.driver.dialect() == @dialect.DialectKind::MySql {
+    raise @codec.DataError::QueryRejected(
+      "MySQL does not support DELETE ... RETURNING; query rows before delete() in a transaction",
+    )
+  }
   let eff_ctx = ctx.unwrap_or(self.default_ctx)
   let with_ret : @ast.DeleteAst = if ast.returning.is_empty() {
     { ..ast, returning: ["*"], }
@@ -2042,7 +2129,10 @@ pub fn expand_named_sql(
       None => ()
     }
     if in_single_quote {
-      if ch == 39 {
+      if dialect == @dialect.DialectKind::MySql && ch == 92 && i + 1 < len {
+        sb.write_char('\\')
+        i = write_named_sql_code_unit(sb, sql, i + 1, len)
+      } else if ch == 39 {
         sb.write_char('\'')
         if i + 1 < len && sql.code_unit_at(i + 1).to_int() == 39 {
           sb.write_char('\'')
@@ -2060,7 +2150,10 @@ pub fn expand_named_sql(
       continue
     }
     if in_double_quote {
-      if ch == 34 {
+      if dialect == @dialect.DialectKind::MySql && ch == 92 && i + 1 < len {
+        sb.write_char('\\')
+        i = write_named_sql_code_unit(sb, sql, i + 1, len)
+      } else if ch == 34 {
         sb.write_char('"')
         if i + 1 < len && sql.code_unit_at(i + 1).to_int() == 34 {
           sb.write_char('"')
@@ -2136,6 +2229,12 @@ pub fn expand_named_sql(
       in_line_comment = true
       sb.write_string("--")
       i = i + 2
+      continue
+    }
+    if dialect == @dialect.DialectKind::MySql && ch == 35 {
+      in_line_comment = true
+      sb.write_char('#')
+      i = i + 1
       continue
     }
     if ch == 47 && i + 1 < len && sql.code_unit_at(i + 1).to_int() == 42 {

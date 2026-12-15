@@ -286,3 +286,554 @@ async test "DATA-05: PRAGMA foreign_key_check violation aborts migration and dif
     diff_warn.destructive_warnings.iter().any(w => w.contains("SET NOT NULL")),
   )
 }
+
+///|
+test "diff_schemas enforces global FK/table/column/PK/default ordering across PG and MySQL" {
+  // 1. Cross-table FK topological ordering: child `orders` listed before parent `users`
+  let users_tbl = @migrate.TableDef::TableDef(name="users", columns=[
+    @migrate.ColumnDef::ColumnDef(
+      name="id",
+      sql_type="BIGINT",
+      primary_key=true,
+    ),
+  ])
+  let orders_tbl = @migrate.TableDef::TableDef(
+    name="orders",
+    columns=[
+      @migrate.ColumnDef::ColumnDef(
+        name="id",
+        sql_type="BIGINT",
+        primary_key=true,
+      ),
+      @migrate.ColumnDef::ColumnDef(name="user_id", sql_type="BIGINT"),
+    ],
+    foreign_keys=[
+      @migrate.ForeignKeyDef::ForeignKeyDef(
+        name="fk_orders_user",
+        columns=["user_id"],
+        ref_table="users",
+        ref_columns=["id"],
+      ),
+    ],
+  )
+  let add_diff = @migrate.diff_schemas(
+    @migrate.SchemaSnapshot::empty(),
+    { tables: [orders_tbl, users_tbl], },
+    dialect=@dialect.DialectKind::Postgres,
+  )
+  assert_true(
+    add_diff.up_sql.find("CREATE TABLE \"users\"").unwrap() <
+    add_diff.up_sql.find("CREATE TABLE \"orders\"").unwrap(),
+  )
+  assert_true(
+    add_diff.up_sql.find("CREATE TABLE \"orders\"").unwrap() <
+    add_diff.up_sql.find("ADD CONSTRAINT \"fk_orders_user\"").unwrap(),
+  )
+  assert_true(
+    add_diff.down_sql
+    .find("DROP CONSTRAINT IF EXISTS \"fk_orders_user\"")
+    .unwrap() <
+    add_diff.down_sql.find("DROP TABLE IF EXISTS \"orders\"").unwrap(),
+  )
+  assert_true(
+    add_diff.down_sql.find("DROP TABLE IF EXISTS \"orders\"").unwrap() <
+    add_diff.down_sql.find("DROP TABLE IF EXISTS \"users\"").unwrap(),
+  )
+
+  // 2. PG TYPE + DEFAULT transition drops old default before TYPE (and reversed down drops new default before TYPE)
+  let p_cfg : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(name="cfg", columns=[
+        @migrate.ColumnDef::ColumnDef(
+          name="id",
+          sql_type="BIGINT",
+          primary_key=true,
+        ),
+        @migrate.ColumnDef::ColumnDef(
+          name="val",
+          sql_type="TEXT",
+          default_expr="'abc'",
+        ),
+      ]),
+    ],
+  }
+  let n_cfg : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(name="cfg", columns=[
+        @migrate.ColumnDef::ColumnDef(
+          name="id",
+          sql_type="BIGINT",
+          primary_key=true,
+        ),
+        @migrate.ColumnDef::ColumnDef(
+          name="val",
+          sql_type="INT",
+          default_expr="0",
+        ),
+      ]),
+    ],
+  }
+  let cfg_diff = @migrate.diff_schemas(
+    p_cfg,
+    n_cfg,
+    dialect=@dialect.DialectKind::Postgres,
+  )
+  assert_true(
+    cfg_diff.up_sql.find("DROP DEFAULT").unwrap() <
+    cfg_diff.up_sql.find("TYPE INT").unwrap(),
+  )
+  assert_true(
+    cfg_diff.up_sql.find("TYPE INT").unwrap() <
+    cfg_diff.up_sql.find("SET DEFAULT 0").unwrap(),
+  )
+  assert_true(
+    cfg_diff.down_sql.find("DROP DEFAULT").unwrap() <
+    cfg_diff.down_sql.find("TYPE TEXT").unwrap(),
+  )
+  assert_true(
+    cfg_diff.down_sql.find("TYPE TEXT").unwrap() <
+    cfg_diff.down_sql.find("SET DEFAULT 'abc'").unwrap(),
+  )
+
+  // 3. MySQL MODIFY COLUMN runs AFTER DROP FOREIGN KEY / DROP INDEX, and composite PK alterations are emitted
+  let p_my : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(
+        name="items",
+        columns=[
+          @migrate.ColumnDef::ColumnDef(name="a", sql_type="INT"),
+          @migrate.ColumnDef::ColumnDef(name="b", sql_type="VARCHAR(64)"),
+        ],
+        indexes=[@migrate.IndexDef::IndexDef(name="idx_b", columns=["b"])],
+        foreign_keys=[
+          @migrate.ForeignKeyDef::ForeignKeyDef(
+            name="fk_a",
+            columns=["a"],
+            ref_table="parents",
+            ref_columns=["id"],
+          ),
+        ],
+        composite_primary_key=["a"],
+      ),
+    ],
+  }
+  let n_my : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(
+        name="items",
+        columns=[
+          @migrate.ColumnDef::ColumnDef(name="a", sql_type="BIGINT"),
+          @migrate.ColumnDef::ColumnDef(name="b", sql_type="TEXT"),
+        ],
+        indexes=[],
+        foreign_keys=[],
+        composite_primary_key=["a", "b"],
+      ),
+    ],
+  }
+  let my_diff = @migrate.diff_schemas(
+    p_my,
+    n_my,
+    dialect=@dialect.DialectKind::MySql,
+  )
+  assert_true(
+    my_diff.up_sql.find("DROP FOREIGN KEY `fk_a`").unwrap() <
+    my_diff.up_sql.find("DROP INDEX `idx_b`").unwrap(),
+  )
+  assert_true(
+    my_diff.up_sql.find("DROP INDEX `idx_b`").unwrap() <
+    my_diff.up_sql.find("DROP PRIMARY KEY").unwrap(),
+  )
+  assert_true(
+    my_diff.up_sql.find("DROP PRIMARY KEY").unwrap() <
+    my_diff.up_sql.find("MODIFY COLUMN `a` BIGINT").unwrap(),
+  )
+  assert_true(
+    my_diff.up_sql.find("MODIFY COLUMN `b` TEXT").unwrap() <
+    my_diff.up_sql.find("ADD PRIMARY KEY (`a`, `b`)").unwrap(),
+  )
+  assert_true(
+    my_diff.down_sql.find("DROP PRIMARY KEY").unwrap() <
+    my_diff.down_sql.find("MODIFY COLUMN `a` INT").unwrap(),
+  )
+  assert_true(
+    my_diff.down_sql.find("MODIFY COLUMN `b` VARCHAR(64)").unwrap() <
+    my_diff.down_sql.find("ADD PRIMARY KEY (`a`)").unwrap(),
+  )
+  assert_true(
+    my_diff.down_sql.find("ADD PRIMARY KEY (`a`)").unwrap() <
+    my_diff.down_sql.find("CREATE INDEX `idx_b`").unwrap(),
+  )
+  assert_true(
+    my_diff.down_sql.find("CREATE INDEX `idx_b`").unwrap() <
+    my_diff.down_sql.find("ADD CONSTRAINT `fk_a`").unwrap(),
+  )
+
+  // 4. Sixth-pass regressions:
+  // (a) Unchanged FK recreated when parent PK changes (PG) & when MySQL child supporting index widens
+  let p_rel : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(name="parent", columns=[
+        @migrate.ColumnDef::ColumnDef(
+          name="id",
+          sql_type="BIGINT",
+          primary_key=true,
+        ),
+        @migrate.ColumnDef::ColumnDef(name="tenant_id", sql_type="BIGINT"),
+      ]),
+      @migrate.TableDef::TableDef(
+        name="child",
+        columns=[
+          @migrate.ColumnDef::ColumnDef(
+            name="id",
+            sql_type="BIGINT",
+            primary_key=true,
+          ),
+          @migrate.ColumnDef::ColumnDef(name="parent_id", sql_type="BIGINT"),
+          @migrate.ColumnDef::ColumnDef(name="created_at", sql_type="BIGINT"),
+        ],
+        indexes=[
+          @migrate.IndexDef::IndexDef(name="idx_child_parent", columns=[
+            "parent_id",
+          ]),
+        ],
+        foreign_keys=[
+          @migrate.ForeignKeyDef::ForeignKeyDef(
+            name="fk_child_parent",
+            columns=["parent_id"],
+            ref_table="parent",
+            ref_columns=["id"],
+          ),
+        ],
+      ),
+    ],
+  }
+  let n_rel : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(
+        name="parent",
+        columns=[
+          @migrate.ColumnDef::ColumnDef(
+            name="id",
+            sql_type="BIGINT",
+            unique=true,
+          ),
+          @migrate.ColumnDef::ColumnDef(name="tenant_id", sql_type="BIGINT"),
+        ],
+        composite_primary_key=["tenant_id", "id"],
+      ),
+      @migrate.TableDef::TableDef(
+        name="child",
+        columns=[
+          @migrate.ColumnDef::ColumnDef(
+            name="id",
+            sql_type="BIGINT",
+            primary_key=true,
+          ),
+          @migrate.ColumnDef::ColumnDef(name="parent_id", sql_type="BIGINT"),
+          @migrate.ColumnDef::ColumnDef(name="created_at", sql_type="BIGINT"),
+        ],
+        indexes=[
+          @migrate.IndexDef::IndexDef(name="idx_child_parent", columns=[
+            "parent_id", "created_at",
+          ]),
+        ],
+        foreign_keys=[
+          @migrate.ForeignKeyDef::ForeignKeyDef(
+            name="fk_child_parent",
+            columns=["parent_id"],
+            ref_table="parent",
+            ref_columns=["id"],
+          ),
+        ],
+      ),
+    ],
+  }
+  let rel_pg = @migrate.diff_schemas(
+    p_rel,
+    n_rel,
+    dialect=@dialect.DialectKind::Postgres,
+  )
+  assert_true(
+    rel_pg.up_sql.find("DROP CONSTRAINT IF EXISTS \"fk_child_parent\"").unwrap() <
+    rel_pg.up_sql.find("DROP CONSTRAINT \"parent_pkey\"").unwrap(),
+  )
+  assert_true(
+    rel_pg.up_sql.find("ADD CONSTRAINT \"uq_parent_id\"").unwrap() <
+    rel_pg.up_sql.find("ADD CONSTRAINT \"fk_child_parent\"").unwrap(),
+  )
+
+  // (b) SQLite rebuilt parent + dropped child defers global PRAGMA foreign_key_check until after DROP TABLE
+  let p_sq : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(name="p", columns=[
+        @migrate.ColumnDef::ColumnDef(
+          name="id",
+          sql_type="INTEGER",
+          primary_key=true,
+        ),
+        @migrate.ColumnDef::ColumnDef(name="code", sql_type="TEXT", unique=true),
+      ]),
+      @migrate.TableDef::TableDef(
+        name="c",
+        columns=[
+          @migrate.ColumnDef::ColumnDef(
+            name="id",
+            sql_type="INTEGER",
+            primary_key=true,
+          ),
+          @migrate.ColumnDef::ColumnDef(name="p_code", sql_type="TEXT"),
+        ],
+        foreign_keys=[
+          @migrate.ForeignKeyDef::ForeignKeyDef(
+            name="fk_c_p",
+            columns=["p_code"],
+            ref_table="p",
+            ref_columns=["code"],
+          ),
+        ],
+      ),
+    ],
+  }
+  let n_sq : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(name="p", columns=[
+        @migrate.ColumnDef::ColumnDef(
+          name="id",
+          sql_type="INTEGER",
+          primary_key=true,
+        ),
+        @migrate.ColumnDef::ColumnDef(
+          name="code",
+          sql_type="TEXT",
+          unique=false,
+        ),
+      ]),
+    ],
+  }
+  let sq_diff = @migrate.diff_schemas(
+    p_sq,
+    n_sq,
+    dialect=@dialect.DialectKind::Sqlite,
+  )
+  assert_true(
+    sq_diff.up_sql.find("DROP TABLE IF EXISTS \"c\"").unwrap() <
+    sq_diff.up_sql.find("PRAGMA foreign_key_check;").unwrap(),
+  )
+  assert_true(
+    sq_diff.down_sql.find("PRAGMA foreign_keys = OFF;").unwrap() <
+    sq_diff.down_sql.find("CREATE TABLE \"c\"").unwrap(),
+  )
+  assert_true(
+    sq_diff.down_sql.find("CREATE TABLE \"c\"").unwrap() <
+    sq_diff.down_sql.find("PRAGMA foreign_key_check;").unwrap(),
+  )
+
+  // (c) Postgres preserves BIGSERIAL when pk_changed == true
+  let p_ser : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(name="u", columns=[
+        @migrate.ColumnDef::ColumnDef(
+          name="code",
+          sql_type="TEXT",
+          primary_key=true,
+        ),
+      ]),
+    ],
+  }
+  let n_ser : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(name="u", columns=[
+        @migrate.ColumnDef::ColumnDef(name="code", sql_type="TEXT"),
+        @migrate.ColumnDef::ColumnDef(
+          name="id",
+          sql_type="BIGINT",
+          primary_key=true,
+          auto_increment=true,
+        ),
+      ]),
+    ],
+  }
+  let ser_diff = @migrate.diff_schemas(
+    p_ser,
+    n_ser,
+    dialect=@dialect.DialectKind::Postgres,
+  )
+  assert_true(
+    ser_diff.up_sql.contains(
+      "ALTER TABLE \"u\" ADD COLUMN \"id\" BIGSERIAL NOT NULL;",
+    ),
+  )
+
+  // 5. Seventh-pass regressions:
+  // (a) MySQL non-PK AUTO_INCREMENT added alongside new index (PK unchanged) runs AFTER CREATE INDEX
+  let p_my_ai : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(name="jobs", columns=[
+        @migrate.ColumnDef::ColumnDef(
+          name="id",
+          sql_type="BIGINT",
+          primary_key=true,
+        ),
+        @migrate.ColumnDef::ColumnDef(name="seq", sql_type="BIGINT"),
+      ]),
+    ],
+  }
+  let n_my_ai : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(
+        name="jobs",
+        columns=[
+          @migrate.ColumnDef::ColumnDef(
+            name="id",
+            sql_type="BIGINT",
+            primary_key=true,
+          ),
+          @migrate.ColumnDef::ColumnDef(
+            name="seq",
+            sql_type="BIGINT",
+            auto_increment=true,
+          ),
+        ],
+        indexes=[
+          @migrate.IndexDef::IndexDef(name="idx_jobs_seq", columns=["seq"]),
+        ],
+      ),
+    ],
+  }
+  let my_ai_diff = @migrate.diff_schemas(
+    p_my_ai,
+    n_my_ai,
+    dialect=@dialect.DialectKind::MySql,
+  )
+  assert_true(
+    my_ai_diff.up_sql.find("CREATE INDEX `idx_jobs_seq`").unwrap() <
+    my_ai_diff.up_sql
+    .find("MODIFY COLUMN `seq` BIGINT NOT NULL AUTO_INCREMENT")
+    .unwrap(),
+  )
+  assert_true(
+    my_ai_diff.down_sql.find("MODIFY COLUMN `seq` BIGINT NOT NULL;").unwrap() <
+    my_ai_diff.down_sql.find("DROP INDEX `idx_jobs_seq`").unwrap(),
+  )
+
+  // (b) MySQL non-unique parent index replacement recreates child FK cleanly
+  let p_my_fk : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(
+        name="p",
+        columns=[
+          @migrate.ColumnDef::ColumnDef(
+            name="id",
+            sql_type="BIGINT",
+            primary_key=true,
+          ),
+          @migrate.ColumnDef::ColumnDef(name="code", sql_type="VARCHAR(64)"),
+        ],
+        indexes=[
+          @migrate.IndexDef::IndexDef(name="idx_p_code", columns=["code"]),
+        ],
+      ),
+      @migrate.TableDef::TableDef(
+        name="c",
+        columns=[
+          @migrate.ColumnDef::ColumnDef(
+            name="id",
+            sql_type="BIGINT",
+            primary_key=true,
+          ),
+          @migrate.ColumnDef::ColumnDef(name="p_code", sql_type="VARCHAR(64)"),
+        ],
+        foreign_keys=[
+          @migrate.ForeignKeyDef::ForeignKeyDef(
+            name="fk_c_code",
+            columns=["p_code"],
+            ref_table="p",
+            ref_columns=["code"],
+          ),
+        ],
+      ),
+    ],
+  }
+  let n_my_fk : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(
+        name="p",
+        columns=[
+          @migrate.ColumnDef::ColumnDef(
+            name="id",
+            sql_type="BIGINT",
+            primary_key=true,
+          ),
+          @migrate.ColumnDef::ColumnDef(name="code", sql_type="VARCHAR(64)"),
+        ],
+        indexes=[
+          @migrate.IndexDef::IndexDef(name="idx_p_code_v2", columns=[
+            "code", "id",
+          ]),
+        ],
+      ),
+      p_my_fk.tables[1],
+    ],
+  }
+  let my_fk_diff = @migrate.diff_schemas(
+    p_my_fk,
+    n_my_fk,
+    dialect=@dialect.DialectKind::MySql,
+  )
+  assert_true(
+    my_fk_diff.up_sql.find("DROP FOREIGN KEY `fk_c_code`").unwrap() <
+    my_fk_diff.up_sql.find("DROP INDEX `idx_p_code`").unwrap(),
+  )
+  assert_true(
+    my_fk_diff.up_sql.find("CREATE INDEX `idx_p_code_v2`").unwrap() <
+    my_fk_diff.up_sql.find("ADD CONSTRAINT `fk_c_code`").unwrap(),
+  )
+
+  // (c) PostgreSQL toggling auto_increment on existing column emits sequence + default DDL
+  let p_pg_ai : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(name="seq_t", columns=[
+        @migrate.ColumnDef::ColumnDef(
+          name="id",
+          sql_type="BIGINT",
+          primary_key=true,
+        ),
+      ]),
+    ],
+  }
+  let n_pg_ai : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(name="seq_t", columns=[
+        @migrate.ColumnDef::ColumnDef(
+          name="id",
+          sql_type="BIGINT",
+          primary_key=true,
+          auto_increment=true,
+        ),
+      ]),
+    ],
+  }
+  let pg_ai_diff = @migrate.diff_schemas(
+    p_pg_ai,
+    n_pg_ai,
+    dialect=@dialect.DialectKind::Postgres,
+  )
+  assert_true(pg_ai_diff.has_changes)
+  assert_true(
+    pg_ai_diff.up_sql.contains(
+      "CREATE SEQUENCE IF NOT EXISTS \"seq_t_id_seq\" OWNED BY \"seq_t\".\"id\";",
+    ),
+  )
+  assert_true(
+    pg_ai_diff.up_sql.contains(
+      "SET DEFAULT nextval('\"seq_t_id_seq\"'::regclass);",
+    ),
+  )
+  assert_true(
+    pg_ai_diff.down_sql.find("DROP DEFAULT;").unwrap() <
+    pg_ai_diff.down_sql
+    .find("DROP SEQUENCE IF EXISTS \"seq_t_id_seq\";")
+    .unwrap(),
+  )
+}

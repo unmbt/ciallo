@@ -12,8 +12,10 @@ pub(all) suberror DataError {
   NotFound(entity~ : String, detail~ : String)
   UniqueViolation(constraint~ : String, detail~ : String)
   ForeignKeyViolation(constraint~ : String, detail~ : String)
+  ConstraintViolation(constraint~ : String, detail~ : String)
   SerializationFailure(detail~ : String)
   OptimisticLockConflict(entity~ : String, expected_version~ : Int64)
+  QueryRejected(String)
   TxAlreadyClosed
   BackendError(code~ : String, message~ : String)
 }
@@ -31,8 +33,10 @@ pub fn DataError::code(self : DataError) -> String {
     NotFound(..) => "DATA_NOT_FOUND"
     UniqueViolation(..) => "DATA_UNIQUE_VIOLATION"
     ForeignKeyViolation(..) => "DATA_FOREIGN_KEY_VIOLATION"
+    ConstraintViolation(..) => "DATA_CONSTRAINT_VIOLATION"
     SerializationFailure(..) => "DATA_SERIALIZATION_FAILURE"
     OptimisticLockConflict(..) => "DATA_OPTIMISTIC_LOCK_CONFLICT"
+    QueryRejected(_) => "DATA_QUERY_REJECTED"
     TxAlreadyClosed => "DATA_TX_ALREADY_CLOSED"
     BackendError(code~, ..) => code
   }
@@ -53,9 +57,12 @@ pub fn DataError::summary(self : DataError) -> String {
       "unique constraint '\{constraint}' violated: \{detail}"
     ForeignKeyViolation(constraint~, detail~) =>
       "foreign key constraint '\{constraint}' violated: \{detail}"
+    ConstraintViolation(constraint~, detail~) =>
+      "constraint '\{constraint}' violated: \{detail}"
     SerializationFailure(detail~) => "serialization failure: \{detail}"
     OptimisticLockConflict(entity~, expected_version~) =>
       "optimistic lock conflict on \{entity} (expected version \{expected_version})"
+    QueryRejected(msg) => "query rejected: \{msg}"
     TxAlreadyClosed => "transaction already closed"
     BackendError(code~, message~) => "backend error [\{code}]: \{message}"
   }

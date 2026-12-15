@@ -191,6 +191,35 @@ fn oa_schema_to_ts(schema : Json) -> String {
 }
 
 ///|
+
+///|
+priv struct EdenTsOp {
+  mname : String
+  primary_tag : String?
+  params_ts : String
+  query_ts : String
+  body_ts : String
+  response_ts : String
+  root_method_code : String
+  safe_method_code : String?
+}
+
+///|
+fn strip_tag_prefix_method(tag_camel : String, mname : String) -> String {
+  if !mname.has_prefix(tag_camel) || mname.length() <= tag_camel.length() {
+    return mname
+  }
+  let next_cu = mname.code_unit_at(tag_camel.length()).to_int()
+  if next_cu >= 65 && next_cu <= 90 {
+    let first_lower = (next_cu + 32).unsafe_to_char().to_string()
+    let rest = mname[tag_camel.length() + 1:].to_owned()
+    "\{first_lower}\{rest}"
+  } else {
+    mname
+  }
+}
+
+///|
 pub fn generate_eden_ts(
   openapi_json : Json,
   with_runtime~ : Bool = false,
@@ -207,9 +236,15 @@ pub fn generate_eden_ts(
   sb.write_string(
     "export class CialloHttpError extends Error {\n  readonly status: number;\n  readonly problem: ProblemDetails | null;\n  constructor(status: number, problem: ProblemDetails | null, fallback: string) {\n    super(problem?.detail ?? fallback);\n    this.name = \"CialloHttpError\";\n    this.status = status;\n    this.problem = problem;\n  }\n}\n\n",
   )
-  sb.write_string(
-    "export interface RequestOptions {\n  signal?: AbortSignal;\n  headers?: Record<string, string>;\n}\n\n",
-  )
+  if with_runtime {
+    sb.write_string(
+      "export interface RequestOptions {\n  signal?: AbortSignal;\n  headers?: Record<string, string>;\n  meta?: Record<string, unknown>;\n  timeoutMs?: number;\n}\n\n",
+    )
+  } else {
+    sb.write_string(
+      "export interface RequestOptions {\n  signal?: AbortSignal;\n  headers?: Record<string, string>;\n}\n\n",
+    )
+  }
 
   if with_runtime {
     sb.write_string(
@@ -253,55 +288,12 @@ pub fn generate_eden_ts(
     _ => ()
   }
 
-  // Helpers for SSE (CRLF-compatible /\r?\n\r?\n/) & NDJSON
-  sb.write_string(
-    "async function* parseSseStream<T>(resp: Response): AsyncGenerator<T> {\n  if (!resp.body) return;\n  const reader = resp.body.getReader();\n  const decoder = new TextDecoder();\n  let buf = \"\";\n  let done = false;\n  const sepRe = /\\r?\\n\\r?\\n/;\n  try {\n    while (true) {\n      const chunk = await reader.read();\n      done = chunk.done;\n      if (done) break;\n      buf += decoder.decode(chunk.value, { stream: true });\n      let match = sepRe.exec(buf);\n      while (match !== null) {\n        const raw = buf.slice(0, match.index);\n        buf = buf.slice(match.index + match[0].length);\n        const dataLines: string[] = [];\n        for (const line of raw.split(/\\r?\\n/)) {\n          if (line.startsWith(\"data:\")) {\n            const rest = line.slice(5);\n            dataLines.push(rest.startsWith(\" \") ? rest.slice(1) : rest);\n          }\n        }\n        if (dataLines.length > 0) {\n          yield JSON.parse(dataLines.join(\"\\n\")) as T;\n        }\n        match = sepRe.exec(buf);\n      }\n    }\n    buf += decoder.decode();\n    let match = sepRe.exec(buf);\n    while (match !== null) {\n      const raw = buf.slice(0, match.index);\n      buf = buf.slice(match.index + match[0].length);\n      const dataLines: string[] = [];\n      for (const line of raw.split(/\\r?\\n/)) {\n        if (line.startsWith(\"data:\")) {\n          const rest = line.slice(5);\n          dataLines.push(rest.startsWith(\" \") ? rest.slice(1) : rest);\n        }\n      }\n      if (dataLines.length > 0) {\n        yield JSON.parse(dataLines.join(\"\\n\")) as T;\n      }\n      match = sepRe.exec(buf);\n    }\n  } finally {\n    if (!done) {\n      await reader.cancel().catch(() => {});\n    }\n    reader.releaseLock();\n  }\n}\n\n",
-  )
-  sb.write_string(
-    "async function* parseNdjsonStream<T>(resp: Response): AsyncGenerator<T> {\n  if (!resp.body) return;\n  const reader = resp.body.getReader();\n  const decoder = new TextDecoder();\n  let buf = \"\";\n  let done = false;\n  try {\n    while (true) {\n      const chunk = await reader.read();\n      done = chunk.done;\n      if (done) break;\n      buf += decoder.decode(chunk.value, { stream: true });\n      const lines = buf.split(/\\r?\\n/);\n      buf = lines.pop() ?? \"\";\n      for (const line of lines) {\n        const trimmed = line.trim();\n        if (trimmed.length > 0) {\n          yield JSON.parse(trimmed) as T;\n        }\n      }\n    }\n    buf += decoder.decode();\n    if (buf.trim().length > 0) {\n      yield JSON.parse(buf.trim()) as T;\n    }\n  } finally {\n    if (!done) {\n      await reader.cancel().catch(() => {});\n    }\n    reader.releaseLock();\n  }\n}\n\n",
-  )
-  if with_runtime {
-    sb.write_string(
-      "export interface RequestContext {\n  method: string;\n  path: string;\n  url: string;\n  headers: Record<string, string>;\n  signal?: AbortSignal;\n}\n\n",
-    )
-    sb.write_string(
-      "export type RequestHook = (ctx: RequestContext) => void | Promise<void>;\nexport type ResponseHook = (resp: Response, ctx: RequestContext) => void | Promise<void>;\n\n",
-    )
-    sb.write_string(
-      "export interface ClientOptions {\n  baseUrl: string;\n  headers?: Record<string, string>;\n  fetch?: typeof globalThis.fetch;\n  credentials?: RequestCredentials;\n  csrfCookieNames?: readonly string[];\n  csrfHeaderName?: string;\n  csrfEndpoint?: string;\n  csrfTokenField?: string;\n  getCsrfToken?: () => string | null | undefined | Promise<string | null | undefined>;\n  onRequest?: RequestHook;\n  onResponse?: ResponseHook;\n}\n\n",
-    )
-    sb.write_string(
-      "function toApiError(err: unknown): { ok: false; status: number; problem: ProblemDetails } {\n  if (err instanceof CialloHttpError) {\n    const problem: ProblemDetails = err.problem ?? {\n      type: \"about:blank\",\n      title: err.status > 0 ? `HTTP ${err.status}` : \"HTTP Error\",\n      status: err.status,\n      detail: err.message || `HTTP ${err.status}`,\n      code: err.status > 0 ? `HTTP_${err.status}` : \"HTTP_ERROR\",\n    };\n    return { ok: false, status: err.status, problem };\n  }\n  const isAbort = typeof DOMException !== \"undefined\" && err instanceof DOMException && err.name === \"AbortError\";\n  const detail = err instanceof Error ? err.message : String(err);\n  return {\n    ok: false,\n    status: 0,\n    problem: {\n      type: \"about:blank\",\n      title: isAbort ? \"Request Aborted\" : \"Network Error\",\n      status: 0,\n      detail,\n      code: isAbort ? \"ABORTED\" : \"NETWORK_ERROR\",\n    },\n  };\n}\n\n",
-    )
-    sb.write_string(
-      "function hasHeaderCaseInsensitive(headers: Record<string, string>, name: string): boolean {\n  const target = name.toLowerCase();\n  return Object.keys(headers).some((k) => k.toLowerCase() === target);\n}\n\n",
-    )
-    sb.write_string(
-      "function setHeaderCaseInsensitive(headers: Record<string, string>, name: string, value: string): void {\n  const target = name.toLowerCase();\n  for (const k of Object.keys(headers)) {\n    if (k.toLowerCase() === target) delete headers[k];\n  }\n  headers[name] = value;\n}\n\n",
-    )
-    sb.write_string(
-      "function mergeHeadersCaseInsensitive(...sources: Array<Record<string, string> | undefined>): Record<string, string> {\n  const out: Record<string, string> = {};\n  for (const src of sources) {\n    if (!src) continue;\n    for (const [k, v] of Object.entries(src)) {\n      setHeaderCaseInsensitive(out, k, v);\n    }\n  }\n  return out;\n}\n\n",
-    )
-    sb.write_string(
-      "async function readJsonOrThrow<T>(resp: Response): Promise<T> {\n  try {\n    return (await resp.json()) as T;\n  } catch (err) {\n    const detail = err instanceof Error ? err.message : String(err);\n    const problem: ProblemDetails = {\n      type: \"about:blank\",\n      title: \"Invalid JSON Response\",\n      status: resp.status,\n      detail,\n      code: \"INVALID_JSON_RESPONSE\",\n    };\n    throw new CialloHttpError(resp.status, problem, detail);\n  }\n}\n\n",
-    )
-    sb.write_string(
-      "export function createClient(options: ClientOptions) {\n  const fetchImpl = options.fetch ?? globalThis.fetch;\n  const base = options.baseUrl.replace(/\\/+$/, \"\");\n  const csrfHeaderName = options.csrfHeaderName ?? \"x-csrf-token\";\n  const csrfTokenField = options.csrfTokenField ?? \"csrf_token\";\n  let cachedCsrfToken: string | null = null;\n  let csrfCacheGen = 0;\n  let csrfInflight: Promise<string | null> | null = null;\n  function setCachedCsrfToken(token: string | null): void {\n    csrfCacheGen += 1;\n    csrfInflight = null;\n    cachedCsrfToken = token && token.length > 0 ? token : null;\n  }\n  async function fetchCsrfToken(): Promise<string | null> {\n    if (!options.csrfEndpoint) return null;\n    if (options.csrfEndpoint.startsWith(\"//\")) return null;\n    if (csrfInflight) return csrfInflight;\n    const isAbs = /^https?:\\/\\//i.test(options.csrfEndpoint);\n    const csrfPath = isAbs\n      ? options.csrfEndpoint\n      : (options.csrfEndpoint.startsWith(\"/\") ? options.csrfEndpoint : `/${options.csrfEndpoint}`);\n    const csrfUrl = isAbs ? options.csrfEndpoint : `${base}${csrfPath}`;\n    const gen = csrfCacheGen;\n    let pending: Promise<string | null> | null = null;\n    pending = (async () => {\n      try {\n        const csrfHeaders = mergeHeadersCaseInsensitive(options.headers);\n        const reqCtx: RequestContext = { method: \"GET\", path: csrfPath, url: csrfUrl, headers: csrfHeaders };\n        if (options.onRequest) {\n          await options.onRequest(reqCtx);\n        }\n        const init: RequestInit = { method: reqCtx.method, headers: reqCtx.headers };\n        if (options.credentials !== undefined) {\n          init.credentials = options.credentials;\n        }\n        const resp = await fetchImpl(reqCtx.url, init);\n        if (options.onResponse) {\n          await options.onResponse(resp, reqCtx);\n        }\n        if (!resp.ok) return null;\n        let token: string | null = null;\n        try {\n          const data: unknown = await resp.json();\n          if (typeof data === \"object\" && data !== null) {\n            const val = (data as Record<string, unknown>)[csrfTokenField];\n            if (typeof val === \"string\" && val.length > 0) {\n              token = val;\n            }\n          }\n        } catch {}\n        if (!token && options.csrfCookieNames && options.csrfCookieNames.length > 0) {\n          token = readBrowserCookie(options.csrfCookieNames);\n        }\n        if (token && gen === csrfCacheGen) {\n          cachedCsrfToken = token;\n        }\n        return token;\n      } catch {\n        return null;\n      } finally {\n        if (csrfInflight === pending) {\n          csrfInflight = null;\n        }\n      }\n    })();\n    csrfInflight = pending;\n    return pending;\n  }\n  async function requestRaw(method: string, path: string, query?: Record<string, unknown>, body?: unknown, reqOpts?: RequestOptions, bodyContentType?: string): Promise<Response> {\n    let url = base + path;\n    if (query) {\n      const usp = new URLSearchParams();\n      for (const [k, v] of Object.entries(query)) {\n        if (v === undefined || v === null) continue;\n        if (Array.isArray(v)) {\n          for (const item of v) {\n            if (item !== undefined && item !== null) usp.append(k, String(item));\n          }\n        } else {\n          usp.set(k, String(v));\n        }\n      }\n      const qs = usp.toString();\n      if (qs.length > 0) url += \"?\" + qs;\n    }\n    const headers = mergeHeadersCaseInsensitive(options.headers, reqOpts?.headers);\n    if ((method === \"POST\" || method === \"PUT\" || method === \"PATCH\" || method === \"DELETE\") && !hasHeaderCaseInsensitive(headers, csrfHeaderName)) {\n      let csrfToken: string | null | undefined = undefined;\n      if (options.getCsrfToken) {\n        csrfToken = await options.getCsrfToken();\n      }\n      if (!csrfToken && options.csrfCookieNames && options.csrfCookieNames.length > 0) {\n        csrfToken = readBrowserCookie(options.csrfCookieNames);\n      }\n      if (!csrfToken && cachedCsrfToken) {\n        csrfToken = cachedCsrfToken;\n      }\n      if (!csrfToken && options.csrfEndpoint) {\n        csrfToken = await fetchCsrfToken();\n      }\n      if (csrfToken) {\n        setHeaderCaseInsensitive(headers, csrfHeaderName, csrfToken);\n      }\n    }\n    let payload: BodyInit | undefined = undefined;\n    if (body !== undefined) {\n      if (typeof FormData !== \"undefined\" && body instanceof FormData) {\n        for (const k of Object.keys(headers)) {\n          if (k.toLowerCase() === \"content-type\") delete headers[k];\n        }\n        payload = body;\n      } else if (body instanceof URLSearchParams) {\n        setHeaderCaseInsensitive(headers, \"content-type\", \"application/x-www-form-urlencoded\");\n        payload = body;\n      } else if (\n        (typeof Blob !== \"undefined\" && body instanceof Blob) ||\n        body instanceof ArrayBuffer ||\n        ArrayBuffer.isView(body)\n      ) {\n        if (bodyContentType && !hasHeaderCaseInsensitive(headers, \"content-type\")) {\n          setHeaderCaseInsensitive(headers, \"content-type\", bodyContentType);\n        }\n        payload = body as BodyInit;\n      } else if (bodyContentType === \"text/plain; charset=utf-8\" && typeof body === \"string\") {\n        if (!hasHeaderCaseInsensitive(headers, \"content-type\")) {\n          setHeaderCaseInsensitive(headers, \"content-type\", bodyContentType);\n        }\n        payload = body;\n      } else {\n        setHeaderCaseInsensitive(headers, \"content-type\", \"application/json\");\n        payload = JSON.stringify(body);\n      }\n    }\n    const reqCtx: RequestContext = { method, path, url, headers };\n    if (reqOpts?.signal !== undefined) {\n      reqCtx.signal = reqOpts.signal;\n    }\n    if (options.onRequest) {\n      await options.onRequest(reqCtx);\n    }\n    const fetchInit: RequestInit = {\n      method: reqCtx.method,\n      headers: reqCtx.headers,\n    };\n    if (payload !== undefined) {\n      fetchInit.body = payload;\n    }\n    if (reqCtx.signal !== undefined) {\n      fetchInit.signal = reqCtx.signal;\n    }\n    if (options.credentials !== undefined) {\n      fetchInit.credentials = options.credentials;\n    }\n    const resp = await fetchImpl(reqCtx.url, fetchInit);\n    if (options.onResponse) {\n      await options.onResponse(resp, reqCtx);\n    }\n    if (!resp.ok) {\n      const problem = await readProblemDetails(resp);\n      throw new CialloHttpError(resp.status, problem, `HTTP ${resp.status}`);\n    }\n    return resp;\n  }\n  return {\n    setCachedCsrfToken,\n",
-    )
-  } else {
-    sb.write_string(
-      "export interface ClientOptions {\n  baseUrl: string;\n  headers?: Record<string, string>;\n  fetch?: typeof globalThis.fetch;\n}\n\n",
-    )
-    sb.write_string(
-      "export function createClient(options: ClientOptions) {\n  const fetchImpl = options.fetch ?? globalThis.fetch;\n  const base = options.baseUrl.replace(/\\/+$/, \"\");\n  async function requestRaw(method: string, path: string, query?: Record<string, unknown>, body?: unknown, reqOpts?: RequestOptions): Promise<Response> {\n    let url = base + path;\n    if (query) {\n      const usp = new URLSearchParams();\n      for (const [k, v] of Object.entries(query)) {\n        if (v === undefined || v === null) continue;\n        if (Array.isArray(v)) {\n          for (const item of v) {\n            if (item !== undefined && item !== null) usp.append(k, String(item));\n          }\n        } else {\n          usp.set(k, String(v));\n        }\n      }\n      const qs = usp.toString();\n      if (qs.length > 0) url += \"?\" + qs;\n    }\n    const headers: Record<string, string> = { ...(options.headers ?? {}), ...(reqOpts?.headers ?? {}) };\n    let payload: BodyInit | undefined = undefined;\n    if (body !== undefined) {\n      if (typeof FormData !== \"undefined\" && body instanceof FormData) {\n        for (const k of Object.keys(headers)) {\n          if (k.toLowerCase() === \"content-type\") delete headers[k];\n        }\n        payload = body;\n      } else if (body instanceof URLSearchParams) {\n        headers[\"content-type\"] = \"application/x-www-form-urlencoded\";\n        payload = body;\n      } else {\n        headers[\"content-type\"] = \"application/json\";\n        payload = JSON.stringify(body);\n      }\n    }\n    const resp = await fetchImpl(url, { method, headers, body: payload, signal: reqOpts?.signal });\n    if (!resp.ok) {\n      let problem: ProblemDetails | null = null;\n      try { problem = (await resp.json()) as ProblemDetails; } catch {}\n      throw new CialloHttpError(resp.status, problem, `HTTP ${resp.status}`);\n    }\n    return resp;\n  }\n  return {\n",
-    )
-  }
-
-  // Emit one method per operation
-  let safe_methods : Array[String] = []
+  // Collect all operations first so we can emit CialloOperations, root ops, and tag namespaces
+  let ops : Array[EdenTsOp] = []
   let used_names : Map[String, Bool] = Map([])
   if with_runtime {
     used_names["safe"] = true
+    used_names["tags"] = true
     used_names["setCachedCsrfToken"] = true
   }
   match root.get("paths") {
@@ -310,6 +302,17 @@ pub fn generate_eden_ts(
         match path_val {
           Object(methods) =>
             methods.each((meth_lower, op_val) => {
+              let m_norm = meth_lower.to_lower()
+              if m_norm != "get" &&
+                m_norm != "put" &&
+                m_norm != "post" &&
+                m_norm != "delete" &&
+                m_norm != "options" &&
+                m_norm != "head" &&
+                m_norm != "patch" &&
+                m_norm != "trace" {
+                return
+              }
               match op_val {
                 Object(op) => {
                   let op_id = match op.get("operationId") {
@@ -332,6 +335,22 @@ pub fn generate_eden_ts(
                   }
                   used_names[mname] = true
                   let meth_upper = meth_lower.to_upper()
+
+                  // Primary OpenAPI tag (first non-empty string tag)
+                  let mut primary_tag : String? = None
+                  match op.get("tags") {
+                    Some(Array(tag_list)) =>
+                      for t in tag_list {
+                        match t {
+                          String(ts_raw) if !ts_raw.trim().is_empty() => {
+                            primary_tag = Some(ts_method_name(ts_raw))
+                            break
+                          }
+                          _ => ()
+                        }
+                      }
+                    _ => ()
+                  }
 
                   // Path & query params
                   let path_params : Array[(String, String, String)] = []
@@ -491,13 +510,18 @@ pub fn generate_eden_ts(
                     _ => is_void = true
                   }
 
-                  // Build input signature + optional RequestOptions
+                  // Build input signature + named I/O types
                   let arg_fields : Array[String] = []
-                  if !path_params.is_empty() {
+                  let op_params_ts = if path_params.is_empty() {
+                    "never"
+                  } else {
                     let pf = path_params.map(p => "\{p.1}: \{p.2}").join("; ")
                     arg_fields.push("params: { \{pf} }")
+                    "{ \{pf} }"
                   }
-                  if !query_params.is_empty() {
+                  let op_query_ts = if query_params.is_empty() {
+                    "never"
+                  } else {
                     let any_req = query_params.iter().any(q => q.3)
                     let qf = query_params
                       .map(q => {
@@ -507,10 +531,23 @@ pub fn generate_eden_ts(
                       .join("; ")
                     let q_opt = if any_req { "" } else { "?" }
                     arg_fields.push("query\{q_opt}: { \{qf} }")
+                    "{ \{qf} }"
                   }
-                  match body_ts {
-                    Some(bt) => arg_fields.push("body: \{bt}")
-                    None => ()
+                  let op_body_ts = match body_ts {
+                    Some(bt) => {
+                      arg_fields.push("body: \{bt}")
+                      bt
+                    }
+                    None => "never"
+                  }
+                  let op_response_ts = if is_sse || is_ndjson {
+                    "AsyncGenerator<\{resp_ts}>"
+                  } else if is_void {
+                    "void"
+                  } else if is_raw {
+                    "Response"
+                  } else {
+                    resp_ts
                   }
                   let sig_arg = if arg_fields.is_empty() {
                     "requestOptions?: RequestOptions"
@@ -556,54 +593,73 @@ pub fn generate_eden_ts(
                       "requestRaw(\"\{meth_upper}\", \{path_expr}, \{q_arg}, \{b_arg}, requestOptions)"
                   }
 
-                  if is_sse {
-                    sb.write_string(
+                  let (root_method_code, safe_method_code) = if is_sse {
+                    (
                       "    async *\{mname}(\{sig_arg}): AsyncGenerator<\{resp_ts}> {\n      const resp = await \{req_raw_call};\n      yield* parseSseStream<\{resp_ts}>(resp);\n    },\n",
+                      if with_runtime {
+                        Some(
+                          "    async \{mname}(\{sig_arg}): Promise<ApiResult<AsyncGenerator<\{resp_ts}>>> {\n      try {\n        const resp = await \{req_raw_call};\n        return { ok: true, status: resp.status, data: parseSseStream<\{resp_ts}>(resp) };\n      } catch (err) {\n        return toApiError(err);\n      }\n    },\n",
+                        )
+                      } else {
+                        None
+                      },
                     )
-                    if with_runtime {
-                      safe_methods.push(
-                        "      async \{mname}(\{sig_arg}): Promise<ApiResult<AsyncGenerator<\{resp_ts}>>> {\n        try {\n          const resp = await \{req_raw_call};\n          return { ok: true, status: resp.status, data: parseSseStream<\{resp_ts}>(resp) };\n        } catch (err) {\n          return toApiError(err);\n        }\n      },\n",
-                      )
-                    }
                   } else if is_ndjson {
-                    sb.write_string(
+                    (
                       "    async *\{mname}(\{sig_arg}): AsyncGenerator<\{resp_ts}> {\n      const resp = await \{req_raw_call};\n      yield* parseNdjsonStream<\{resp_ts}>(resp);\n    },\n",
+                      if with_runtime {
+                        Some(
+                          "    async \{mname}(\{sig_arg}): Promise<ApiResult<AsyncGenerator<\{resp_ts}>>> {\n      try {\n        const resp = await \{req_raw_call};\n        return { ok: true, status: resp.status, data: parseNdjsonStream<\{resp_ts}>(resp) };\n      } catch (err) {\n        return toApiError(err);\n      }\n    },\n",
+                        )
+                      } else {
+                        None
+                      },
                     )
-                    if with_runtime {
-                      safe_methods.push(
-                        "      async \{mname}(\{sig_arg}): Promise<ApiResult<AsyncGenerator<\{resp_ts}>>> {\n        try {\n          const resp = await \{req_raw_call};\n          return { ok: true, status: resp.status, data: parseNdjsonStream<\{resp_ts}>(resp) };\n        } catch (err) {\n          return toApiError(err);\n        }\n      },\n",
-                      )
-                    }
                   } else if is_void {
-                    sb.write_string(
+                    (
                       "    async \{mname}(\{sig_arg}): Promise<void> {\n      await \{req_raw_call};\n    },\n",
+                      if with_runtime {
+                        Some(
+                          "    async \{mname}(\{sig_arg}): Promise<ApiResult<void>> {\n      try {\n        const resp = await \{req_raw_call};\n        return { ok: true, status: resp.status, data: undefined };\n      } catch (err) {\n        return toApiError(err);\n      }\n    },\n",
+                        )
+                      } else {
+                        None
+                      },
                     )
-                    if with_runtime {
-                      safe_methods.push(
-                        "      async \{mname}(\{sig_arg}): Promise<ApiResult<void>> {\n        try {\n          const resp = await \{req_raw_call};\n          return { ok: true, status: resp.status, data: undefined };\n        } catch (err) {\n          return toApiError(err);\n        }\n      },\n",
-                      )
-                    }
                   } else if is_raw {
-                    sb.write_string(
+                    (
                       "    async \{mname}(\{sig_arg}): Promise<Response> {\n      return \{req_raw_call};\n    },\n",
+                      if with_runtime {
+                        Some(
+                          "    async \{mname}(\{sig_arg}): Promise<ApiResult<Response>> {\n      try {\n        const resp = await \{req_raw_call};\n        return { ok: true, status: resp.status, data: resp };\n      } catch (err) {\n        return toApiError(err);\n      }\n    },\n",
+                        )
+                      } else {
+                        None
+                      },
                     )
-                    if with_runtime {
-                      safe_methods.push(
-                        "      async \{mname}(\{sig_arg}): Promise<ApiResult<Response>> {\n        try {\n          const resp = await \{req_raw_call};\n          return { ok: true, status: resp.status, data: resp };\n        } catch (err) {\n          return toApiError(err);\n        }\n      },\n",
-                      )
-                    }
                   } else if with_runtime {
-                    sb.write_string(
+                    (
                       "    async \{mname}(\{sig_arg}): Promise<\{resp_ts}> {\n      const resp = await \{req_raw_call};\n      return readJsonOrThrow<\{resp_ts}>(resp);\n    },\n",
-                    )
-                    safe_methods.push(
-                      "      async \{mname}(\{sig_arg}): Promise<ApiResult<\{resp_ts}>> {\n        try {\n          const resp = await \{req_raw_call};\n          return { ok: true, status: resp.status, data: await readJsonOrThrow<\{resp_ts}>(resp) };\n        } catch (err) {\n          return toApiError(err);\n        }\n      },\n",
+                      Some(
+                        "    async \{mname}(\{sig_arg}): Promise<ApiResult<\{resp_ts}>> {\n      try {\n        const resp = await \{req_raw_call};\n        return { ok: true, status: resp.status, data: await readJsonOrThrow<\{resp_ts}>(resp) };\n      } catch (err) {\n        return toApiError(err);\n      }\n    },\n",
+                      ),
                     )
                   } else {
-                    sb.write_string(
+                    (
                       "    async \{mname}(\{sig_arg}): Promise<\{resp_ts}> {\n      const resp = await \{req_raw_call};\n      return (await resp.json()) as \{resp_ts};\n    },\n",
+                      None,
                     )
                   }
+                  ops.push({
+                    mname,
+                    primary_tag,
+                    params_ts: op_params_ts,
+                    query_ts: op_query_ts,
+                    body_ts: op_body_ts,
+                    response_ts: op_response_ts,
+                    root_method_code,
+                    safe_method_code,
+                  })
                 }
                 _ => ()
               }
@@ -613,16 +669,161 @@ pub fn generate_eden_ts(
       })
     _ => ()
   }
-  if with_runtime {
-    sb.write_string("    safe: {\n")
-    for sm in safe_methods {
-      sb.write_string(sm)
-    }
-    sb.write_string("    },\n")
+
+  // Emit named operation I/O map & utility types
+  sb.write_string("export interface CialloOperations {\n")
+  for op in ops {
+    sb.write_string(
+      "  \{op.mname}: {\n    params: \{op.params_ts};\n    query: \{op.query_ts};\n    body: \{op.body_ts};\n    response: \{op.response_ts};\n  };\n",
+    )
   }
-  sb.write_string("  };\n}\n")
+  sb.write_string("}\n\n")
+  sb.write_string(
+    "export type OpParams<K extends keyof CialloOperations> = CialloOperations[K][\"params\"];\nexport type OpQuery<K extends keyof CialloOperations> = CialloOperations[K][\"query\"];\nexport type OpBody<K extends keyof CialloOperations> = CialloOperations[K][\"body\"];\nexport type OpResponse<K extends keyof CialloOperations> = CialloOperations[K][\"response\"];\n\n",
+  )
+
+  // Helpers for SSE (CRLF-compatible /\r?\n\r?\n/) & NDJSON
+  sb.write_string(
+    "export async function* parseSseStream<T>(resp: Response): AsyncGenerator<T> {\n  if (!resp.body) return;\n  const reader = resp.body.getReader();\n  const decoder = new TextDecoder();\n  let buf = \"\";\n  let done = false;\n  const sepRe = /\\r?\\n\\r?\\n/;\n  try {\n    while (true) {\n      const chunk = await reader.read();\n      done = chunk.done;\n      if (done) break;\n      buf += decoder.decode(chunk.value, { stream: true });\n      let match = sepRe.exec(buf);\n      while (match !== null) {\n        const raw = buf.slice(0, match.index);\n        buf = buf.slice(match.index + match[0].length);\n        const dataLines: string[] = [];\n        for (const line of raw.split(/\\r?\\n/)) {\n          if (line.startsWith(\"data:\")) {\n            const rest = line.slice(5);\n            dataLines.push(rest.startsWith(\" \") ? rest.slice(1) : rest);\n          }\n        }\n        if (dataLines.length > 0) {\n          yield JSON.parse(dataLines.join(\"\\n\")) as T;\n        }\n        match = sepRe.exec(buf);\n      }\n    }\n    buf += decoder.decode();\n    let match = sepRe.exec(buf);\n    while (match !== null) {\n      const raw = buf.slice(0, match.index);\n      buf = buf.slice(match.index + match[0].length);\n      const dataLines: string[] = [];\n      for (const line of raw.split(/\\r?\\n/)) {\n        if (line.startsWith(\"data:\")) {\n          const rest = line.slice(5);\n          dataLines.push(rest.startsWith(\" \") ? rest.slice(1) : rest);\n        }\n      }\n      if (dataLines.length > 0) {\n        yield JSON.parse(dataLines.join(\"\\n\")) as T;\n      }\n      match = sepRe.exec(buf);\n    }\n  } finally {\n    if (!done) {\n      await reader.cancel().catch(() => {});\n    }\n    reader.releaseLock();\n  }\n}\n\n",
+  )
+  sb.write_string(
+    "export async function* parseNdjsonStream<T>(resp: Response): AsyncGenerator<T> {\n  if (!resp.body) return;\n  const reader = resp.body.getReader();\n  const decoder = new TextDecoder();\n  let buf = \"\";\n  let done = false;\n  try {\n    while (true) {\n      const chunk = await reader.read();\n      done = chunk.done;\n      if (done) break;\n      buf += decoder.decode(chunk.value, { stream: true });\n      const lines = buf.split(/\\r?\\n/);\n      buf = lines.pop() ?? \"\";\n      for (const line of lines) {\n        const trimmed = line.trim();\n        if (trimmed.length > 0) {\n          yield JSON.parse(trimmed) as T;\n        }\n      }\n    }\n    buf += decoder.decode();\n    if (buf.trim().length > 0) {\n      yield JSON.parse(buf.trim()) as T;\n    }\n  } finally {\n    if (!done) {\n      await reader.cancel().catch(() => {});\n    }\n    reader.releaseLock();\n  }\n}\n\n",
+  )
   if with_runtime {
+    sb.write_string(
+      "export interface RequestContext {\n  method: string;\n  path: string;\n  url: string;\n  headers: Record<string, string>;\n  signal?: AbortSignal;\n  meta?: Record<string, unknown>;\n}\n\n",
+    )
+    sb.write_string(
+      "export interface ErrorContext {\n  request: RequestContext;\n  status: number;\n  problem: ProblemDetails | null;\n  response?: Response;\n  error: unknown;\n  attempt: number;\n}\n\n",
+    )
+    sb.write_string(
+      "export type RequestHook = (ctx: RequestContext) => void | Promise<void>;\nexport type ResponseHook = (resp: Response, ctx: RequestContext) => void | Promise<void>;\nexport type ErrorHook = (ctx: ErrorContext) => void | Promise<void>;\nexport type RetryHook = (ctx: ErrorContext) => boolean | Promise<boolean>;\n\n",
+    )
+    sb.write_string(
+      "export interface ClientOptions {\n  baseUrl: string;\n  headers?: Record<string, string>;\n  fetch?: typeof globalThis.fetch;\n  credentials?: RequestCredentials;\n  getAuthToken?: () => string | null | undefined | Promise<string | null | undefined>;\n  authHeaderName?: string;\n  authScheme?: string;\n  filterQueryValue?: (key: string, value: unknown) => boolean;\n  timeoutMs?: number;\n  maxRetries?: number;\n  csrfCookieNames?: readonly string[];\n  csrfHeaderName?: string;\n  csrfEndpoint?: string;\n  csrfTokenField?: string;\n  getCsrfToken?: () => string | null | undefined | Promise<string | null | undefined>;\n  onRequest?: RequestHook;\n  onResponse?: ResponseHook;\n  onError?: ErrorHook;\n  shouldRetry?: RetryHook;\n}\n\n",
+    )
+    sb.write_string(
+      "export function toApiError(err: unknown): { ok: false; status: number; problem: ProblemDetails } {\n  if (err instanceof CialloHttpError) {\n    const problem: ProblemDetails = err.problem ?? {\n      type: \"about:blank\",\n      title: err.status > 0 ? `HTTP ${err.status}` : \"HTTP Error\",\n      status: err.status,\n      detail: err.message || `HTTP ${err.status}`,\n      code: err.status > 0 ? `HTTP_${err.status}` : \"HTTP_ERROR\",\n    };\n    return { ok: false, status: err.status, problem };\n  }\n  const isTimeout = typeof DOMException !== \"undefined\" && err instanceof DOMException && err.name === \"TimeoutError\";\n  const isAbort = typeof DOMException !== \"undefined\" && err instanceof DOMException && err.name === \"AbortError\";\n  const detail = err instanceof Error ? err.message : String(err);\n  return {\n    ok: false,\n    status: 0,\n    problem: {\n      type: \"about:blank\",\n      title: isTimeout ? \"Request Timeout\" : (isAbort ? \"Request Aborted\" : \"Network Error\"),\n      status: 0,\n      detail,\n      code: isTimeout ? \"TIMEOUT\" : (isAbort ? \"ABORTED\" : \"NETWORK_ERROR\"),\n    },\n  };\n}\n\n",
+    )
+    sb.write_string(
+      "function hasHeaderCaseInsensitive(headers: Record<string, string>, name: string): boolean {\n  const target = name.toLowerCase();\n  return Object.keys(headers).some((k) => k.toLowerCase() === target);\n}\n\n",
+    )
+    sb.write_string(
+      "function setHeaderCaseInsensitive(headers: Record<string, string>, name: string, value: string): void {\n  const target = name.toLowerCase();\n  for (const k of Object.keys(headers)) {\n    if (k.toLowerCase() === target) delete headers[k];\n  }\n  headers[name] = value;\n}\n\n",
+    )
+    sb.write_string(
+      "function mergeHeadersCaseInsensitive(...sources: Array<Record<string, string> | undefined>): Record<string, string> {\n  const out: Record<string, string> = {};\n  for (const src of sources) {\n    if (!src) continue;\n    for (const [k, v] of Object.entries(src)) {\n      setHeaderCaseInsensitive(out, k, v);\n    }\n  }\n  return out;\n}\n\n",
+    )
+    sb.write_string(
+      "export async function readJsonOrThrow<T>(resp: Response): Promise<T> {\n  if (resp.status === 204 || resp.status === 205) {\n    return undefined as T;\n  }\n  try {\n    return (await resp.json()) as T;\n  } catch (err) {\n    const detail = err instanceof Error ? err.message : String(err);\n    const problem: ProblemDetails = {\n      type: \"about:blank\",\n      title: \"Invalid JSON Response\",\n      status: resp.status,\n      detail,\n      code: \"INVALID_JSON_RESPONSE\",\n    };\n    throw new CialloHttpError(resp.status, problem, detail);\n  }\n}\n\n",
+    )
+    sb.write_string(
+      "export function createClient(options: ClientOptions) {\n  const fetchImpl = options.fetch ?? globalThis.fetch;\n  const base = options.baseUrl.replace(/\\/+$/, \"\");\n  const authHeaderName = options.authHeaderName ?? \"Authorization\";\n  const authScheme = options.authScheme ?? (authHeaderName.toLowerCase() === \"authorization\" ? \"Bearer\" : \"\");\n  const maxRetries = Math.max(0, options.maxRetries ?? 1);\n  const csrfHeaderName = options.csrfHeaderName ?? \"x-csrf-token\";\n  const csrfTokenField = options.csrfTokenField ?? \"csrf_token\";\n  let cachedCsrfToken: string | null = null;\n  let csrfCacheGen = 0;\n  let csrfInflight: Promise<string | null> | null = null;\n  function setCachedCsrfToken(token: string | null): void {\n    csrfCacheGen += 1;\n    csrfInflight = null;\n    cachedCsrfToken = token && token.length > 0 ? token : null;\n  }\n  async function fetchCsrfToken(): Promise<string | null> {\n    if (!options.csrfEndpoint) return null;\n    if (options.csrfEndpoint.startsWith(\"//\")) return null;\n    if (csrfInflight) return csrfInflight;\n    const isAbs = /^https?:\\/\\//i.test(options.csrfEndpoint);\n    const csrfPath = isAbs\n      ? options.csrfEndpoint\n      : (options.csrfEndpoint.startsWith(\"/\") ? options.csrfEndpoint : `/${options.csrfEndpoint}`);\n    const csrfUrl = isAbs ? options.csrfEndpoint : `${base}${csrfPath}`;\n    const gen = csrfCacheGen;\n    let pending: Promise<string | null> | null = null;\n    pending = (async () => {\n      try {\n        const csrfHeaders = mergeHeadersCaseInsensitive(options.headers);\n        const reqCtx: RequestContext = { method: \"GET\", path: csrfPath, url: csrfUrl, headers: csrfHeaders };\n        if (options.onRequest) {\n          await options.onRequest(reqCtx);\n        }\n        const init: RequestInit = { method: reqCtx.method, headers: reqCtx.headers };\n        if (options.credentials !== undefined) {\n          init.credentials = options.credentials;\n        }\n        const resp = await fetchImpl(reqCtx.url, init);\n        if (options.onResponse) {\n          await options.onResponse(resp, reqCtx);\n        }\n        if (!resp.ok) return null;\n        let token: string | null = null;\n        try {\n          const data: unknown = await resp.json();\n          if (typeof data === \"object\" && data !== null) {\n            const val = (data as Record<string, unknown>)[csrfTokenField];\n            if (typeof val === \"string\" && val.length > 0) {\n              token = val;\n            }\n          }\n        } catch {}\n        if (!token && options.csrfCookieNames && options.csrfCookieNames.length > 0) {\n          token = readBrowserCookie(options.csrfCookieNames);\n        }\n        if (token && gen === csrfCacheGen) {\n          cachedCsrfToken = token;\n        }\n        return token;\n      } catch {\n        return null;\n      } finally {\n        if (csrfInflight === pending) {\n          csrfInflight = null;\n        }\n      }\n    })();\n    csrfInflight = pending;\n    return pending;\n  }\n  async function requestRaw(method: string, path: string, query?: Record<string, unknown>, body?: unknown, reqOpts?: RequestOptions, bodyContentType?: string): Promise<Response> {\n    let url = base + path;\n    if (query) {\n      const usp = new URLSearchParams();\n      for (const [k, v] of Object.entries(query)) {\n        if (v === undefined || v === null) continue;\n        if (Array.isArray(v)) {\n          for (const item of v) {\n            if (item === undefined || item === null) continue;\n            if (options.filterQueryValue && !options.filterQueryValue(k, item)) continue;\n            usp.append(k, String(item));\n          }\n        } else {\n          if (options.filterQueryValue && !options.filterQueryValue(k, v)) continue;\n          usp.set(k, String(v));\n        }\n      }\n      const qs = usp.toString();\n      if (qs.length > 0) url += \"?\" + qs;\n    }\n    const isNonReplayableStream = typeof ReadableStream !== \"undefined\" && body instanceof ReadableStream;\n    const effectiveTimeoutMs = reqOpts?.timeoutMs ?? options.timeoutMs;\n    for (let attempt = 0; ; attempt++) {\n      const headers = mergeHeadersCaseInsensitive(options.headers, reqOpts?.headers);\n      if (options.getAuthToken && !hasHeaderCaseInsensitive(headers, authHeaderName)) {\n        const authToken = await options.getAuthToken();\n        if (authToken && authToken.length > 0) {\n          const headerVal = authScheme.length > 0 && !authToken.startsWith(`${authScheme} `)\n            ? `${authScheme} ${authToken}`\n            : authToken;\n          setHeaderCaseInsensitive(headers, authHeaderName, headerVal);\n        }\n      }\n      if ((method === \"POST\" || method === \"PUT\" || method === \"PATCH\" || method === \"DELETE\") && !hasHeaderCaseInsensitive(headers, csrfHeaderName)) {\n        let csrfToken: string | null | undefined = undefined;\n        if (options.getCsrfToken) {\n          csrfToken = await options.getCsrfToken();\n        }\n        if (!csrfToken && options.csrfCookieNames && options.csrfCookieNames.length > 0) {\n          csrfToken = readBrowserCookie(options.csrfCookieNames);\n        }\n        if (!csrfToken && cachedCsrfToken) {\n          csrfToken = cachedCsrfToken;\n        }\n        if (!csrfToken && options.csrfEndpoint) {\n          csrfToken = await fetchCsrfToken();\n        }\n        if (csrfToken) {\n          setHeaderCaseInsensitive(headers, csrfHeaderName, csrfToken);\n        }\n      }\n      let payload: BodyInit | undefined = undefined;\n      if (body !== undefined) {\n        if (typeof FormData !== \"undefined\" && body instanceof FormData) {\n          for (const k of Object.keys(headers)) {\n            if (k.toLowerCase() === \"content-type\") delete headers[k];\n          }\n          payload = body;\n        } else if (body instanceof URLSearchParams) {\n          setHeaderCaseInsensitive(headers, \"content-type\", \"application/x-www-form-urlencoded\");\n          payload = body;\n        } else if (\n          (typeof Blob !== \"undefined\" && body instanceof Blob) ||\n          body instanceof ArrayBuffer ||\n          ArrayBuffer.isView(body)\n        ) {\n          if (bodyContentType && !hasHeaderCaseInsensitive(headers, \"content-type\")) {\n            setHeaderCaseInsensitive(headers, \"content-type\", bodyContentType);\n          }\n          payload = body as BodyInit;\n        } else if (bodyContentType === \"text/plain; charset=utf-8\" && typeof body === \"string\") {\n          if (!hasHeaderCaseInsensitive(headers, \"content-type\")) {\n            setHeaderCaseInsensitive(headers, \"content-type\", bodyContentType);\n          }\n          payload = body;\n        } else {\n          setHeaderCaseInsensitive(headers, \"content-type\", \"application/json\");\n          payload = JSON.stringify(body);\n        }\n      }\n      const reqCtx: RequestContext = { method, path, url, headers };\n      if (reqOpts?.meta !== undefined) {\n        reqCtx.meta = { ...reqOpts.meta };\n      }\n      let timeoutId: ReturnType<typeof setTimeout> | undefined = undefined;\n      let cleanupSignal: (() => void) | undefined = undefined;\n      let keepSignalForBody = false;\n      if (effectiveTimeoutMs !== undefined && effectiveTimeoutMs > 0) {\n        const ctrl = new AbortController();\n        const outer = reqOpts?.signal;\n        const abortSignalAny = typeof AbortSignal !== \"undefined\" ? (AbortSignal as unknown as { any?: (signals: AbortSignal[]) => AbortSignal }).any : undefined;\n        timeoutId = setTimeout(() => {\n          ctrl.abort(typeof DOMException !== \"undefined\" ? new DOMException(\"Request timed out\", \"TimeoutError\") : new Error(\"Request timed out\"));\n        }, effectiveTimeoutMs);\n        if (outer) {\n          if (typeof abortSignalAny === \"function\") {\n            reqCtx.signal = abortSignalAny([outer, ctrl.signal]);\n          } else if (outer.aborted) {\n            ctrl.abort(outer.reason);\n            reqCtx.signal = ctrl.signal;\n          } else {\n            const onOuterAbort = () => ctrl.abort(outer.reason);\n            outer.addEventListener(\"abort\", onOuterAbort, { once: true });\n            cleanupSignal = () => outer.removeEventListener(\"abort\", onOuterAbort);\n            reqCtx.signal = ctrl.signal;\n          }\n        } else {\n          reqCtx.signal = ctrl.signal;\n        }\n      } else if (reqOpts?.signal !== undefined) {\n        reqCtx.signal = reqOpts.signal;\n      }\n      try {\n        if (options.onRequest) {\n          await options.onRequest(reqCtx);\n        }\n        const retryAllowed = attempt < maxRetries && reqCtx.meta?.disableRetry !== true && !isNonReplayableStream && !(reqOpts?.signal?.aborted);\n        const fetchInit: RequestInit = {\n          method: reqCtx.method,\n          headers: reqCtx.headers,\n        };\n        if (payload !== undefined) {\n          fetchInit.body = payload;\n        }\n        if (reqCtx.signal !== undefined) {\n          fetchInit.signal = reqCtx.signal;\n        }\n        if (options.credentials !== undefined) {\n          fetchInit.credentials = options.credentials;\n        }\n        let resp: Response;\n        try {\n          resp = await fetchImpl(reqCtx.url, fetchInit);\n        } catch (err) {\n          const errCtx: ErrorContext = { request: reqCtx, status: 0, problem: null, error: err, attempt };\n          if (retryAllowed && !(reqOpts?.signal?.aborted) && options.shouldRetry && (await options.shouldRetry(errCtx))) {\n            continue;\n          }\n          if (options.onError) {\n            await options.onError(errCtx);\n          }\n          throw err;\n        }\n        if (options.onResponse) {\n          await options.onResponse(resp, reqCtx);\n        }\n        if (!resp.ok) {\n          const problem = await readProblemDetails(typeof resp.clone === \"function\" ? resp.clone() : resp);\n          const httpErr = new CialloHttpError(resp.status, problem, `HTTP ${resp.status}`);\n          const errCtx: ErrorContext = { request: reqCtx, status: resp.status, problem, response: resp, error: httpErr, attempt };\n          if (retryAllowed && !(reqOpts?.signal?.aborted) && options.shouldRetry && (await options.shouldRetry(errCtx))) {\n            continue;\n          }\n          if (options.onError) {\n            await options.onError(errCtx);\n          }\n          throw httpErr;\n        }\n        keepSignalForBody = true;\n        return resp;\n      } finally {\n        if (timeoutId !== undefined) clearTimeout(timeoutId);\n        if (!keepSignalForBody && cleanupSignal) cleanupSignal();\n      }\n    }\n  }\n",
+    )
+
+    // Group tagged operations
+    let tag_order : Array[String] = []
+    let tag_groups : Map[String, Array[(String, String)]] = Map([])
+    let tag_used_methods : Map[String, Map[String, Bool]] = Map([])
+    for op in ops {
+      match op.primary_tag {
+        Some(tag_name) => {
+          if !tag_groups.contains(tag_name) {
+            tag_order.push(tag_name)
+            tag_groups[tag_name] = []
+            tag_used_methods[tag_name] = Map([])
+          }
+          let tmap = tag_used_methods[tag_name]
+          let candidate = strip_tag_prefix_method(tag_name, op.mname)
+          let mut short_name = if !tmap.contains(candidate) {
+            candidate
+          } else {
+            op.mname
+          }
+          if tmap.contains(short_name) {
+            let mut idx = 2
+            while tmap.contains("\{short_name}\{idx}") {
+              idx += 1
+            }
+            short_name = "\{short_name}\{idx}"
+          }
+          tmap[short_name] = true
+          tag_groups[tag_name].push((short_name, op.mname))
+        }
+        None => ()
+      }
+    }
+
+    sb.write_string("  const ops = {\n")
+    for op in ops {
+      sb.write_string(op.root_method_code)
+    }
+    sb.write_string("  };\n")
+    sb.write_string("  const safeOps = {\n")
+    for op in ops {
+      match op.safe_method_code {
+        Some(sm) => sb.write_string(sm)
+        None => ()
+      }
+    }
+    sb.write_string("  };\n")
+    if !tag_order.is_empty() {
+      sb.write_string("  const tags = {\n")
+      for tag_name in tag_order {
+        sb.write_string("    \{tag_name}: {\n")
+        for pair in tag_groups[tag_name] {
+          sb.write_string("      \{pair.0}: ops.\{pair.1},\n")
+        }
+        sb.write_string("    },\n")
+      }
+      sb.write_string("  };\n")
+      sb.write_string("  const safeTags = {\n")
+      for tag_name in tag_order {
+        sb.write_string("    \{tag_name}: {\n")
+        for pair in tag_groups[tag_name] {
+          sb.write_string("      \{pair.0}: safeOps.\{pair.1},\n")
+        }
+        sb.write_string("    },\n")
+      }
+      sb.write_string("  };\n")
+    }
+    sb.write_string("  return {\n    setCachedCsrfToken,\n    ...ops,\n")
+    if !tag_order.is_empty() {
+      sb.write_string("    tags,\n")
+      for tag_name in tag_order {
+        if !used_names.contains(tag_name) {
+          sb.write_string("    \{tag_name}: tags.\{tag_name},\n")
+        }
+      }
+    }
+    sb.write_string("    safe: {\n      ...safeOps,\n")
+    if !tag_order.is_empty() {
+      sb.write_string("      tags: safeTags,\n")
+      for tag_name in tag_order {
+        if !used_names.contains(tag_name) {
+          sb.write_string("      \{tag_name}: safeTags.\{tag_name},\n")
+        }
+      }
+    }
+    sb.write_string("    },\n  };\n}\n")
     sb.write_string("\nexport const createCialloClient = createClient;\n")
+    sb.write_string(
+      "export type CialloClient = ReturnType<typeof createClient>;\n",
+    )
+  } else {
+    sb.write_string(
+      "export interface ClientOptions {\n  baseUrl: string;\n  headers?: Record<string, string>;\n  fetch?: typeof globalThis.fetch;\n}\n\n",
+    )
+    sb.write_string(
+      "export function createClient(options: ClientOptions) {\n  const fetchImpl = options.fetch ?? globalThis.fetch;\n  const base = options.baseUrl.replace(/\\/+$/, \"\");\n  async function requestRaw(method: string, path: string, query?: Record<string, unknown>, body?: unknown, reqOpts?: RequestOptions): Promise<Response> {\n    let url = base + path;\n    if (query) {\n      const usp = new URLSearchParams();\n      for (const [k, v] of Object.entries(query)) {\n        if (v === undefined || v === null) continue;\n        if (Array.isArray(v)) {\n          for (const item of v) {\n            if (item !== undefined && item !== null) usp.append(k, String(item));\n          }\n        } else {\n          usp.set(k, String(v));\n        }\n      }\n      const qs = usp.toString();\n      if (qs.length > 0) url += \"?\" + qs;\n    }\n    const headers: Record<string, string> = { ...(options.headers ?? {}), ...(reqOpts?.headers ?? {}) };\n    let payload: BodyInit | undefined = undefined;\n    if (body !== undefined) {\n      if (typeof FormData !== \"undefined\" && body instanceof FormData) {\n        for (const k of Object.keys(headers)) {\n          if (k.toLowerCase() === \"content-type\") delete headers[k];\n        }\n        payload = body;\n      } else if (body instanceof URLSearchParams) {\n        headers[\"content-type\"] = \"application/x-www-form-urlencoded\";\n        payload = body;\n      } else {\n        headers[\"content-type\"] = \"application/json\";\n        payload = JSON.stringify(body);\n      }\n    }\n    const resp = await fetchImpl(url, { method, headers, body: payload, signal: reqOpts?.signal });\n    if (!resp.ok) {\n      let problem: ProblemDetails | null = null;\n      try { problem = (await resp.json()) as ProblemDetails; } catch {}\n      throw new CialloHttpError(resp.status, problem, `HTTP ${resp.status}`);\n    }\n    return resp;\n  }\n  return {\n",
+    )
+    for op in ops {
+      sb.write_string(op.root_method_code)
+    }
+    sb.write_string("  };\n}\n")
+    sb.write_string(
+      "export type CialloClient = ReturnType<typeof createClient>;\n",
+    )
   }
   sb.to_string()
 }

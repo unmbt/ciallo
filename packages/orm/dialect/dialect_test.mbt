@@ -181,3 +181,99 @@ test "dialect compiles CTEs, subqueries, window functions, row locks, partial ON
   assert_true(raw_pg.sql.contains("AND meta ? $2"))
   assert_eq(raw_pg.params.length(), 2)
 }
+
+///|
+test "TASK-05: MySQL dialect ILike lowering, OFFSET-without-LIMIT, backticks, ON DUPLICATE KEY UPDATE, and FOR UPDATE" {
+  let sel = @ast.SelectAst::SelectAst(
+    from_table="sys_user",
+    where_clause=@ast.Expr::Binary(
+      left=@ast.Expr::Column(table="sys_user", name="email"),
+      op=@ast.BinaryOp::ILike,
+      right=@ast.Expr::Param(@schema.SqlValue::Text("%@example.com")),
+    ),
+    offset=20,
+    lock_mode=@ast.LockMode::ForUpdate,
+  )
+  let c_sel = @dialect.compile_select(@dialect.DialectKind::MySql, sel)
+  assert_true(
+    c_sel.sql.contains("LOWER(`sys_user`.`email`) LIKE LOWER(?) ESCAPE '\\\\'"),
+  )
+  assert_false(c_sel.sql.contains("ILIKE"))
+  assert_true(c_sel.sql.contains("LIMIT 18446744073709551615 OFFSET ?"))
+  assert_true(c_sel.sql.has_suffix("FOR UPDATE"))
+
+  let ins = @ast.InsertAst::InsertAst(
+    table="sys_dict",
+    columns=["code", "label"],
+    values=[
+      [@schema.SqlValue::Text("A"), @schema.SqlValue::Text("Alpha")],
+      [@schema.SqlValue::Text("B"), @schema.SqlValue::Text("Beta")],
+    ],
+    on_conflict=@ast.OnConflict::OnConflict(
+      target_columns=["code"],
+      action=@ast.ConflictAction::DoUpdate(set_columns=["label"]),
+    ),
+  )
+  let c_ins = @dialect.compile_insert(@dialect.DialectKind::MySql, ins)
+  assert_true(
+    c_ins.sql.has_prefix(
+      "INSERT INTO `sys_dict` (`code`, `label`) VALUES (?, ?), (?, ?)",
+    ),
+  )
+  assert_true(
+    c_ins.sql.contains("ON DUPLICATE KEY UPDATE `label` = VALUES(`label`)"),
+  )
+
+  // Tenant-scoped MySQL UPSERT guards every updated column with IF(tcol = VALUES(tcol), ...)
+  let tenant_ins = @ast.InsertAst::InsertAst(
+    table="orders",
+    tenant_col="tenant_id",
+    columns=["id", "sku", "amount", "tenant_id"],
+    values=[
+      [
+        @schema.SqlValue::Int64(1L),
+        @schema.SqlValue::Text("SKU-2"),
+        @schema.SqlValue::Int32(999),
+        @schema.SqlValue::Text("tenant_b"),
+      ],
+    ],
+    on_conflict=@ast.OnConflict::OnConflict(
+      target_columns=["tenant_id", "sku"],
+      action=@ast.ConflictAction::DoUpdate(set_columns=["amount"]),
+    ),
+  )
+  let c_tins = @dialect.compile_insert(@dialect.DialectKind::MySql, tenant_ins)
+  assert_true(
+    c_tins.sql.contains(
+      "ON DUPLICATE KEY UPDATE `amount` = IF(`tenant_id` = VALUES(`tenant_id`), VALUES(`amount`), `amount`)",
+    ),
+  )
+
+  // MySQL Expr::Raw double-quoted string handles backslash-escaped quote `\"` and `/*!...*/` executable comments
+  let raw_sel = @ast.SelectAst::SelectAst(
+    from_table="docs",
+    where_clause=@ast.Expr::Raw(sql="a = \"x\\\"--\" /*!50000 AND b = ? */", params=[
+      @schema.SqlValue::Int32(42),
+    ]),
+  )
+  let c_raw = @dialect.compile_select(@dialect.DialectKind::MySql, raw_sel)
+  assert_true(c_raw.sql.contains("AND b = ?"))
+  assert_eq(c_raw.params, [@schema.SqlValue::Int32(42)])
+
+  // PostgreSQL Expr::Raw handles $$...$$ dollar-quoting, E'...' escape strings, and nested /* /* ... */ */ comments
+  let pg_raw_sel = @ast.SelectAst::SelectAst(
+    from_table="docs",
+    where_clause=@ast.Expr::Raw(
+      sql="body = $$what? it's$$ AND note = E'don\\'t?' /* /* ? */ ? */ AND id = ?",
+      params=[@schema.SqlValue::Int32(99)],
+    ),
+  )
+  let c_pg_raw = @dialect.compile_select(
+    @dialect.DialectKind::Postgres,
+    pg_raw_sel,
+  )
+  assert_true(c_pg_raw.sql.contains("$$what? it's$$"))
+  assert_true(c_pg_raw.sql.contains("E'don\\'t?'"))
+  assert_true(c_pg_raw.sql.has_suffix("AND id = $1"))
+  assert_eq(c_pg_raw.params, [@schema.SqlValue::Int32(99)])
+}

@@ -12,6 +12,7 @@ export type ParsedCliArgs =
   | {
       kind: "gen";
       check: boolean;
+      app?: string;
       configPath?: string;
       cialloRoot?: string;
       cialloGenWasm?: string;
@@ -21,6 +22,7 @@ export type ParsedCliArgs =
       target: BuildTarget;
       check: boolean;
       skipFrontend: boolean;
+      app?: string;
       configPath?: string;
       cialloRoot?: string;
       qjsPackBin?: string;
@@ -34,8 +36,8 @@ export const CLI_VERSION: string =
     : "0.0.0";
 
 export const HELP_TEXT = `Usage:
-  ciallo gen [--check] [--config <path>] [--ciallo-root <path>] [--ciallo-gen-wasm <path>]
-  ciallo build <native|js|cf> [--check] [--skip-frontend] [--config <path>] [--ciallo-root <path>] [--qjs-pack-bin <path>]
+  ciallo gen [--app <name>] [--check] [--config <path>] [--ciallo-root <path>] [--ciallo-gen-wasm <path>]
+  ciallo build <native|js|cf> [--app <name>] [--check] [--skip-frontend] [--config <path>] [--ciallo-root <path>] [--qjs-pack-bin <path>]
   ciallo --help | --version
 `;
 
@@ -84,6 +86,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
   }
   if (first === "gen") {
     let check = false;
+    let app: string | undefined;
     let configPath: string | undefined;
     let cialloRoot: string | undefined;
     let cialloGenWasm: string | undefined;
@@ -92,6 +95,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       const { flag, inlineValue } = splitFlagArg(rawArg);
       if (flag === "--check" && inlineValue === undefined) {
         check = true;
+      } else if (flag === "--app") {
+        const res = consumeFlagValue(argv, i, flag, inlineValue);
+        app = res.value;
+        i = res.nextIndex;
       } else if (flag === "--config" || flag === "-c") {
         const res = consumeFlagValue(argv, i, flag, inlineValue);
         configPath = res.value;
@@ -110,12 +117,20 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         throw new Error(`Unknown flag for 'ciallo gen': ${rawArg}`);
       }
     }
-    return { kind: "gen", check, configPath, cialloRoot, cialloGenWasm };
+    return {
+      kind: "gen",
+      check,
+      ...(app !== undefined ? { app } : {}),
+      configPath,
+      cialloRoot,
+      cialloGenWasm,
+    };
   }
   if (first === "build") {
     let target: BuildTarget | undefined;
     let check = false;
     let skipFrontend = false;
+    let app: string | undefined;
     let configPath: string | undefined;
     let cialloRoot: string | undefined;
     let qjsPackBin: string | undefined;
@@ -138,6 +153,10 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         check = true;
       } else if (flag === "--skip-frontend" && inlineValue === undefined) {
         skipFrontend = true;
+      } else if (flag === "--app") {
+        const res = consumeFlagValue(argv, i, flag, inlineValue);
+        app = res.value;
+        i = res.nextIndex;
       } else if (flag === "--config" || flag === "-c") {
         const res = consumeFlagValue(argv, i, flag, inlineValue);
         configPath = res.value;
@@ -166,6 +185,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       target,
       check,
       skipFrontend,
+      ...(app !== undefined ? { app } : {}),
       configPath,
       cialloRoot,
       qjsPackBin,
@@ -193,6 +213,7 @@ export function runCli(
     runGen(config, {
       ...opts,
       cwd,
+      app: parsed.app ?? opts.app,
       check: parsed.check || opts.check === true,
       cialloRoot: parsed.cialloRoot ?? opts.cialloRoot,
       cialloGenWasm: parsed.cialloGenWasm ?? opts.cialloGenWasm,
@@ -202,6 +223,7 @@ export function runCli(
   runBuild(parsed.target, config, {
     ...opts,
     cwd,
+    app: parsed.app ?? opts.app,
     check: parsed.check || opts.check === true,
     skipFrontend: parsed.skipFrontend || opts.skipFrontend === true,
     cialloRoot: parsed.cialloRoot ?? opts.cialloRoot,

@@ -318,9 +318,10 @@ test("runGen orchestrates migrate embed, schema, openapi test, and eden with --c
     });
 
     assert.equal(calls.length, 4);
-    for (const c of calls) {
-      assert.equal(c.env, customEnv);
-    }
+    assert.equal(calls[0].env, customEnv);
+    assert.equal(calls[1].env, customEnv);
+    assert.deepEqual(calls[2].env, { ...customEnv, CIALLO_CHECK_OPENAPI: "1" });
+    assert.equal(calls[3].env, customEnv);
     assert.deepEqual(calls[0].args, [
       wasmFile,
       "migrate",
@@ -453,4 +454,181 @@ test("runBuild handles combined vs single-mode qjsPack, env forwarding, and runC
 // Sanity check DIST_CLI exists
 test("built dist/cli.js artifact exists", () => {
   assert.ok(readFileSync(DIST_CLI, "utf8").includes("isMainModule"));
+});
+
+test("TASK-03: multi-app Monorepo config supports apps.*, eden arrays, --app filtering, and --check across apps", () => {
+  assert.deepEqual(
+    parseCliArgs(["gen", "--app", "admin-server", "--check"]),
+    {
+      kind: "gen",
+      check: true,
+      app: "admin-server",
+      configPath: undefined,
+      cialloRoot: undefined,
+      cialloGenWasm: undefined,
+    },
+  );
+  assert.deepEqual(
+    parseCliArgs(["build", "native", "--app=job-server", "--skip-frontend"]),
+    {
+      kind: "build",
+      target: "native",
+      check: false,
+      skipFrontend: true,
+      app: "job-server",
+      configPath: undefined,
+      cialloRoot: undefined,
+      qjsPackBin: undefined,
+    },
+  );
+
+  const cfg = parseConfig({
+    gen: {
+      schemas: [
+        {
+          input: "packages/server-common/dto.mbt",
+          output: "packages/server-common/dto.schema.gen.mbt",
+        },
+      ],
+    },
+    apps: {
+      "admin-server": {
+        gen: {
+          openapiTestPkg: "apps/admin-server",
+          eden: [
+            {
+              from: "apps/admin-server/openapi.json",
+              out: "packages/api-client/src/generated/admin.client.ts",
+              target: "ts",
+              withRuntime: true,
+            },
+            {
+              from: "apps/admin-server/openapi.json",
+              out: "packages/server-common/admin_eden.gen.mbt",
+              target: "mbt",
+            },
+          ],
+        },
+        build: {
+          native: { pkg: "apps/admin-server/cmd/native", skipFrontend: true },
+          js: { pkg: "apps/admin-server/cmd/node", skipFrontend: true },
+        },
+      },
+      "job-server": {
+        build: {
+          native: { pkg: "apps/job-server/cmd/native", skipFrontend: true },
+          js: { pkg: "apps/job-server/cmd/node", skipFrontend: true },
+        },
+      },
+    },
+  });
+
+  withTempDir((root) => {
+    const fakeWasm = join(root, "ciallo-gen.wasm");
+    writeFileSync(fakeWasm, "wasm");
+
+    // 1. Full `runGen --check` runs root shared schemas + all apps with --check
+    const allGenCalls = [];
+    runGen(cfg, {
+      cwd: root,
+      check: true,
+      cialloGenWasm: fakeWasm,
+      runner: (spec) => allGenCalls.push(spec),
+    });
+    assert.equal(allGenCalls.length, 4);
+    assert.ok(allGenCalls[0].args.includes("schema"));
+    assert.ok(allGenCalls[0].args.includes("--check"));
+    assert.equal(allGenCalls[1].command, "moon");
+    assert.deepEqual(allGenCalls[1].args, [
+      "test",
+      "apps/admin-server",
+      "--target",
+      "native",
+      "--deny-warn",
+    ]);
+    assert.ok(allGenCalls[2].args.includes("--with-runtime"));
+    assert.ok(allGenCalls[2].args.includes("--check"));
+    assert.ok(allGenCalls[3].args.includes("mbt"));
+    assert.ok(allGenCalls[3].args.includes("--check"));
+
+    // 2. `runGen` with `--app admin-server` runs only that app
+    const adminGenCalls = [];
+    runGen(cfg, {
+      cwd: root,
+      app: "admin-server",
+      cialloGenWasm: fakeWasm,
+      runner: (spec) => adminGenCalls.push(spec),
+    });
+    assert.equal(adminGenCalls.length, 3);
+
+    // 3. `runBuild native` without --app builds both admin-server and job-server
+    const allBuildCalls = [];
+    runBuild("native", cfg, {
+      cwd: root,
+      runner: (spec) => allBuildCalls.push(spec),
+    });
+    assert.equal(allBuildCalls.length, 2);
+    assert.equal(allBuildCalls[0].args[1], "apps/admin-server/cmd/native");
+    assert.equal(allBuildCalls[1].args[1], "apps/job-server/cmd/native");
+
+    // 4. `runBuild js --app job-server` builds only job-server
+    const jobBuildCalls = [];
+    runBuild("js", cfg, {
+      cwd: root,
+      app: "job-server",
+      runner: (spec) => jobBuildCalls.push(spec),
+    });
+    assert.equal(jobBuildCalls.length, 1);
+    assert.equal(jobBuildCalls[0].args[1], "apps/job-server/cmd/node");
+
+    // 5. Unknown --app (including Object.prototype keys) rejected cleanly
+    assert.throws(
+      () => runBuild("native", cfg, { cwd: root, app: "missing", runner: () => {} }),
+      /Unknown app 'missing'/,
+    );
+    assert.throws(
+      () => runBuild("native", cfg, { cwd: root, app: "toString", runner: () => {} }),
+      /Unknown app 'toString'/,
+    );
+    assert.throws(
+      () => runGen(cfg, { cwd: root, app: "constructor", cialloGenWasm: fakeWasm, runner: () => {} }),
+      /Unknown app 'constructor'/,
+    );
+
+    // 6. `runGen --check` detects OpenAPI file drift and restores original content
+    const oaPath = join(root, "apps/admin-server/openapi.json");
+    mkdirSync(join(root, "apps/admin-server"), { recursive: true });
+    writeFileSync(oaPath, '{"openapi":"3.1.0","info":{"version":"1.0"}}\n');
+    assert.throws(
+      () =>
+        runGen(cfg, {
+          cwd: root,
+          app: "admin-server",
+          check: true,
+          cialloGenWasm: fakeWasm,
+          runner: (spec) => {
+            if (spec.command === "moon" && spec.args[0] === "test") {
+              writeFileSync(oaPath, '{"openapi":"3.1.0","info":{"version":"2.0"}}\n');
+            }
+          },
+        }),
+      /OpenAPI snapshot drift detected/,
+    );
+    assert.equal(
+      readFileSync(oaPath, "utf8"),
+      '{"openapi":"3.1.0","info":{"version":"1.0"}}\n',
+    );
+  });
+
+  // Reserved prototype app keys rejected
+  assert.throws(
+    () => parseConfig({ apps: { constructor: {} } }),
+    /invalid app name 'constructor'/,
+  );
+
+  // Empty eden array rejected
+  assert.throws(
+    () => parseConfig({ gen: { eden: [] } }),
+    /'gen\.eden' array must not be empty/,
+  );
 });

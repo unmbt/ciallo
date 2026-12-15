@@ -122,7 +122,11 @@ test "generate_eden_ts with_runtime=true emits RFC 9457 guards, CSRF, hooks, cre
   assert_true(ts.contains("credentials?: RequestCredentials;"))
   assert_true(ts.contains("export const createCialloClient = createClient;"))
   assert_true(ts.contains("async createBoard("))
-  assert_true(ts.contains("const problem = await readProblemDetails(resp);"))
+  assert_true(
+    ts.contains(
+      "const problem = await readProblemDetails(typeof resp.clone === \"function\" ? resp.clone() : resp);",
+    ),
+  )
   assert_true(ts.contains("isSameOrigin"))
   assert_true(ts.contains("mergeHeadersCaseInsensitive"))
   assert_true(ts.contains("if (!k || map.has(k)) continue;"))

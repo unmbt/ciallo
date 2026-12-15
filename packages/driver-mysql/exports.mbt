@@ -1,0 +1,21 @@
+///|
+pub using @proto {
+  type HandshakeV10,
+  type OkPacket,
+  type ErrPacket,
+  type EofPacket,
+  type ColumnDefPacket,
+  type StmtPrepareOk,
+  type MysqlPacketDecoder,
+  sha1,
+  mysql_native_password,
+  caching_sha2_password,
+  encode_packet,
+  parse_handshake_v10,
+  encode_ssl_request,
+  encode_handshake_response41,
+  parse_ok_packet,
+  parse_err_packet,
+  parse_eof_packet,
+  map_mysql_error,
+}

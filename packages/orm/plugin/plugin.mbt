@@ -31,7 +31,9 @@ pub fn map_data_error(
         extensions=None,
         loc=None,
       )
-    @codec.DataError::ForeignKeyViolation(..) =>
+    @codec.DataError::ForeignKeyViolation(..)
+    | @codec.DataError::ConstraintViolation(..)
+    | @codec.DataError::QueryRejected(_) =>
       @core.HttpError::BadRequest(err.summary(), loc=None)
     @codec.DataError::DecodeFailed(..) =>
       @core.HttpError::BadRequest(err.summary(), loc=None)
@@ -68,6 +70,10 @@ pub async fn data_error_mapper(
       Some(@codec.DataError::OptimisticLockConflict(entity~, expected_version~))
     @codec.DataError::ForeignKeyViolation(constraint~, detail~) =>
       Some(@codec.DataError::ForeignKeyViolation(constraint~, detail~))
+    @codec.DataError::ConstraintViolation(constraint~, detail~) =>
+      Some(@codec.DataError::ConstraintViolation(constraint~, detail~))
+    @codec.DataError::QueryRejected(m) =>
+      Some(@codec.DataError::QueryRejected(m))
     @codec.DataError::DecodeFailed(field~, message~) =>
       Some(@codec.DataError::DecodeFailed(field~, message~))
     @codec.DataError::AuthFailed(m) => Some(@codec.DataError::AuthFailed(m))

@@ -56,6 +56,8 @@ fn migrations_table_ddl(dialect : @dialect.DialectKind) -> String {
   match dialect {
     @dialect.DialectKind::Postgres =>
       "CREATE TABLE IF NOT EXISTS \"_ciallo_migrations\" (\"version\" TEXT PRIMARY KEY, \"name\" TEXT NOT NULL, \"checksum_sha256\" TEXT NOT NULL, \"applied_at_ms\" BIGINT NOT NULL);"
+    @dialect.DialectKind::MySql =>
+      "CREATE TABLE IF NOT EXISTS `_ciallo_migrations` (`version` VARCHAR(191) PRIMARY KEY, `name` VARCHAR(255) NOT NULL, `checksum_sha256` CHAR(64) NOT NULL, `applied_at_ms` BIGINT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
     _ =>
       "CREATE TABLE IF NOT EXISTS \"_ciallo_migrations\" (\"version\" TEXT PRIMARY KEY, \"name\" TEXT NOT NULL, \"checksum_sha256\" TEXT NOT NULL, \"applied_at_ms\" INTEGER NOT NULL);"
   }
@@ -66,6 +68,8 @@ fn seeds_table_ddl(dialect : @dialect.DialectKind) -> String {
   match dialect {
     @dialect.DialectKind::Postgres =>
       "CREATE TABLE IF NOT EXISTS \"_ciallo_seeds\" (\"name\" TEXT PRIMARY KEY, \"checksum_sha256\" TEXT NOT NULL, \"applied_at_ms\" BIGINT NOT NULL);"
+    @dialect.DialectKind::MySql =>
+      "CREATE TABLE IF NOT EXISTS `_ciallo_seeds` (`name` VARCHAR(191) PRIMARY KEY, `checksum_sha256` CHAR(64) NOT NULL, `applied_at_ms` BIGINT NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
     _ =>
       "CREATE TABLE IF NOT EXISTS \"_ciallo_seeds\" (\"name\" TEXT PRIMARY KEY, \"checksum_sha256\" TEXT NOT NULL, \"applied_at_ms\" INTEGER NOT NULL);"
   }
@@ -76,6 +80,8 @@ fn insert_migration_sql(dialect : @dialect.DialectKind) -> String {
   match dialect {
     @dialect.DialectKind::Postgres =>
       "INSERT INTO \"_ciallo_migrations\" (\"version\", \"name\", \"checksum_sha256\", \"applied_at_ms\") VALUES ($1, $2, $3, $4)"
+    @dialect.DialectKind::MySql =>
+      "INSERT INTO `_ciallo_migrations` (`version`, `name`, `checksum_sha256`, `applied_at_ms`) VALUES (?, ?, ?, ?)"
     _ =>
       "INSERT INTO \"_ciallo_migrations\" (\"version\", \"name\", \"checksum_sha256\", \"applied_at_ms\") VALUES (?, ?, ?, ?)"
   }
@@ -86,8 +92,29 @@ fn insert_seed_sql(dialect : @dialect.DialectKind) -> String {
   match dialect {
     @dialect.DialectKind::Postgres =>
       "INSERT INTO \"_ciallo_seeds\" (\"name\", \"checksum_sha256\", \"applied_at_ms\") VALUES ($1, $2, $3)"
+    @dialect.DialectKind::MySql =>
+      "INSERT INTO `_ciallo_seeds` (`name`, `checksum_sha256`, `applied_at_ms`) VALUES (?, ?, ?)"
     _ =>
       "INSERT INTO \"_ciallo_seeds\" (\"name\", \"checksum_sha256\", \"applied_at_ms\") VALUES (?, ?, ?)"
+  }
+}
+
+///|
+fn select_migrations_sql(dialect : @dialect.DialectKind) -> String {
+  match dialect {
+    @dialect.DialectKind::MySql =>
+      "SELECT `version`, `name`, `checksum_sha256`, `applied_at_ms` FROM `_ciallo_migrations` ORDER BY `version` ASC"
+    _ =>
+      "SELECT \"version\", \"name\", \"checksum_sha256\", \"applied_at_ms\" FROM \"_ciallo_migrations\" ORDER BY \"version\" ASC"
+  }
+}
+
+///|
+fn select_seeds_sql(dialect : @dialect.DialectKind) -> String {
+  match dialect {
+    @dialect.DialectKind::MySql =>
+      "SELECT `name`, `checksum_sha256` FROM `_ciallo_seeds`"
+    _ => "SELECT \"name\", \"checksum_sha256\" FROM \"_ciallo_seeds\""
   }
 }
 
@@ -95,11 +122,9 @@ fn insert_seed_sql(dialect : @dialect.DialectKind) -> String {
 async fn fetch_applied_records(
   driver : &@driver.SqlDriver,
 ) -> Array[MigrationRecord] {
-  ignore(driver.execute(migrations_table_ddl(driver.dialect()), []))
-  let rows = driver.query_rows(
-    "SELECT \"version\", \"name\", \"checksum_sha256\", \"applied_at_ms\" FROM \"_ciallo_migrations\" ORDER BY \"version\" ASC",
-    [],
-  )
+  let dialect = driver.dialect()
+  ignore(driver.execute(migrations_table_ddl(dialect), []))
+  let rows = driver.query_rows(select_migrations_sql(dialect), [])
   let out : Array[MigrationRecord] = []
   for r in rows {
     out.push({
@@ -224,20 +249,34 @@ fn matches_substring_at(s : String, pos : Int32, target : String) -> Bool {
 }
 
 ///|
-/// Splits a multi-statement SQL script into individual statements while respecting
-/// single-quoted literals (`'...'`), double-quoted identifiers (`"..."`),
-/// dollar-quoted blocks (`$$...$$` and `$tag$...$tag$`), `--` line comments, and `/* ... */` block comments.
+/// Splits a multi-statement SQL script into individual statements using standard PostgreSQL/SQLite rules.
+/// For MySQL scripts using `#` line comments or `\'`/`\\` string escapes, use `split_sql_statements_for(DialectKind::MySql, sql)`.
 pub fn split_sql_statements(sql : StringView) -> Array[String] {
+  split_sql_statements_for(@dialect.DialectKind::Postgres, sql)
+}
+
+///|
+/// Dialect-aware SQL script splitter:
+/// - Standard rules for PostgreSQL / SQLite (`'...'` with `''`, `"..."`, `$tag$...$tag$`, `--` and `/* ... */` comments)
+/// - MySQL extensions (only enabled for `DialectKind::MySql`): backtick identifiers (`` `...` ``), `#` line comments, and `\'`/`\\` escapes inside `'...'`.
+pub fn split_sql_statements_for(
+  dialect : @dialect.DialectKind,
+  sql : StringView,
+) -> Array[String] {
+  let is_mysql = dialect == @dialect.DialectKind::MySql
   let s = sql.to_owned()
   let len = s.length()
   let out : Array[String] = []
+  let is_pg = dialect == @dialect.DialectKind::Postgres
   let mut start = 0
   let mut i = 0
   let mut in_single = false
   let mut in_double = false
+  let mut in_backtick = false
   let mut dollar_tag : String? = None
   let mut in_line_comment = false
-  let mut in_block_comment = false
+  let mut block_comment_depth = 0
+  let mut has_sql_code = false
   while i < len {
     let cu = s.code_unit_at(i)
     let next_cu : UInt16? = if i + 1 < len {
@@ -250,15 +289,20 @@ pub fn split_sql_statements(sql : StringView) -> Array[String] {
         in_line_comment = false
       }
       i += 1
-    } else if in_block_comment {
-      if cu == '*' && next_cu == Some('/') {
-        in_block_comment = false
+    } else if block_comment_depth > 0 {
+      if is_pg && cu == '/' && next_cu == Some('*') {
+        block_comment_depth += 1
+        i += 2
+      } else if cu == '*' && next_cu == Some('/') {
+        block_comment_depth -= 1
         i += 2
       } else {
         i += 1
       }
     } else if in_single {
-      if cu == '\'' {
+      if is_mysql && cu == '\\' && i + 1 < len {
+        i += 2
+      } else if cu == '\'' {
         if next_cu == Some('\'') {
           i += 2
         } else {
@@ -269,11 +313,24 @@ pub fn split_sql_statements(sql : StringView) -> Array[String] {
         i += 1
       }
     } else if in_double {
-      if cu == '"' {
+      if is_mysql && cu == '\\' && i + 1 < len {
+        i += 2
+      } else if cu == '"' {
         if next_cu == Some('"') {
           i += 2
         } else {
           in_double = false
+          i += 1
+        }
+      } else {
+        i += 1
+      }
+    } else if in_backtick {
+      if cu == '`' {
+        if next_cu == Some('`') {
+          i += 2
+        } else {
+          in_backtick = false
           i += 1
         }
       } else {
@@ -286,19 +343,30 @@ pub fn split_sql_statements(sql : StringView) -> Array[String] {
       } else {
         i += 1
       }
-    } else if cu == '-' && next_cu == Some('-') {
+    } else if (cu == '-' && next_cu == Some('-')) || (is_mysql && cu == '#') {
       in_line_comment = true
-      i += 2
+      i += if cu == '#' { 1 } else { 2 }
     } else if cu == '/' && next_cu == Some('*') {
-      in_block_comment = true
+      if is_mysql && i + 2 < len && s.code_unit_at(i + 2) == '!' {
+        // MySQL executable conditional comment `/*!...*/` counts as SQL code
+        has_sql_code = true
+      }
+      block_comment_depth = 1
       i += 2
     } else if cu == '\'' {
+      has_sql_code = true
       in_single = true
       i += 1
     } else if cu == '"' {
+      has_sql_code = true
       in_double = true
       i += 1
-    } else if cu == '$' {
+    } else if is_mysql && cu == '`' {
+      has_sql_code = true
+      in_backtick = true
+      i += 1
+    } else if !is_mysql && cu == '$' {
+      has_sql_code = true
       // PostgreSQL §4.1.1 allows `$` inside unquoted identifiers after the first character (e.g. `col$a$b`).
       // Only treat `$` as starting a dollar-quoted string when NOT immediately preceded by an identifier character.
       let can_start_dollar = if i == 0 {
@@ -319,17 +387,23 @@ pub fn split_sql_statements(sql : StringView) -> Array[String] {
         i += 1
       }
     } else if cu == ';' {
-      let piece = s[start:i + 1].trim().to_owned()
-      if !piece.is_empty() && piece != ";" {
-        out.push(piece)
+      if has_sql_code {
+        let piece = s[start:i + 1].trim().to_owned()
+        if !piece.is_empty() && piece != ";" {
+          out.push(piece)
+        }
       }
+      has_sql_code = false
       start = i + 1
       i += 1
     } else {
+      if cu != ' ' && cu != '\t' && cu != '\r' && cu != '\n' {
+        has_sql_code = true
+      }
       i += 1
     }
   }
-  if start < len {
+  if start < len && has_sql_code {
     let tail = s[start:].trim().to_owned()
     if !tail.is_empty() && tail != ";" {
       out.push(tail)
@@ -426,7 +500,7 @@ async fn exec_script_in_tx(
   script : String,
   post_tx_hook : async (&@driver.SqlTx) -> Unit raise @codec.DataError,
 ) -> Unit raise @codec.DataError {
-  let raw_stmts = split_sql_statements(script)
+  let raw_stmts = split_sql_statements_for(driver.dialect(), script)
   let is_sqlite = driver.dialect() == @dialect.DialectKind::Sqlite
   let mut disable_fk_outer = false
   let tx_stmts : Array[String] = []
@@ -534,6 +608,8 @@ fn delete_migration_sql(dialect : @dialect.DialectKind) -> String {
   match dialect {
     @dialect.DialectKind::Postgres =>
       "DELETE FROM \"_ciallo_migrations\" WHERE \"version\" = $1"
+    @dialect.DialectKind::MySql =>
+      "DELETE FROM `_ciallo_migrations` WHERE `version` = ?"
     _ => "DELETE FROM \"_ciallo_migrations\" WHERE \"version\" = ?"
   }
 }
@@ -605,16 +681,16 @@ pub async fn rollback_migrations(
 }
 
 ///|
-/// 幂等种子执行器：按种子名记录 _ciallo_seeds，重复执行安全跳过已运行种子
+/// 幂等种子执行器：按种子名记录 _ciallo_seeds，重复执行安全跳过已运行种子（持分布式咨询锁防并发竞态）
 pub async fn run_seeds(
   driver : &@driver.SqlDriver,
   seeds : Array[SeedFile],
 ) -> Array[String] {
-  ignore(driver.execute(seeds_table_ddl(driver.dialect()), []))
-  let existing_rows = driver.query_rows(
-    "SELECT \"name\", \"checksum_sha256\" FROM \"_ciallo_seeds\"",
-    [],
-  )
+  let unlock = driver.acquire_advisory_lock(pg_migration_lock_id)
+  defer (@async.protect_from_cancel(() => unlock()) catch { _ => () })
+  let dialect = driver.dialect()
+  ignore(driver.execute(seeds_table_ddl(dialect), []))
+  let existing_rows = driver.query_rows(select_seeds_sql(dialect), [])
   let seen : Map[String, Bool] = Map([])
   for r in existing_rows {
     let name : String = r.decode_at(0)

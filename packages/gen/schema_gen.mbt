@@ -18,6 +18,7 @@ priv struct FieldAttr {
   mut pattern : String?
   mut description : String?
   mut sensitive : Bool
+  mut rename : String?
 }
 
 ///|
@@ -35,6 +36,7 @@ fn FieldAttr::new() -> FieldAttr {
     pattern: None,
     description: None,
     sensitive: false,
+    rename: None,
   }
 }
 
@@ -55,6 +57,7 @@ fn FieldAttr::has_constraints(self : FieldAttr) -> Bool {
 ///|
 priv struct ParsedField {
   name : String
+  wire_name : String
   is_optional : Bool
   is_labelled : Bool
   inner_ty : @syntax.Type
@@ -72,7 +75,7 @@ priv struct ParsedVariant {
 
 ///|
 priv enum ParsedKind {
-  RecordStruct(Array[ParsedField])
+  RecordStruct(fields~ : Array[ParsedField], has_custom_serde~ : Bool)
   NewtypeStruct(@syntax.Type, String, FieldAttr, Int32)
   UnitEnum(variants~ : Array[(String, String)], has_custom_serde~ : Bool)
   TaggedEnum(
@@ -483,11 +486,38 @@ fn apply_field_attr(
       }
       attr.description = Some(unquote_string_literal(args[0].1))
     }
+    "rename" => {
+      if args.is_empty() {
+        raise GenError::InvalidSource(
+          file~,
+          line~,
+          message="#ciallo.rename(...) requires a non-empty string value",
+        )
+      }
+      for pair in args {
+        if pair.0 != "" && pair.0 != "name" {
+          raise GenError::InvalidSource(
+            file~,
+            line~,
+            message="unknown parameter '\{pair.0}' in #ciallo.rename(...); allowed: positional string or name=\"...\"",
+          )
+        }
+      }
+      let val = unquote_string_literal(args[0].1)
+      if val.is_empty() {
+        raise GenError::InvalidSource(
+          file~,
+          line~,
+          message="#ciallo.rename(...) requires a non-empty string value",
+        )
+      }
+      attr.rename = Some(val)
+    }
     other =>
       raise GenError::InvalidSource(
         file~,
         line~,
-        message="unknown #ciallo.\{other} field directive; allowed: string, int, number, array, sensitive, desc, description",
+        message="unknown #ciallo.\{other} field directive; allowed: string, int, number, array, sensitive, desc, description, rename",
       )
   }
   true
@@ -556,30 +586,37 @@ fn emit_constrained_primitive_expr(
     let joined = args.join(", ")
     Some("@schema.SchemaNode::string(\{joined})")
   } else if base_ty == "Int32" {
-    let args : Array[String] = []
-    match attr.min_int {
-      Some(v) => args.push("min=\{v}L")
-      None => ()
+    let eff_min = match attr.min_int {
+      Some(v) if v >= -2147483648L => v
+      _ => -2147483648L
     }
-    match attr.max_int {
-      Some(v) => args.push("max=\{v}L")
-      None => ()
+    let eff_max = match attr.max_int {
+      Some(v) if v <= 2147483647L => v
+      _ => 2147483647L
     }
-    args.push("meta=\{emit_meta_expr(attr)}")
+    let meta = emit_meta_expr(attr, default_format="int32")
+    let args : Array[String] = [
+      "min=\{eff_min}L",
+      "max=\{eff_max}L",
+      "meta=\{meta}",
+    ]
     let joined = args.join(", ")
     Some("@schema.SchemaNode::integer(\{joined})")
   } else if base_ty == "UInt32" {
-    let args : Array[String] = []
     let eff_min = match attr.min_int {
       Some(v) if v >= 0L => v
       _ => 0L
     }
-    args.push("min=\{eff_min}L")
-    match attr.max_int {
-      Some(v) => args.push("max=\{v}L")
-      None => args.push("max=4294967295L")
+    let eff_max = match attr.max_int {
+      Some(v) if v <= 4294967295L => v
+      _ => 4294967295L
     }
-    args.push("meta=\{emit_meta_expr(attr)}")
+    let meta = emit_meta_expr(attr, default_format="uint32")
+    let args : Array[String] = [
+      "min=\{eff_min}L",
+      "max=\{eff_max}L",
+      "meta=\{meta}",
+    ]
     let joined = args.join(", ")
     Some("@schema.SchemaNode::integer(\{joined})")
   } else if base_ty == "Int64" {
@@ -727,6 +764,179 @@ fn is_known_non_dynamic_primitive(ty_str : String) -> Bool {
     | "NoContent" => true
     _ => false
   }
+}
+
+///|
+
+///|
+fn is_ascii_upper(c : Int32) -> Bool {
+  c >= 65 && c <= 90
+}
+
+///|
+fn is_ascii_lower(c : Int32) -> Bool {
+  c >= 97 && c <= 122
+}
+
+///|
+fn ascii_lower_word(word : String) -> String {
+  let sb = StringBuilder(capacity=word.length())
+  for ch in word {
+    let c = ch.to_int()
+    if is_ascii_upper(c) {
+      sb.write_char((c + 32).unsafe_to_char())
+    } else {
+      sb.write_char(ch)
+    }
+  }
+  sb.to_string()
+}
+
+///|
+fn ascii_capitalize_word(word : String) -> String {
+  let sb = StringBuilder(capacity=word.length())
+  let mut first = true
+  for ch in word {
+    let c = ch.to_int()
+    if first {
+      if is_ascii_lower(c) {
+        sb.write_char((c - 32).unsafe_to_char())
+      } else {
+        sb.write_char(ch)
+      }
+      first = false
+    } else if is_ascii_upper(c) {
+      sb.write_char((c + 32).unsafe_to_char())
+    } else {
+      sb.write_char(ch)
+    }
+  }
+  sb.to_string()
+}
+
+///|
+fn split_identifier_words(raw : String) -> Array[String] {
+  let chars : Array[Char] = []
+  for ch in raw {
+    chars.push(ch)
+  }
+  let words : Array[String] = []
+  let cur = StringBuilder()
+  let mut cur_len = 0
+  let flush = () => {
+    if cur_len > 0 {
+      words.push(cur.to_string())
+      cur.reset()
+      cur_len = 0
+    }
+  }
+  for i in 0..<chars.length() {
+    let ch = chars[i]
+    if ch == '_' || ch == '-' {
+      flush()
+      continue
+    }
+    let c = ch.to_int()
+    if cur_len > 0 && is_ascii_upper(c) {
+      let prev = chars[i - 1].to_int()
+      let next_is_lower = i + 1 < chars.length() &&
+        is_ascii_lower(chars[i + 1].to_int())
+      if !is_ascii_upper(prev) || next_is_lower {
+        flush()
+      }
+    }
+    cur.write_char(ch)
+    cur_len += 1
+  }
+  flush()
+  words
+}
+
+///|
+fn apply_rename_all(name : String, strategy : String) -> String {
+  let words = split_identifier_words(name)
+  if words.is_empty() {
+    return name
+  }
+  match strategy {
+    "camelCase" => {
+      let sb = StringBuilder()
+      for i in 0..<words.length() {
+        if i == 0 {
+          sb.write_string(ascii_lower_word(words[i]))
+        } else {
+          sb.write_string(ascii_capitalize_word(words[i]))
+        }
+      }
+      sb.to_string()
+    }
+    "PascalCase" => {
+      let sb = StringBuilder()
+      for w in words {
+        sb.write_string(ascii_capitalize_word(w))
+      }
+      sb.to_string()
+    }
+    "snake_case" => words.map(w => ascii_lower_word(w)).join("_")
+    "kebab-case" => words.map(w => ascii_lower_word(w)).join("-")
+    _ => name
+  }
+}
+
+///|
+fn find_ciallo_serde_rename_all(
+  attrs : Array[String],
+  file : String,
+  line : Int32,
+) -> String? raise GenError {
+  for a in attrs {
+    match split_ciallo_directive(a) {
+      Some(("serde", args_str)) => {
+        if has_unterminated_string_literal(args_str) {
+          raise GenError::InvalidSource(
+            file~,
+            line~,
+            message="unterminated string literal in #ciallo.serde(...)",
+          )
+        }
+        let args = parse_attr_args(args_str)
+        let mut found : String? = None
+        for pair in args {
+          match pair.0 {
+            "rename_all" => {
+              let val = unquote_string_literal(pair.1)
+              match val {
+                "camelCase" | "snake_case" | "kebab-case" | "PascalCase" =>
+                  found = Some(val)
+                _ =>
+                  raise GenError::InvalidSource(
+                    file~,
+                    line~,
+                    message="invalid rename_all strategy '\{val}' in #ciallo.serde(...); allowed: \"camelCase\", \"snake_case\", \"kebab-case\", \"PascalCase\"",
+                  )
+              }
+            }
+            other =>
+              raise GenError::InvalidSource(
+                file~,
+                line~,
+                message="unknown parameter '\{other}' in #ciallo.serde(...) on struct; allowed: rename_all",
+              )
+          }
+        }
+        if found is Some(_) {
+          return found
+        }
+        raise GenError::InvalidSource(
+          file~,
+          line~,
+          message="#ciallo.serde(...) on struct requires rename_all=\"...\"",
+        )
+      }
+      _ => ()
+    }
+  }
+  None
 }
 
 ///|
@@ -984,6 +1194,11 @@ fn sanitize_struct_field_attrs_preserving_lines(source : String) -> String {
   while i < raw_lines.length() {
     let line = raw_lines[i]
     let t = line.trim().to_owned()
+    if t.has_prefix("#|") || t.has_prefix("$|") {
+      out.push(line)
+      i += 1
+      continue
+    }
     if brace_depth > 0 && t.has_prefix("#ciallo.") {
       let (o0, c0) = count_parens_outside_strings(t)
       let mut open_p = o0
@@ -1001,25 +1216,43 @@ fn sanitize_struct_field_attrs_preserving_lines(source : String) -> String {
       continue
     }
     let mut in_str = false
+    let mut in_char = false
     let mut esc = false
-    for ch in line {
+    let line_len = line.length()
+    let mut j = 0
+    while j < line_len {
+      let cu = line.code_unit_at(j)
       if in_str {
         if esc {
           esc = false
-        } else if ch == '\\' {
+        } else if cu == '\\' {
           esc = true
-        } else if ch == '"' {
+        } else if cu == '"' {
           in_str = false
         }
-      } else if ch == '"' {
+      } else if in_char {
+        if esc {
+          esc = false
+        } else if cu == '\\' {
+          esc = true
+        } else if cu == '\'' {
+          in_char = false
+        }
+      } else if cu == '/' && j + 1 < line_len && line.code_unit_at(j + 1) == '/' {
+        // Line comment (`//` or `///`): ignore any `{`/`}` on the remainder of the line
+        break
+      } else if cu == '"' {
         in_str = true
-      } else if ch == '{' {
+      } else if cu == '\'' {
+        in_char = true
+      } else if cu == '{' {
         brace_depth += 1
-      } else if ch == '}' {
+      } else if cu == '}' {
         if brace_depth > 0 {
           brace_depth -= 1
         }
       }
+      j += 1
     }
     out.push(line)
     i += 1
@@ -1083,7 +1316,12 @@ fn parse_schema_defs(
         let description = extract_doc_description(td.doc)
         match td.components {
           @syntax.TypeDesc::Record(fields~, ..) => {
+            let rename_all = find_ciallo_serde_rename_all(
+              top_attrs, file, decl_line,
+            )
             let parsed_fields : Array[ParsedField] = []
+            let seen_wire_names : Map[String, Bool] = Map([])
+            let mut has_field_rename = false
             let mut fcur = fields
             for ;; {
               match fcur {
@@ -1115,8 +1353,28 @@ fn parse_schema_defs(
                       (true, inner, render_syntax_type(inner))
                     other => (false, other, ty_str)
                   }
+                  let wire_name = match attr.rename {
+                    Some(r) => {
+                      has_field_rename = true
+                      r
+                    }
+                    None =>
+                      match rename_all {
+                        Some(strat) => apply_rename_all(fd.name.label, strat)
+                        None => fd.name.label
+                      }
+                  }
+                  if seen_wire_names.contains(wire_name) {
+                    raise GenError::InvalidSource(
+                      file~,
+                      line=fline,
+                      message="duplicate JSON wire field name '\{wire_name}' in struct '\{td.tycon}'",
+                    )
+                  }
+                  seen_wire_names[wire_name] = true
                   parsed_fields.push({
                     name: fd.name.label,
+                    wire_name,
                     is_optional,
                     is_labelled: true,
                     inner_ty,
@@ -1127,10 +1385,18 @@ fn parse_schema_defs(
                 }
               }
             }
+            let has_custom_serde = rename_all is Some(_) || has_field_rename
+            if has_custom_serde && has_derive_json_trait(top_attrs, td.deriving) {
+              raise GenError::InvalidSource(
+                file~,
+                line=decl_line,
+                message="struct '\{td.tycon}' uses #ciallo.serde(rename_all=...) or #ciallo.rename(...); remove #derive(ToJson, FromJson) because ciallo-gen generates matching ToJson/FromJson implementations automatically",
+              )
+            }
             defs.push({
               name: td.tycon,
               type_params,
-              kind: RecordStruct(parsed_fields),
+              kind: RecordStruct(fields=parsed_fields, has_custom_serde~),
               schema_id,
               description,
             })
@@ -1146,9 +1412,13 @@ fn parse_schema_defs(
                 }
                 for a in top_attrs {
                   match split_ciallo_directive(a) {
-                    Some(("schema", _))
-                    | Some(("serde", _))
-                    | Some(("provider", _)) => ()
+                    Some(("schema", _)) | Some(("provider", _)) => ()
+                    Some(("serde", _)) =>
+                      raise GenError::InvalidSource(
+                        file~,
+                        line=decl_line,
+                        message="#ciallo.serde(...) is not supported on newtype tuple struct '\{td.tycon}'",
+                      )
                     Some(_) =>
                       ignore(apply_field_attr(a, nt_attr, file, decl_line))
                     None => ()
@@ -1247,6 +1517,7 @@ fn parse_schema_defs(
                             }
                             v_fields.push({
                               name: fname,
+                              wire_name: p_attr.rename.unwrap_or(fname),
                               is_optional,
                               is_labelled,
                               inner_ty,
@@ -1264,6 +1535,11 @@ fn parse_schema_defs(
                             ignore(
                               apply_field_attr(a, v_fields[0].attr, file, cline),
                             )
+                          }
+                          match v_fields[0].attr.rename {
+                            Some(rn) =>
+                              v_fields[0] = { ..v_fields[0], wire_name: rn, }
+                            None => ()
                           }
                         } else {
                           for a in variant_field_attrs {
@@ -1321,8 +1597,17 @@ fn parse_schema_defs(
               Some(t) => t != "$tag"
               None => false
             }
+            let mut has_field_rename = false
+            for v in tagged_variants {
+              for f in v.fields {
+                if f.wire_name != f.name {
+                  has_field_rename = true
+                }
+              }
+            }
             let has_custom_serde = has_custom_tag ||
               has_rename ||
+              has_field_rename ||
               (!has_payload && explicit_tag is Some(_))
             if has_custom_serde && has_derive_json_trait(top_attrs, td.deriving) {
               raise GenError::InvalidSource(
@@ -1334,13 +1619,23 @@ fn parse_schema_defs(
             if has_payload || explicit_tag is Some(_) {
               let tag_field = explicit_tag.unwrap_or("$tag")
               for v in tagged_variants {
+                let seen_wires : Map[String, String] = Map([])
                 for f in v.fields {
-                  if f.name == tag_field {
+                  if f.wire_name == tag_field {
                     raise GenError::InvalidSource(
                       file~,
                       line=decl_line,
-                      message="variant '\{v.name}' payload field '\{tag_field}' collides with discriminator tag field '\{tag_field}'",
+                      message="variant '\{v.name}' payload field '\{f.name}' (wire name '\{f.wire_name}') collides with discriminator tag field '\{tag_field}'",
                     )
+                  }
+                  match seen_wires.get(f.wire_name) {
+                    Some(prev) =>
+                      raise GenError::InvalidSource(
+                        file~,
+                        line=decl_line,
+                        message="variant '\{v.name}' fields '\{prev}' and '\{f.name}' map to duplicate JSON wire key '\{f.wire_name}'",
+                      )
+                    None => seen_wires[f.wire_name] = f.name
                   }
                 }
               }
@@ -1487,7 +1782,7 @@ fn emit_schema_defs(defs : Array[ParsedTypeDef]) -> String {
       "\{impl_hdr} with fn schema_node(_proxy) -> @schema.SchemaNode {\n",
     )
     match def.kind {
-      RecordStruct(fields) => {
+      RecordStruct(fields~, ..) => {
         sb.write_string("  @schema.SchemaNode::object(\n    [\n")
         for f in fields {
           if f.attr.sensitive {
@@ -1506,14 +1801,15 @@ fn emit_schema_defs(defs : Array[ParsedTypeDef]) -> String {
             Some(d) => opt_args.push("description=\"\{escape_mbt_string(d)}\"")
             None => ()
           }
+          let wire_esc = escape_mbt_string(f.wire_name)
           if opt_args.is_empty() {
             sb.write_string(
-              "      @schema.ObjectField::ObjectField(\"\{f.name}\", \{schema_expr}),\n",
+              "      @schema.ObjectField::ObjectField(\"\{wire_esc}\", \{schema_expr}),\n",
             )
           } else {
             let joined = opt_args.join(", ")
             sb.write_string(
-              "      @schema.ObjectField::ObjectField(\"\{f.name}\", \{schema_expr}, \{joined}),\n",
+              "      @schema.ObjectField::ObjectField(\"\{wire_esc}\", \{schema_expr}, \{joined}),\n",
             )
           }
         }
@@ -1568,12 +1864,12 @@ fn emit_schema_defs(defs : Array[ParsedTypeDef]) -> String {
             }
             if opt_args.is_empty() {
               sb.write_string(
-                "          @schema.ObjectField::ObjectField(\"\{escape_mbt_string(f.name)}\", \{schema_expr}),\n",
+                "          @schema.ObjectField::ObjectField(\"\{escape_mbt_string(f.wire_name)}\", \{schema_expr}),\n",
               )
             } else {
               let joined = opt_args.join(", ")
               sb.write_string(
-                "          @schema.ObjectField::ObjectField(\"\{escape_mbt_string(f.name)}\", \{schema_expr}, \{joined}),\n",
+                "          @schema.ObjectField::ObjectField(\"\{escape_mbt_string(f.wire_name)}\", \{schema_expr}, \{joined}),\n",
               )
             }
           }
@@ -1659,7 +1955,7 @@ fn emit_schema_defs(defs : Array[ParsedTypeDef]) -> String {
       }
     }
     match def.kind {
-      RecordStruct(fields) => {
+      RecordStruct(fields~, ..) => {
         let mut has_sensitive = false
         let checks : Array[String] = []
         for f in fields {
@@ -1724,8 +2020,81 @@ fn emit_schema_defs(defs : Array[ParsedTypeDef]) -> String {
       }
     }
 
-    // GEN-03: Emit matching ToJson & FromJson for enums using #ciallo.serde(tag=...) or #ciallo.rename(...)
+    // GEN-03: Emit matching ToJson & FromJson for structs/enums using #ciallo.serde(...) or #ciallo.rename(...)
     match def.kind {
+      RecordStruct(fields~, has_custom_serde=true) => {
+        let to_hdr = if def.type_params.is_empty() {
+          "pub impl ToJson for \{full_ty}"
+        } else {
+          let b = def.type_params.map(p => "\{p} : ToJson").join(", ")
+          "pub impl[\{b}] ToJson for \{full_ty}"
+        }
+        let from_hdr = if def.type_params.is_empty() {
+          "pub impl FromJson for \{full_ty}"
+        } else {
+          let b = def.type_params.map(p => "\{p} : FromJson").join(", ")
+          "pub impl[\{b}] FromJson for \{full_ty}"
+        }
+        sb.write_string("\n///|\n\{to_hdr} with fn to_json(self) -> Json {\n")
+        if fields.is_empty() {
+          sb.write_string("  ignore(self)\n  Json::object(Map([]))\n}\n")
+        } else {
+          sb.write_string("  let __m : Map[String, Json] = Map([])\n")
+          for f in fields {
+            let wire_esc = escape_mbt_string(f.wire_name)
+            if f.is_optional {
+              sb.write_string(
+                "  match self.\{f.name} {\n    Some(inner) => __m[\"\{wire_esc}\"] = ToJson::to_json(inner)\n    None => ()\n  }\n",
+              )
+            } else {
+              sb.write_string(
+                "  __m[\"\{wire_esc}\"] = ToJson::to_json(self.\{f.name})\n",
+              )
+            }
+          }
+          sb.write_string("  Json::object(__m)\n}\n")
+        }
+        sb.write_string(
+          "\n///|\npub extend \{def.name} with ToJson::{to_json}\n",
+        )
+        sb.write_string(
+          "\n///|\n\{from_hdr} with fn from_json(json, path) -> \{full_ty} raise {\n",
+        )
+        if fields.is_empty() {
+          sb.write_string(
+            "  match json {\n    Object(_) => \{def.name}::{}\n    _ => raise path.error(\"expected JSON object for \{escape_mbt_string(def.name)}\")\n  }\n}\n",
+          )
+        } else {
+          sb.write_string("  match json {\n    Object(__m) => {\n")
+          let ctor_fields : Array[String] = []
+          for idx in 0..<fields.length() {
+            let f = fields[idx]
+            let bind = "_f\{idx}"
+            let wire_esc = escape_mbt_string(f.wire_name)
+            if f.is_optional {
+              if unwrap_nullable_syntax_type(f.inner_ty) is Some(_) {
+                sb.write_string(
+                  "      let \{bind} : \{f.inner_ty_str}? = match __m.get(\"\{wire_esc}\") {\n        None => None\n        Some(raw) => Some(FromJson::from_json(raw, path.add_key(\"\{wire_esc}\")))\n      }\n",
+                )
+              } else {
+                sb.write_string(
+                  "      let \{bind} : \{f.inner_ty_str}? = match __m.get(\"\{wire_esc}\") {\n        Some(Null) | None => None\n        Some(raw) => Some(FromJson::from_json(raw, path.add_key(\"\{wire_esc}\")))\n      }\n",
+                )
+              }
+            } else {
+              sb.write_string(
+                "      let \{bind} : \{f.inner_ty_str} = match __m.get(\"\{wire_esc}\") {\n        Some(raw) => FromJson::from_json(raw, path.add_key(\"\{wire_esc}\"))\n        None => raise path.add_key(\"\{wire_esc}\").error(\"missing required field '\{wire_esc}'\")\n      }\n",
+              )
+            }
+            ctor_fields.push("\{f.name}: \{bind}")
+          }
+          let ctor_joined = ctor_fields.join(", ")
+          sb.write_string("      \{def.name}::{ \{ctor_joined} }\n    }\n")
+          sb.write_string(
+            "    _ => raise path.error(\"expected JSON object for \{escape_mbt_string(def.name)}\")\n  }\n}\n",
+          )
+        }
+      }
       UnitEnum(variants~, has_custom_serde=true) => {
         let to_hdr = if def.type_params.is_empty() {
           "pub impl ToJson for \{full_ty}"
@@ -1805,7 +2174,7 @@ fn emit_schema_defs(defs : Array[ParsedTypeDef]) -> String {
             for idx in 0..<v.fields.length() {
               let f = v.fields[idx]
               let bind = "_v\{idx}"
-              let fn_esc = escape_mbt_string(f.name)
+              let fn_esc = escape_mbt_string(f.wire_name)
               if f.is_optional {
                 sb.write_string(
                   "      match \{bind} {\n        Some(inner) => m[\"\{fn_esc}\"] = ToJson::to_json(inner)\n        None => ()\n      }\n",
@@ -1840,7 +2209,7 @@ fn emit_schema_defs(defs : Array[ParsedTypeDef]) -> String {
             for idx in 0..<v.fields.length() {
               let f = v.fields[idx]
               let bind = "_f\{idx}"
-              let fn_esc = escape_mbt_string(f.name)
+              let fn_esc = escape_mbt_string(f.wire_name)
               if f.is_optional {
                 if unwrap_nullable_syntax_type(f.inner_ty) is Some(_) {
                   sb.write_string(

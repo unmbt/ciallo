@@ -25,3 +25,4 @@ ADR 文件记录影响多个模块或开发阶段的关键架构决策。修改�
 | [ADR-019](019-kit-blob-and-v05-fullstack-dx-wave2.md) | `v0.5` Wave 2：Tier 2 可写对象存储微包 `unmbt/ciallo-blob`、`ciallo-gen migrate embed`、`OpenApiDocsBundle` 与 `ciallo-qjs-pack` 联合打包 | Accepted |
 | [ADR-020](020-js-companion-workspace-and-v05-wave3.md) | `v0.5` Wave 3：`js/` 独立 pnpm Workspace 伴生生态包（`@unmbt/vite-plugin-ciallo`、`@unmbt/ciallo-testing`）与 `ciallo-gen eden --target ts --with-runtime` 增强 | Accepted |
 | [ADR-021](021-cli-orchestration-and-npm-release.md) | `v0.5` Round 2：统一全栈任务编排 CLI（`@unmbt/ciallo-cli`）与 `js/` 伴生 npm 包自动化发版治理 | Accepted |
+| [ADR-022](022-mysql-driver-and-dialect-completeness.md) | `v0.5` Round 3 Wave 2：官方 MySQL 驱动（`unmbt/ciallo-driver-mysql`）与方言/迁移/Outbox 生产闭环 | Accepted |

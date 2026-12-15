@@ -137,3 +137,51 @@ async test "OutboxQueue DDL includes composite index and Postgres poll uses FOR 
   assert_true(seen_sql[0].contains("status = 'PROCESSING'"))
   assert_true(seen_sql[0].contains("RETURNING"))
 }
+
+///|
+async test "TASK-05: OutboxQueue MySQL DDL and transactional SELECT ... FOR UPDATE claim" {
+  let ddl = @queue_outbox.outbox_table_ddl(@dialect.DialectKind::MySql)
+  assert_true(ddl.contains("`_ciallo_outbox`"))
+  assert_true(ddl.contains("VARCHAR(64) PRIMARY KEY"))
+  assert_true(ddl.contains("ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"))
+  assert_false(ddl.contains("CREATE INDEX IF NOT EXISTS"))
+
+  let drv = @driver.MemoryMockDriver::MemoryMockDriver(
+    dialect=@dialect.DialectKind::MySql,
+  )
+  drv.set_query_handler((sql, _params, _tables) => {
+    if sql.contains("FOR UPDATE") {
+      [
+        @orm_schema.SqlRow::SqlRow(
+          columns=[
+            "id", "queue", "payload", "status", "created_at_ms", "attempts", "max_attempts",
+          ],
+          values=[
+            @orm_schema.SqlValue::Text("ob-1"),
+            @orm_schema.SqlValue::Text("events"),
+            @orm_schema.SqlValue::Text("\"ok\""),
+            @orm_schema.SqlValue::Text("PENDING"),
+            @orm_schema.SqlValue::Int64(1000L),
+            @orm_schema.SqlValue::Int32(0),
+            @orm_schema.SqlValue::Int32(5),
+          ],
+        ),
+      ]
+    } else {
+      []
+    }
+  })
+  let db = @query.Db::Db(drv)
+  let outbox = @queue_outbox.OutboxQueue::OutboxQueue()
+  let got : Array[String] = []
+  let n = outbox.poll_and_dispatch(db, rec => got.push(rec.id))
+  assert_eq(n, 1)
+  assert_eq(got, ["ob-1"])
+  let qs = drv.recorded_queries()
+  assert_true(qs[0].sql.contains("SELECT `id`"))
+  assert_true(qs[0].sql.contains("FOR UPDATE"))
+  assert_false(qs[0].sql.contains("RETURNING"))
+  assert_true(
+    qs[1].sql.contains("UPDATE `_ciallo_outbox` SET `status` = 'PROCESSING'"),
+  )
+}

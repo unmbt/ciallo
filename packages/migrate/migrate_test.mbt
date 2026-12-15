@@ -258,3 +258,149 @@ async test "apply_migrations and rollback_migrations acquire and always release 
     assert_false(q.sql.contains("pg_advisory_lock"))
   }
 }
+
+///|
+async test "TASK-05: MySQL migrations use backticks, VARCHAR(191), InnoDB, GET_LOCK, MySQL split_sql_statements, and schema diff" {
+  // 1. split_sql_statements_for(MySql) respects MySQL backticks, # comments, and \' escapes,
+  // while default PG/SQLite split_sql_statements preserves PG #- operators and literal backslashes.
+  let mysql_script =
+    #|# MySQL hash comment; should not split
+    #|CREATE TABLE `t;1` (`id` BIGINT PRIMARY KEY, `note` VARCHAR(64) DEFAULT 'it\'s;ok\\');
+    #|INSERT INTO `t;1` (`id`, `note`) VALUES (1, 'a;b');
+    #|# Trailing comment-only fragment should NOT emit an empty query
+  let stmts = @migrate.split_sql_statements_for(
+    @dialect.DialectKind::MySql,
+    mysql_script,
+  )
+  assert_eq(stmts.length(), 2)
+  assert_true(stmts[0].contains("CREATE TABLE `t;1`"))
+  assert_true(stmts[1].contains("INSERT INTO `t;1`"))
+  let pg_script =
+    #|UPDATE t SET j = j #- '{k}';
+    #|INSERT INTO paths VALUES ('C:\'); CREATE INDEX idx ON t (id);
+  let pg_stmts = @migrate.split_sql_statements(pg_script)
+  assert_eq(pg_stmts.length(), 3)
+
+  // 2. MySQL apply_migrations + GET_LOCK / RELEASE_LOCK + backtick DDL
+  let mysql_mock = @driver.MemoryMockDriver::MemoryMockDriver(
+    dialect=@dialect.DialectKind::MySql,
+  )
+  mysql_mock.set_query_handler((sql, _params, tables) => {
+    if sql.contains("GET_LOCK") {
+      [
+        @orm_schema.SqlRow::SqlRow(columns=["locked"], values=[
+          @orm_schema.SqlValue::Int64(1L),
+        ]),
+      ]
+    } else if sql.contains("`_ciallo_migrations`") {
+      tables.get("_ciallo_migrations").unwrap_or([])
+    } else {
+      []
+    }
+  })
+  mysql_mock.set_exec_handler((sql, params, tables) => {
+    if sql.contains("INSERT INTO `_ciallo_migrations`") {
+      let cur = tables.get("_ciallo_migrations").unwrap_or([]).copy()
+      cur.push(
+        @orm_schema.SqlRow::SqlRow(
+          columns=["version", "name", "checksum_sha256", "applied_at_ms"],
+          values=params,
+        ),
+      )
+      tables["_ciallo_migrations"] = cur
+    }
+    @driver.ExecResult::ExecResult(rows_affected=1L)
+  })
+  let m : @migrate.MigrationFile = {
+    version: "202612150001",
+    name: "init_mysql",
+    up_sql: "CREATE TABLE `users` (`id` BIGINT AUTO_INCREMENT PRIMARY KEY);",
+    down_sql: Some("DROP TABLE `users`;"),
+  }
+  ignore(@migrate.apply_migrations(mysql_mock, [m]))
+  let qs = mysql_mock.recorded_queries()
+  assert_true(qs[0].sql.contains("GET_LOCK"))
+  assert_true(qs[qs.length() - 1].sql.contains("RELEASE_LOCK"))
+  assert_true(
+    qs
+    .iter()
+    .any(q => {
+      q.sql.contains("CREATE TABLE IF NOT EXISTS `_ciallo_migrations`") &&
+      q.sql.contains("VARCHAR(191) PRIMARY KEY") &&
+      q.sql.contains("ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
+    }),
+  )
+
+  // 3. MySQL schema diff renders ENGINE=InnoDB, MODIFY COLUMN, DROP FOREIGN KEY, DROP INDEX ... ON ...
+  let prev : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(
+        name="orders",
+        columns=[
+          @migrate.ColumnDef::ColumnDef(
+            name="id",
+            sql_type="BIGINT",
+            primary_key=true,
+            auto_increment=true,
+          ),
+          @migrate.ColumnDef::ColumnDef(name="title", sql_type="VARCHAR(64)"),
+        ],
+        indexes=[@migrate.IndexDef::IndexDef(name="idx_old", columns=["title"])],
+        foreign_keys=[
+          @migrate.ForeignKeyDef::ForeignKeyDef(
+            name="fk_old",
+            columns=["id"],
+            ref_table="users",
+            ref_columns=["id"],
+          ),
+        ],
+      ),
+    ],
+  }
+  let next : @migrate.SchemaSnapshot = {
+    tables: [
+      @migrate.TableDef::TableDef(
+        name="orders",
+        columns=[
+          @migrate.ColumnDef::ColumnDef(
+            name="id",
+            sql_type="BIGINT",
+            primary_key=true,
+            auto_increment=true,
+          ),
+          @migrate.ColumnDef::ColumnDef(
+            name="title",
+            sql_type="VARCHAR(255)",
+            nullable=true,
+          ),
+        ],
+        indexes=[
+          @migrate.IndexDef::IndexDef(
+            name="idx_new",
+            columns=["title"],
+            unique=true,
+          ),
+        ],
+        foreign_keys=[],
+      ),
+    ],
+  }
+  let diff = @migrate.diff_schemas(
+    prev,
+    next,
+    dialect=@dialect.DialectKind::MySql,
+  )
+  assert_true(
+    diff.up_sql.contains(
+      "ALTER TABLE `orders` MODIFY COLUMN `title` VARCHAR(255) NULL;",
+    ),
+  )
+  assert_false(diff.up_sql.contains("MODIFY COLUMN `id` BIGINT PRIMARY KEY"))
+  assert_true(
+    diff.up_sql.contains("ALTER TABLE `orders` DROP FOREIGN KEY `fk_old`;"),
+  )
+  assert_true(diff.up_sql.contains("DROP INDEX `idx_old` ON `orders`;"))
+  assert_true(
+    diff.up_sql.contains("CREATE UNIQUE INDEX `idx_new` ON `orders` (`title`);"),
+  )
+}

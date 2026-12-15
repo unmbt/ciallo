@@ -20,8 +20,10 @@ pub(all) suberror DataError {
   NotFound(entity~ : String, detail~ : String)
   UniqueViolation(constraint~ : String, detail~ : String)
   ForeignKeyViolation(constraint~ : String, detail~ : String)
+  ConstraintViolation(constraint~ : String, detail~ : String)
   SerializationFailure(detail~ : String)
   OptimisticLockConflict(entity~ : String, expected_version~ : Int64)
+  QueryRejected(String)
   TxAlreadyClosed
   BackendError(code~ : String, message~ : String)
 }
