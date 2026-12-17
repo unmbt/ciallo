@@ -8,7 +8,7 @@
 > 2. 前后端协议采用 **`ciallo` 原生 REST + RFC 9457 `ProblemDetails`**（不强套 Java 风格 `{ code, message, data }` 外壳），前端全面消费 `ciallo-gen eden --target ts --with-runtime` 产物实现全链路 `vue-tsc` 严格类型检查；
 > 3. MoonBit 后端坚持惯用 **`snake_case` 字段名**，通过 `ciallo-gen` 自动映射 JSON/OpenAPI/TS 为 **`camelCase`**，对标现有管理前端零字段改名；
 > 4. 支撑下游落地：认证与 RBAC（用户/角色树/菜单树/授权候选）、`job-server` 独立定时任务、字典管理、区划管理及大文件流式导入、统一文件管理、操作/行为审计日志、以及动态 HTTP 代理中心。  
-> **当前状态**：`In Progress (Wave 1 & Wave 2 Completed)` — `TASK-01` ~ `TASK-06` 已落盘验收，待推进 Wave 3 ~ Wave 5
+> **当前状态**：`Completed (Waves 1–5 Completed & Verified)` — `TASK-01` ~ `TASK-12` 及 `ADR-022` ~ `ADR-025` 已全部落盘并通过全工作区门禁验收
 
 ---
 
@@ -245,7 +245,7 @@
 
 ## 4. Wave 3：有状态 Token 会话、细粒度权限守卫与企业安全防护（P0/P1）
 
-### - [ ] `TASK-07` [P0] `ciallo-security` 补齐有状态 Token 会话、细粒度权限守卫与 CORS 增强
+### - [x] `TASK-07` [P0] `ciallo-security` 补齐有状态 Token 会话、细粒度权限守卫与 CORS 增强
 
 - **定位**：`packages/kit-security/` + 新建 `docs/decisions/023-stateful-token-session-and-enterprise-guards.md`
 - **现状痛点**：
@@ -291,7 +291,7 @@
 
 ---
 
-### - [ ] `TASK-08` [P1] 加密密钥环（`AeadKeyRing`）、入站并发保护、防重复提交、展示脱敏与 `.env` 加载
+### - [x] `TASK-08` [P1] 加密密钥环（`AeadKeyRing`）、入站并发保护、防重复提交、展示脱敏与 `.env` 加载
 
 - **定位**：`packages/kit-security/`、`packages/kit-resilience/`、`packages/kit-config/`
 - **现状痛点**：
@@ -318,7 +318,7 @@
 
 ## 5. Wave 4：`job-server` 调度运行时与分布式锁（P1）
 
-### - [ ] `TASK-09` [P1] `ciallo-redis` 补齐 `RedisLock` 分布式锁与 `RedisKvStore` 适配器
+### - [x] `TASK-09` [P1] `ciallo-redis` 补齐 `RedisLock` 分布式锁与 `RedisKvStore` 适配器
 
 - **定位**：`packages/redis/`、`packages/redis-plugin/` + 新建 `docs/decisions/024-cron-runner-and-distributed-lock.md`
 - **现状痛点**：
@@ -329,7 +329,7 @@
      pub struct RedisLock { ... }
      pub async fn RedisLock::try_acquire(Self, key~ : StringView, ttl_ms~ : Int64) -> RedisLockLease? raise @codec.DataError
      pub async fn RedisLock::acquire(Self, key~ : StringView, ttl_ms~ : Int64, wait_timeout_ms~ : Int32, poll_interval_ms? : Int32) -> RedisLockLease? raise @codec.DataError
-     pub async fn RedisLockLease::extend(Self, ttl_ms~ : Int64) -> Bool raise @codec.DataError
+     pub async fn RedisLockLease::extend_ttl(Self, ttl_ms~ : Int64) -> Bool raise @codec.DataError // 规避 MoonBit v1.0.0-rc1+ 保留字 extend
      pub async fn RedisLockLease::release(Self) -> Bool raise @codec.DataError
      ```
      - 使用高熵唯一 `owner_token` + `SET key token NX PX ttl_ms`；
@@ -342,7 +342,7 @@
 
 ---
 
-### - [ ] `TASK-10` [P1] `ciallo-queue` 补齐 Cron 未来时间推算与常驻 `CronRunner`
+### - [x] `TASK-10` [P1] `ciallo-queue` 补齐 Cron 未来时间推算与常驻 `CronRunner`
 
 - **定位**：`packages/kit-queue/`（关联 `ADR-024`）
 - **现状痛点**：
@@ -363,7 +363,7 @@
 
 ## 6. Wave 5：流式对象存储（S3/Range）与流式 HTTP 代理底层能力（P1）
 
-### - [ ] `TASK-11` [P1] `ciallo-blob` 升级：S3 驱动、流式读写、HTTP Range（206/416）与多实例注册表
+### - [x] `TASK-11` [P1] `ciallo-blob` 升级：S3 驱动、流式读写、HTTP Range（206/416）与多实例注册表
 
 - **定位**：`packages/kit-blob/`、`packages/webstd/http/`、`packages/ciallo/core/` + 新建 `docs/decisions/025-streaming-blob-and-http-proxy-runtime.md`
 - **现状痛点**：
@@ -387,7 +387,7 @@
 
 ---
 
-### - [ ] `TASK-12` [P1] 双端流式出站 `HttpClient`、Hop-by-Hop 过滤、有界权重缓存与流式 Inflate
+### - [x] `TASK-12` [P1] 双端流式出站 `HttpClient`、Hop-by-Hop 过滤、有界权重缓存与流式 Inflate
 
 - **定位**：`packages/adapter-native/http_client.mbt`、`packages/adapter-js/http_client.mbt`、`packages/ciallo/runtime/`、`packages/webstd/http/`、`packages/data-core/`、`packages/kit-compress/codec/`（关联 `ADR-025`）
 - **现状痛点**：

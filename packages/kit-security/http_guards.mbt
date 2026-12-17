@@ -7,6 +7,8 @@ pub(all) struct CorsOptions {
   exposed_headers : Array[String]
   allow_credentials : Bool
   max_age_secs : Int32?
+  reject_disallowed_preflight : Bool
+  allow_localhost_any_port : Bool
 }
 
 ///|
@@ -21,6 +23,8 @@ pub fn CorsOptions::CorsOptions(
   exposed_headers~ : Array[String] = [],
   allow_credentials~ : Bool = false,
   max_age_secs? : Int32,
+  reject_disallowed_preflight~ : Bool = false,
+  allow_localhost_any_port~ : Bool = false,
 ) -> CorsOptions {
   {
     allowed_origins,
@@ -29,7 +33,70 @@ pub fn CorsOptions::CorsOptions(
     exposed_headers,
     allow_credentials,
     max_age_secs,
+    reject_disallowed_preflight,
+    allow_localhost_any_port,
   }
+}
+
+///|
+fn is_valid_cors_port(port : StringView) -> Bool {
+  let len = port.length()
+  if len == 0 || len > 5 {
+    return false
+  }
+  let mut first = true
+  let mut val = 0
+  for ch in port {
+    let c = ch.to_int()
+    if c < 48 || c > 57 {
+      return false
+    }
+    if first && c == 48 {
+      return false
+    }
+    first = false
+    val = val * 10 + (c - 48)
+  }
+  val >= 1 && val <= 65535
+}
+
+///|
+fn matches_exact_localhost_origin(
+  origin : String,
+  expected_scheme : String?,
+  expected_host : String?,
+  require_port : Bool,
+) -> Bool {
+  let (scheme, rest) = if origin.has_prefix("http://") {
+    ("http", origin[7:])
+  } else if origin.has_prefix("https://") {
+    ("https", origin[8:])
+  } else {
+    return false
+  }
+  match expected_scheme {
+    Some(s) if s != scheme => return false
+    _ => ()
+  }
+  let host_allowed = (h : String) => {
+    match expected_host {
+      Some(expected) => expected == h
+      None => true
+    }
+  }
+  if !require_port {
+    if (rest == "localhost" && host_allowed("localhost")) ||
+      (rest == "127.0.0.1" && host_allowed("127.0.0.1")) {
+      return true
+    }
+  }
+  if rest.has_prefix("localhost:") && host_allowed("localhost") {
+    return is_valid_cors_port(rest[10:])
+  }
+  if rest.has_prefix("127.0.0.1:") && host_allowed("127.0.0.1") {
+    return is_valid_cors_port(rest[10:])
+  }
+  false
 }
 
 ///|
@@ -42,6 +109,46 @@ fn resolve_cors_origin(opts : CorsOptions, origin : String) -> String? {
     if allowed == origin {
       return Some(origin)
     }
+    if allowed == "http://localhost:[*]" &&
+      matches_exact_localhost_origin(
+        origin,
+        Some("http"),
+        Some("localhost"),
+        true,
+      ) {
+      return Some(origin)
+    }
+    if allowed == "https://localhost:[*]" &&
+      matches_exact_localhost_origin(
+        origin,
+        Some("https"),
+        Some("localhost"),
+        true,
+      ) {
+      return Some(origin)
+    }
+    if allowed == "http://127.0.0.1:[*]" &&
+      matches_exact_localhost_origin(
+        origin,
+        Some("http"),
+        Some("127.0.0.1"),
+        true,
+      ) {
+      return Some(origin)
+    }
+    if allowed == "https://127.0.0.1:[*]" &&
+      matches_exact_localhost_origin(
+        origin,
+        Some("https"),
+        Some("127.0.0.1"),
+        true,
+      ) {
+      return Some(origin)
+    }
+  }
+  if opts.allow_localhost_any_port &&
+    matches_exact_localhost_origin(origin, None, None, false) {
+    return Some(origin)
   }
   None
 }
@@ -126,7 +233,14 @@ pub fn mount_cors(
                 }
                 return Some(@http.Response::empty(status=204, headers=h))
               }
-              None => ()
+              None =>
+                if options.reject_disallowed_preflight {
+                  return Some(
+                    @core.HttpError::forbidden("CORS origin not allowed").to_response(
+                      trace_id=ctx.trace_id(),
+                    ),
+                  )
+                }
             }
           None => ()
         }
@@ -886,12 +1000,24 @@ pub fn jwt_auth_guard(
 }
 
 ///|
-/// RBAC Guard: requires the authenticated principal to hold ALL specified roles.
+fn resolve_context_roles(ctx : @core.Context) -> Array[String]? {
+  match ctx.get(principal_key) {
+    Some(p) => Some(p.roles)
+    None =>
+      match ctx.get(token_session_key) {
+        Some(sess) => Some(sess.roles)
+        None => None
+      }
+  }
+}
+
+///|
+/// RBAC Guard: requires the authenticated principal or token session to hold ALL specified roles.
 /// Short-circuits unauthorized requests with RFC 9457 `403 Forbidden`.
 pub fn require_roles(required : Array[String]) -> @core.EarlyHook {
   ctx => {
-    let principal = match ctx.get(principal_key) {
-      Some(p) => p
+    let roles = match resolve_context_roles(ctx) {
+      Some(r) => r
       None =>
         return Some(
           @core.HttpError::unauthorized("authentication required").to_response(
@@ -901,7 +1027,7 @@ pub fn require_roles(required : Array[String]) -> @core.EarlyHook {
     }
     for req_role in required {
       let mut found = false
-      for have in principal.roles {
+      for have in roles {
         if have == req_role {
           found = true
           break
@@ -923,8 +1049,8 @@ pub fn require_roles(required : Array[String]) -> @core.EarlyHook {
 /// RBAC Guard: requires at least one of the specified roles.
 pub fn require_any_role(allowed : Array[String]) -> @core.EarlyHook {
   ctx => {
-    let principal = match ctx.get(principal_key) {
-      Some(p) => p
+    let roles = match resolve_context_roles(ctx) {
+      Some(r) => r
       None =>
         return Some(
           @core.HttpError::unauthorized("authentication required").to_response(
@@ -933,7 +1059,7 @@ pub fn require_any_role(allowed : Array[String]) -> @core.EarlyHook {
         )
     }
     for req_role in allowed {
-      for have in principal.roles {
+      for have in roles {
         if have == req_role {
           return None
         }

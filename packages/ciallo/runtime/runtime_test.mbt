@@ -159,3 +159,31 @@ test "Lock-free ContextKey and immutable Env::with_binding overlay preserve base
   assert_eq(child2.get_binding(k_str), Some("child2-str"))
   assert_eq(child2.get_binding(k_i32), Some(10))
 }
+
+///|
+async test "HttpSendOptions defaults and HttpClient::send_with_options default dispatch" {
+  let defaults = @runtime.HttpSendOptions::HttpSendOptions()
+  assert_true(defaults.follow_redirects)
+  assert_false(defaults.stream_response)
+  assert_eq(defaults.total_timeout_ms, None)
+  assert_eq(defaults.idle_read_timeout_ms, None)
+  assert_eq(defaults.max_response_bytes, None)
+  assert_true(defaults.decompress)
+
+  let client : &@runtime.HttpClient = @runtime.MockHttpClient::MockHttpClient(req => {
+    @http.Response::text("opts:\{req.url.path}")
+  })
+  let req = @http.Request::Request(meth=@http.Method::Get, url="/stream")
+  let r1 = client.send_with_options(
+    req,
+    @runtime.HttpSendOptions::HttpSendOptions(
+      follow_redirects=false,
+      stream_response=true,
+      total_timeout_ms=5000,
+      idle_read_timeout_ms=1000,
+      max_response_bytes=1024L,
+      decompress=false,
+    ),
+  )
+  assert_eq(r1.body.read_all_text(), "opts:/stream")
+}

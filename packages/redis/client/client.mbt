@@ -27,7 +27,7 @@ pub fn RedisConfig::RedisConfig(
   username? : String,
   password? : String,
   db~ : Int32 = 0,
-  protocol_version~ : Int32 = 3,
+  protocol_version~ : Int32 = 2,
   auto_pipeline~ : Bool = true,
   connect_timeout_ms~ : Int32 = 5000,
   tls~ : Bool = false,
@@ -127,6 +127,40 @@ async fn send_handshake_cmd_direct(
 }
 
 ///|
+fn is_hello_unsupported_error(message : String) -> Bool {
+  let lower = message.trim().to_lower()
+  lower.has_prefix("noproto") ||
+  (lower.contains("unknown command") && lower.contains("hello"))
+}
+
+///|
+async fn perform_resp2_auth(
+  transport : &RedisTransport,
+  effective_user : String?,
+  password : String?,
+  on_push : ((Array[@resp.RespValue]) -> Unit)?,
+) -> Unit raise @codec.DataError {
+  match password {
+    Some(pw) =>
+      match effective_user {
+        Some(user) =>
+          send_handshake_cmd_direct(
+            transport,
+            [b"AUTH", @utf8.encode(user), @utf8.encode(pw)],
+            on_push,
+          )
+        None =>
+          send_handshake_cmd_direct(
+            transport,
+            [b"AUTH", @utf8.encode(pw)],
+            on_push,
+          )
+      }
+    None => ()
+  }
+}
+
+///|
 async fn perform_redis_handshake_on_transport(
   transport : &RedisTransport,
   config : RedisConfig,
@@ -147,26 +181,22 @@ async fn perform_redis_handshake_on_transport(
       }
       None => ()
     }
-    send_handshake_cmd_direct(transport, args, on_push)
-  } else {
-    match config.password {
-      Some(pw) =>
-        match effective_user {
-          Some(user) =>
-            send_handshake_cmd_direct(
-              transport,
-              [b"AUTH", @utf8.encode(user), @utf8.encode(pw)],
-              on_push,
-            )
-          None =>
-            send_handshake_cmd_direct(
-              transport,
-              [b"AUTH", @utf8.encode(pw)],
-              on_push,
-            )
-        }
-      None => ()
+    let hello_res : Result[Unit, @codec.DataError] = Ok(
+      send_handshake_cmd_direct(transport, args, on_push),
+    ) catch {
+      e => Err(e)
     }
+    match hello_res {
+      Ok(_) => ()
+      Err(@codec.DataError::BackendError(message~, ..)) if is_hello_unsupported_error(
+          message,
+        ) =>
+        // Graceful RESP2 fallback for Redis 3.0 / 4.x / 5.x servers without HELLO 3
+        perform_resp2_auth(transport, effective_user, config.password, on_push)
+      Err(other) => raise other
+    }
+  } else {
+    perform_resp2_auth(transport, effective_user, config.password, on_push)
   }
   if config.db > 0 {
     send_handshake_cmd_direct(

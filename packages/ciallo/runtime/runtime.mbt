@@ -344,15 +344,65 @@ impl KvStore with fn delete_if_equals(self, key, expected) -> Bool raise Runtime
 }
 
 ///|
+/// Per-request outbound HTTP options controlling redirects, response streaming,
+/// timeouts, payload bounds, and content decompression.
+#derive(Debug, Eq)
+pub(all) struct HttpSendOptions {
+  follow_redirects : Bool
+  stream_response : Bool
+  total_timeout_ms : Int32?
+  idle_read_timeout_ms : Int32?
+  max_response_bytes : Int64?
+  decompress : Bool
+}
+
+///|
+pub fn HttpSendOptions::HttpSendOptions(
+  follow_redirects~ : Bool = true,
+  stream_response~ : Bool = false,
+  total_timeout_ms? : Int32,
+  idle_read_timeout_ms? : Int32,
+  max_response_bytes? : Int64,
+  decompress~ : Bool = true,
+) -> HttpSendOptions {
+  {
+    follow_redirects,
+    stream_response,
+    total_timeout_ms,
+    idle_read_timeout_ms,
+    max_response_bytes,
+    decompress,
+  }
+}
+
+///|
 /// 可移植出站 HTTP 客户端抽象
 pub(open) trait HttpClient {
   async fn send(Self, req : @http.Request) -> @http.Response raise RuntimeError
   async fn send_no_redirect(Self, req : @http.Request) -> @http.Response raise RuntimeError = _
+  async fn send_with_options(
+    Self,
+    req : @http.Request,
+    options : HttpSendOptions,
+  ) -> @http.Response raise RuntimeError = _
 }
 
 ///|
 impl HttpClient with fn send_no_redirect(self : Self, req : @http.Request) -> @http.Response raise RuntimeError {
   self.send(req)
+}
+
+///|
+impl HttpClient with fn send_with_options(
+  self : Self,
+  req : @http.Request,
+  options : HttpSendOptions,
+) -> @http.Response raise RuntimeError {
+  if options.follow_redirects {
+    self.send(req)
+  } else {
+    self.send_no_redirect(req)
+  }
 }
 
 ///|

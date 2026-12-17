@@ -172,12 +172,10 @@ fn split_key_segments(key : String) -> Array[String] {
 }
 
 ///|
-async fn fs_blob_put_impl(
+async fn prepare_writable_paths(
   root_dir : String,
   key : String,
-  content_type : String,
-  data : Bytes,
-) -> Unit raise BlobError {
+) -> (String, String, Bool) raise BlobError {
   if root_dir.is_empty() {
     raise BlobError::StorageFailure("root_dir must not be empty")
   }
@@ -209,27 +207,14 @@ async fn fs_blob_put_impl(
   let meta_path = join_child(cur_meta, "\{leaf}.ct")
   let data_existed = check_writable_leaf(real_data_root, data_path, key)
   ignore(check_writable_leaf(real_meta_root, meta_path, key))
-
-  @fs.write_binary(data_path, data[:]) catch {
-    err => raise BlobError::StorageFailure("write blob failed: \{err}")
-  }
-  @fs.write_text(meta_path, content_type[:]) catch {
-    err => {
-      if !data_existed {
-        @fs.remove(data_path, allow_missing=true) catch {
-          _ => ()
-        }
-      }
-      raise BlobError::StorageFailure("write content_type failed: \{err}")
-    }
-  }
+  (data_path, meta_path, data_existed)
 }
 
 ///|
-async fn fs_blob_get_impl(
+async fn resolve_existing_data_and_ct(
   root_dir : String,
   key : String,
-) -> BlobObject? raise BlobError {
+) -> (String, String)? raise BlobError {
   if root_dir.is_empty() {
     return None
   }
@@ -288,10 +273,6 @@ async fn fs_blob_get_impl(
     Some(_) => raise BlobError::InvalidKey(key)
   }
 
-  let data = @fs.read_binary(real_data) catch {
-    err => raise BlobError::StorageFailure("read blob failed: \{err}")
-  }
-
   let mut content_type = "application/octet-stream"
   let meta_root_opt = walk_existing_dir_segments(
     real_root,
@@ -333,7 +314,262 @@ async fn fs_blob_get_impl(
     }
     None => ()
   }
+  Some((real_data, content_type))
+}
+
+///|
+async fn fs_blob_put_impl(
+  root_dir : String,
+  key : String,
+  content_type : String,
+  data : Bytes,
+) -> Unit raise BlobError {
+  let (data_path, meta_path, data_existed) = prepare_writable_paths(
+    root_dir, key,
+  )
+  @fs.write_binary(data_path, data[:]) catch {
+    err => raise BlobError::StorageFailure("write blob failed: \{err}")
+  }
+  @fs.write_text(meta_path, content_type[:]) catch {
+    err => {
+      if !data_existed {
+        @fs.remove(data_path, allow_missing=true) catch {
+          _ => ()
+        }
+      }
+      raise BlobError::StorageFailure("write content_type failed: \{err}")
+    }
+  }
+}
+
+///|
+async fn fs_blob_get_impl(
+  root_dir : String,
+  key : String,
+) -> BlobObject? raise BlobError {
+  let (real_data, content_type) = match
+    resolve_existing_data_and_ct(root_dir, key) {
+    Some(pair) => pair
+    None => return None
+  }
+  let data = @fs.read_binary(real_data) catch {
+    err => raise BlobError::StorageFailure("read blob failed: \{err}")
+  }
   Some({ content_type, data, })
+}
+
+///|
+async fn fs_blob_head_impl(
+  root_dir : String,
+  key : String,
+) -> BlobMeta? raise BlobError {
+  let (real_data, content_type) = match
+    resolve_existing_data_and_ct(root_dir, key) {
+    Some(pair) => pair
+    None => return None
+  }
+  let file = @fs.open(real_data, mode=@fs.Mode::ReadOnly) catch {
+    @os_error.OsError(@os_error.Kind::NotFound, ..) => return None
+    err => raise BlobError::StorageFailure("open blob failed: \{err}")
+  }
+  defer file.close()
+  let size = file.size() catch {
+    err => raise BlobError::StorageFailure("stat size failed: \{err}")
+  }
+  let mtime_ms = (file.mtime() catch {
+    err => raise BlobError::StorageFailure("stat mtime failed: \{err}")
+  }).msec()
+  Some(
+    BlobMeta::BlobMeta(
+      content_type~,
+      size~,
+      etag="W/\"\{size}-\{mtime_ms}\"",
+      last_modified_ms=mtime_ms,
+    ),
+  )
+}
+
+///|
+async fn fs_blob_put_stream_impl(
+  root_dir : String,
+  key : String,
+  content_type : String,
+  max_bytes : Int64?,
+  content_length : Int64?,
+  stream : @http.ByteStream,
+) -> BlobMeta raise BlobError {
+  match content_length {
+    Some(len) if len < 0L => {
+      (stream.cancel)("negative content_length")
+      raise BlobError::StorageFailure("content_length must not be negative")
+    }
+    Some(len) =>
+      match max_bytes {
+        Some(limit) if limit < 0L || len > limit => {
+          (stream.cancel)("payload too large")
+          raise BlobError::TooLarge(len)
+        }
+        _ => ()
+      }
+    None => ()
+  }
+  let mut stream_done = false
+  errdefer (if !stream_done { (stream.cancel)("fs put_stream aborted") })
+  let (data_path, meta_path, data_existed) = prepare_writable_paths(
+    root_dir, key,
+  )
+  let file = @fs.open(
+    data_path,
+    mode=@fs.Mode::WriteOnly,
+    create_mode=@fs.CreateMode::CreateOrTruncate,
+    permission=0o644,
+  ) catch {
+    err => {
+      (stream.cancel)("open write failed")
+      raise BlobError::StorageFailure("open blob for write failed: \{err}")
+    }
+  }
+  let mut closed = false
+  let mut written : Int64 = 0L
+  let mut succeeded = false
+  defer {
+    if !closed {
+      closed = true
+      file.close()
+    }
+    if !succeeded && !data_existed {
+      @fs.remove(data_path, allow_missing=true) catch {
+        _ => ()
+      }
+    }
+  }
+  for ;; {
+    let chunk_opt = (stream.next_chunk)() catch {
+      err => {
+        (stream.cancel)("stream read failed")
+        raise BlobError::StorageFailure("read upload stream failed: \{err}")
+      }
+    }
+    match chunk_opt {
+      None => break
+      Some(chunk) => {
+        if chunk.is_empty() {
+          continue
+        }
+        written += chunk.length().to_int64()
+        match max_bytes {
+          Some(limit) if limit < 0L || written > limit => {
+            (stream.cancel)("payload too large")
+            raise BlobError::TooLarge(written)
+          }
+          _ => ()
+        }
+        file.write(chunk[:]) catch {
+          err => {
+            let msg = (err : Error).to_string()
+            raise BlobError::StorageFailure("write blob chunk failed: \{msg}")
+          }
+        }
+      }
+    }
+  }
+  stream_done = true
+  let mtime_ms = (file.mtime() catch {
+    err => raise BlobError::StorageFailure("stat mtime failed: \{err}")
+  }).msec()
+  closed = true
+  file.close()
+  @fs.write_text(meta_path, content_type[:]) catch {
+    err => raise BlobError::StorageFailure("write content_type failed: \{err}")
+  }
+  succeeded = true
+  BlobMeta::BlobMeta(
+    content_type~,
+    size=written,
+    etag="W/\"\{written}-\{mtime_ms}\"",
+    last_modified_ms=mtime_ms,
+  )
+}
+
+///|
+async fn fs_blob_get_stream_impl(
+  root_dir : String,
+  key : String,
+  range : @http.ByteRange?,
+) -> (BlobMeta, @http.ByteStream)? raise BlobError {
+  let (real_data, content_type) = match
+    resolve_existing_data_and_ct(root_dir, key) {
+    Some(pair) => pair
+    None => return None
+  }
+  let file = @fs.open(real_data, mode=@fs.Mode::ReadOnly) catch {
+    @os_error.OsError(@os_error.Kind::NotFound, ..) => return None
+    err => raise BlobError::StorageFailure("open blob failed: \{err}")
+  }
+  let total_size = file.size() catch {
+    err => {
+      file.close()
+      raise BlobError::StorageFailure("stat size failed: \{err}")
+    }
+  }
+  let mtime_ms = (file.mtime() catch {
+    err => {
+      file.close()
+      raise BlobError::StorageFailure("stat mtime failed: \{err}")
+    }
+  }).msec()
+  let meta = BlobMeta::BlobMeta(
+    content_type~,
+    size=total_size,
+    etag="W/\"\{total_size}-\{mtime_ms}\"",
+    last_modified_ms=mtime_ms,
+  )
+  let (start, len) = clamp_range_bounds(total_size, range)
+  let view = file.at(start)
+  let remaining : Ref[Int64] = { val: len, }
+  let closed : Ref[Bool] = { val: false, }
+  let buf = FixedArray::make(BLOB_STREAM_CHUNK_SIZE, b'\x00')
+  let close_file = () => {
+    if !closed.val {
+      closed.val = true
+      file.close()
+    }
+  }
+  let raw_stream = @http.ByteStream::ByteStream(
+    next_chunk=() => {
+      if closed.val || remaining.val <= 0L {
+        close_file()
+        return None
+      }
+      let to_read = if remaining.val > BLOB_STREAM_CHUNK_SIZE.to_int64() {
+        BLOB_STREAM_CHUNK_SIZE
+      } else {
+        remaining.val.to_int()
+      }
+      let n = view.read_into(buf.mut_view(end=to_read)) catch {
+        err => {
+          close_file()
+          let msg = (err : Error).to_string()
+          raise @http.StreamError::StreamReadError(
+            "fs blob stream read failed: \{msg}",
+          )
+        }
+      }
+      if n <= 0 {
+        remaining.val = 0L
+        close_file()
+        return None
+      }
+      remaining.val = remaining.val - n.to_int64()
+      let chunk = Bytes::makei(n, i => buf[i])
+      if remaining.val <= 0L {
+        close_file()
+      }
+      Some(chunk)
+    },
+    cancel=_ => close_file(),
+  )
+  Some((meta, raw_stream.with_cleanup(close_file)))
 }
 
 ///|

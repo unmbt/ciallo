@@ -189,3 +189,135 @@ async test "FsBlobStore native blocks dangling symlinks and directory symlink es
     assert_false(@fs.exists(dangling_target))
   }
 }
+
+///|
+async test "FsBlobStore native head, 64KiB bounded put_stream/get_stream, Range, early cancel, and max_bytes abort" {
+  let root = "_build/tmp_kit_blob_native_stream_test"
+  @fs.remove(root, recursive=true, allow_missing=true) catch {
+    _ => ()
+  }
+  defer @async.protect_from_cancel(() => {
+    @fs.remove(root, recursive=true, allow_missing=true) catch {
+      _ => ()
+    }
+  })
+
+  let store = @blob.FsBlobStore::FsBlobStore(root_dir=root, max_bytes=200_000L)
+  assert_eq(store.head(key="stream/big.bin"), None)
+
+  // 180 KiB multi-chunk streaming write
+  let big = Bytes::makei(184_320, i => ((i * 19 + 7) & 0xFF).to_byte())
+  let meta = store.put_stream(
+    key="stream/big.bin",
+    content_type="application/octet-stream",
+    content_length=184_320L,
+    stream=@http.ByteStream::from_chunks([
+      big[0:60_000].to_owned(),
+      big[60_000:120_000].to_owned(),
+      big[120_000:184_320].to_owned(),
+    ]),
+  )
+  assert_eq(meta.size, 184_320L)
+  assert_eq(meta.content_type, "application/octet-stream")
+  assert_true(meta.etag is Some(_))
+  assert_true(meta.last_modified_ms is Some(_))
+
+  // HEAD matches
+  match store.head(key="stream/big.bin") {
+    Some(h) => {
+      assert_eq(h.size, 184_320L)
+      assert_eq(h.content_type, "application/octet-stream")
+      assert_eq(h.etag, meta.etag)
+    }
+    None => fail("expected native fs head")
+  }
+
+  // Full get_stream yields strictly <= 64KiB chunks (3 chunks for 180KiB)
+  match store.get_stream(key="stream/big.bin") {
+    Some((gm, stream)) => {
+      assert_eq(gm.size, 184_320L)
+      let out : Array[Byte] = []
+      let mut chunks = 0
+      let mut max_chunk = 0
+      for ;; {
+        match (stream.next_chunk)() {
+          None => break
+          Some(c) => {
+            chunks += 1
+            if c.length() > max_chunk {
+              max_chunk = c.length()
+            }
+            for i in 0..<c.length() {
+              out.push(c[i])
+            }
+          }
+        }
+      }
+      assert_eq(Bytes::from_array(out), big)
+      assert_eq(chunks, 3)
+      assert_true(max_chunk <= 65536)
+    }
+    None => fail("expected native fs stream")
+  }
+
+  // Range read crossing 64KiB boundary
+  match
+    store.get_stream(
+      key="stream/big.bin",
+      range=@http.ByteRange::ByteRange(start=70_000L, end=140_000L),
+    ) {
+    Some((gm, stream)) => {
+      assert_eq(gm.size, 184_320L)
+      let out : Array[Byte] = []
+      let mut max_chunk = 0
+      for ;; {
+        match (stream.next_chunk)() {
+          None => break
+          Some(c) => {
+            if c.length() > max_chunk {
+              max_chunk = c.length()
+            }
+            for i in 0..<c.length() {
+              out.push(c[i])
+            }
+          }
+        }
+      }
+      assert_eq(Bytes::from_array(out), big[70_000:140_001].to_owned())
+      assert_true(max_chunk <= 65536)
+    }
+    None => fail("expected ranged native fs stream")
+  }
+
+  // Early cancel closes FD immediately (verified by immediate delete succeeding even on Windows)
+  match store.get_stream(key="stream/big.bin") {
+    Some((_, stream)) => {
+      assert_true((stream.next_chunk)() is Some(_))
+      (stream.cancel)("early stop")
+      assert_true((stream.next_chunk)() is None)
+    }
+    None => fail("expected stream for early cancel")
+  }
+  store.delete(key="stream/big.bin")
+  assert_eq(store.head(key="stream/big.bin"), None)
+
+  // Streaming upload exceeding max_bytes aborts and leaves no orphan file
+  let too_big = try {
+    ignore(
+      store.put_stream(
+        key="stream/oversized.bin",
+        content_type="application/octet-stream",
+        stream=@http.ByteStream::from_chunks([
+          Bytes::make(120_000, b'A'),
+          Bytes::make(120_000, b'B'),
+        ]),
+      ),
+    )
+    false
+  } catch {
+    @blob.BlobError::TooLarge(_) => true
+    _ => false
+  }
+  assert_true(too_big)
+  assert_eq(store.head(key="stream/oversized.bin"), None)
+}

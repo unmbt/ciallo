@@ -1,15 +1,18 @@
 import {
   "moonbitlang/core/async",
+  "moonbitlang/core/encoding/utf8",
+  "unmbt/webstd/crypto",
   "unmbt/webstd/http",
+  "unmbt/webstd/url",
   "unmbt/ciallo/core",
   "unmbt/ciallo/runtime",
+  "unmbt/ciallo-config" @config,
 }
 
 #cfg(target = "native")
 import {
   "moonbitlang/core/async/fs",
   "moonbitlang/core/async/os_error",
-  "moonbitlang/core/encoding/utf8",
 }
 
 #cfg(target = "js")

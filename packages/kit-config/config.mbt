@@ -63,14 +63,15 @@ fn coerce_env_json(val : Json, node : @schema.SchemaNode) -> Json {
 }
 
 ///|
-/// Layered configuration loader: Defaults -> TOML -> JSON -> Env -> Workers Binding.
+/// Layered configuration loader: Defaults -> TOML -> JSON -> Dotenv -> Env -> Workers Binding.
 pub struct ConfigLoader {
   layers : Array[Json]
+  priv mut first_env_layer_idx : Int32?
 }
 
 ///|
 pub fn ConfigLoader::ConfigLoader() -> ConfigLoader {
-  { layers: [], }
+  { layers: [], first_env_layer_idx: None, }
 }
 
 ///|
@@ -105,14 +106,7 @@ pub fn ConfigLoader::with_toml(
 }
 
 ///|
-/// Adds environment variables as a layer.
-/// Keys matching `prefix` (e.g. `"APP_"`) are stripped, lowercased, and split on `"__"`
-/// into nested objects (e.g. `APP_DB__PORT=5432` -> `{ "db": { "port": "5432" } }`).
-pub fn ConfigLoader::with_env_vars(
-  self : ConfigLoader,
-  vars : Map[String, String],
-  prefix~ : String = "",
-) -> ConfigLoader {
+fn env_vars_to_json(vars : Map[String, String], prefix : String) -> Json {
   let root : Map[String, Json] = Map([])
   vars.each((k, v) => {
     if !prefix.is_empty() && !k.has_prefix(prefix) {
@@ -135,7 +129,45 @@ pub fn ConfigLoader::with_env_vars(
     }
     insert_nested_path(root, segs, Json::string(v))
   })
-  self.layers.push(Json::object(root))
+  Json::object(root)
+}
+
+///|
+/// Parses a `.env` payload and adds it as a configuration layer.
+/// Keys matching `prefix` (e.g. `"APP_"`) are stripped, lowercased, and split on `"__"`
+/// into nested objects. Process environment variables (`with_env_vars` / `with_env_lookup`)
+/// and runtime bindings (`with_binding_json`) always take higher precedence than `.env`
+/// entries, regardless of call order.
+pub fn ConfigLoader::with_dotenv(
+  self : ConfigLoader,
+  dotenv_text : StringView,
+  prefix~ : String = "",
+) -> ConfigLoader raise ConfigError {
+  let parsed = parse_dotenv(dotenv_text)
+  let layer = env_vars_to_json(parsed, prefix)
+  match self.first_env_layer_idx {
+    Some(idx) => {
+      self.layers.insert(idx, layer)
+      self.first_env_layer_idx = Some(idx + 1)
+    }
+    None => self.layers.push(layer)
+  }
+  self
+}
+
+///|
+/// Adds environment variables as a layer.
+/// Keys matching `prefix` (e.g. `"APP_"`) are stripped, lowercased, and split on `"__"`
+/// into nested objects (e.g. `APP_DB__PORT=5432` -> `{ "db": { "port": "5432" } }`).
+pub fn ConfigLoader::with_env_vars(
+  self : ConfigLoader,
+  vars : Map[String, String],
+  prefix~ : String = "",
+) -> ConfigLoader {
+  if self.first_env_layer_idx is None {
+    self.first_env_layer_idx = Some(self.layers.length())
+  }
+  self.layers.push(env_vars_to_json(vars, prefix))
   self
 }
 
@@ -163,6 +195,9 @@ pub fn ConfigLoader::with_binding_json(
   self : ConfigLoader,
   binding : Json,
 ) -> ConfigLoader {
+  if self.first_env_layer_idx is None {
+    self.first_env_layer_idx = Some(self.layers.length())
+  }
   self.layers.push(binding)
   self
 }

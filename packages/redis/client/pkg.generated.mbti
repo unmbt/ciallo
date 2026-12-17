@@ -76,6 +76,23 @@ pub(all) struct RedisConfig {
 }
 pub fn RedisConfig::RedisConfig(host? : String, port? : Int32, username? : String, password? : String, db? : Int32, protocol_version? : Int32, auto_pipeline? : Bool, connect_timeout_ms? : Int32, tls? : Bool) -> Self
 
+pub struct RedisLock {
+  // private fields
+}
+pub fn RedisLock::RedisLock(RedisClient, key_prefix? : String) -> Self
+pub async fn RedisLock::acquire(Self, key~ : StringView, ttl_ms~ : Int64, wait_timeout_ms~ : Int32, poll_interval_ms? : Int32) -> RedisLockLease? raise @codec.DataError
+pub async fn RedisLock::try_acquire(Self, key~ : StringView, ttl_ms~ : Int64) -> RedisLockLease? raise @codec.DataError
+pub async fn[T] RedisLock::with_lock(Self, key~ : StringView, ttl_ms~ : Int64, wait_timeout_ms? : Int32, poll_interval_ms? : Int32, async () -> T) -> T?
+
+pub struct RedisLockLease {
+  // private fields
+}
+pub async fn RedisLockLease::extend_ttl(Self, ttl_ms~ : Int64) -> Bool raise @codec.DataError
+pub fn RedisLockLease::is_released(Self) -> Bool
+pub fn RedisLockLease::key(Self) -> String
+pub fn RedisLockLease::owner_token(Self) -> String
+pub async fn RedisLockLease::release(Self) -> Bool raise @codec.DataError
+
 pub struct RedisPubSub {
   // private fields
 }

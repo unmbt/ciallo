@@ -10,11 +10,17 @@ import {
 }
 
 // Values
+pub fn concurrency_limit_guard(ConcurrencyLimiter, bypass? : (@core.Context) -> Bool) -> async (@core.Context, async (@core.Context) -> @http.Response) -> @http.Response
+
+pub fn default_concurrency_bypass(@core.Context) -> Bool
+
 pub fn rate_limit_guard(RateLimiter, key_extractor? : (@core.Context) -> String) -> async (@core.Context) -> @http.Response?
 
 pub fn redis_rate_limit_guard(RedisRateLimiter, key_extractor? : (@core.Context) -> String) -> async (@core.Context) -> @http.Response?
 
 pub let redis_token_bucket_lua : String
+
+pub fn repeat_submit_guard(kv~ : &@runtime.KvStore, interval_ms? : Int32, key_builder? : async (@core.Context) -> String, key_prefix? : String, status? : Int32, fail_open? : Bool) -> async (@core.Context) -> @http.Response?
 
 pub async fn[T] retry_with_jitter(config? : RetryConfig, should_retry? : (Error) -> Bool, async () -> T) -> T
 

@@ -2,6 +2,7 @@
 package "unmbt/ciallo-data"
 
 import {
+  "unmbt/ciallo-data/cache",
   "unmbt/ciallo-data/codec",
   "unmbt/ciallo-data/pool",
   "unmbt/ciallo-data/telemetry",
@@ -34,5 +35,11 @@ pub using @telemetry {type QuerySpan}
 pub using @telemetry {type SingleFlight}
 
 pub using @telemetry {type TelemetryConfig}
+
+pub using @cache {type WeightedCache}
+
+pub using @cache {type WeightedCacheConfig}
+
+pub using @cache {type WeightedCacheStats}
 
 // Traits

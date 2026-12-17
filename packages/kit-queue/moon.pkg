@@ -1,10 +1,10 @@
 import {
-  "moonbitlang/core/string",
+  "moonbitlang/core/async",
   "unmbt/ciallo/runtime",
 }
 
 import {
-  "moonbitlang/core/async",
+  "unmbt/ciallo/core",
   "unmbt/ciallo-queue" @ciallo_queue,
 } for "test"
 

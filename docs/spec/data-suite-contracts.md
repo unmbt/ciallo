@@ -1120,3 +1120,102 @@ declare pub async fn[R] with_memory_migrated_db(
   f : async (@orm_query.Db) -> R,
 ) -> R
 ```
+
+### 6.6 `v0.5` Round 3 数据套件、MySQL 官方驱动、权重缓存与分布式锁契约增补（[ADR-022](../decisions/022-mysql-driver-and-dialect-completeness.md) / [ADR-024](../decisions/024-cron-runner-and-distributed-lock.md) / [ADR-025](../decisions/025-streaming-blob-and-http-proxy-runtime.md)）
+
+```moonbit
+// --- unmbt/ciallo-driver-mysql (packages/driver-mysql, Tier 2, ADR-022) ---
+// 子包 unmbt/ciallo-driver-mysql/proto 为全四目标纯同步 Wire 编解码核（MySQL 5.7.26+ / 8.0+）
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum SslMode { Disable; Prefer; Require }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MysqlConfig {
+  host : String
+  port : Int32
+  user : String
+  password : String
+  database : String
+  charset : String
+  timezone : String?
+  ssl_mode : SslMode
+  connect_timeout_ms : Int32
+  statement_cache_size : Int32
+  pool : @pool.PoolConfig
+}
+declare pub fn MysqlConfig::from_url(url : StringView) -> MysqlConfig raise @codec.DataError
+
+pub struct MysqlDriver { ... }
+pub fn MysqlDriver::MysqlDriver(config : MysqlConfig) -> MysqlDriver { ... }
+declare pub fn MysqlDriver::from_url(url : StringView) -> MysqlDriver raise @codec.DataError
+declare pub fn MysqlDriver::with_connector(config : MysqlConfig, connector : MysqlConnector) -> MysqlDriver
+declare pub async fn MysqlDriver::acquire_advisory_lock(self : MysqlDriver, lock_id : Int64) -> (async () -> Unit) raise @codec.DataError
+declare pub impl @orm_driver.SqlDriver for MysqlDriver
+// --target js 同步提供零 npm 依赖动态 node:net/node:tls 纯 Wire 传输及可选 JsMysqlDriver (mysql2/Hyperdrive) 桥接
+
+// --- unmbt/ciallo-orm/query (re-exported by unmbt/ciallo-orm, ADR-022) ---
+// DataError 新增 ConstraintViolation / QueryRejected
+#derive(Eq, @debug.Debug)
+pub(all) enum TimestampUnit { Micros; Millis }
+pub fn AuditHook::AuditHook(
+  created_at_col? : String,
+  updated_at_col? : String,
+  created_by_col? : String,
+  updated_by_col? : String,
+  timestamp_unit? : TimestampUnit,
+) -> AuditHook { ... }
+
+pub struct BlockAttackHook {}
+pub fn BlockAttackHook::BlockAttackHook() -> BlockAttackHook { ... }
+declare pub impl QueryHook for BlockAttackHook
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum SoftDeleteStrategy {
+  TimestampNull
+  ZeroOrId(id_col~ : String)
+}
+pub fn SoftDeleteHook::SoftDeleteHook(strategy? : SoftDeleteStrategy) -> SoftDeleteHook { ... }
+
+// --- unmbt/ciallo-data/cache (re-exported by unmbt/ciallo-data, -all+native+js+wasm, ADR-025) ---
+#derive(Eq, @debug.Debug)
+pub(all) struct WeightedCacheConfig {
+  max_weight_bytes : Int64
+  max_entry_bytes : Int64
+  ttl_ms : Int64
+}
+pub struct WeightedCache[K, V] { ... }
+pub fn[K : Eq + Hash, V] WeightedCache::WeightedCache(
+  max_weight_bytes? : Int64,
+  max_entry_bytes? : Int64,
+  ttl_ms? : Int64,
+  weight_of? : (V) -> Int64,
+  now_ms? : () -> Int64,
+) -> WeightedCache[K, V] { ... }
+declare pub fn[K : Eq + Hash, V] WeightedCache::get(self : WeightedCache[K, V], key : K) -> V?
+declare pub fn[K : Eq + Hash, V] WeightedCache::put(self : WeightedCache[K, V], key : K, value : V, ttl_ms? : Int64) -> Bool
+declare pub async fn[K : Eq + Hash, V] WeightedCache::get_or_load(self : WeightedCache[K, V], key : K, ttl_ms? : Int64, loader : async () -> V) -> V
+declare pub fn[K : Eq + Hash, V] WeightedCache::invalidate(self : WeightedCache[K, V], key : K) -> Bool
+declare pub fn[K, V] WeightedCache::clear(self : WeightedCache[K, V]) -> Unit
+declare pub fn[K, V] WeightedCache::stats(self : WeightedCache[K, V]) -> WeightedCacheStats
+
+// --- unmbt/ciallo-redis/client (re-exported by unmbt/ciallo-redis, -all+native+js+wasm, ADR-024) ---
+// RedisConfig 默认 protocol_version = 2（原生兼容 Redis 3.0+，显式 RESP3 遇不支持时自动降级 RESP2）
+pub struct RedisLock { ... }
+pub fn RedisLock::RedisLock(client : RedisClient, key_prefix? : String) -> RedisLock { ... }
+declare pub async fn RedisLock::try_acquire(self : RedisLock, key~ : StringView, ttl_ms~ : Int64) -> RedisLockLease? raise @codec.DataError
+declare pub async fn RedisLock::acquire(self : RedisLock, key~ : StringView, ttl_ms~ : Int64, wait_timeout_ms~ : Int32, poll_interval_ms? : Int32) -> RedisLockLease? raise @codec.DataError
+declare pub async fn[T] RedisLock::with_lock(self : RedisLock, key~ : StringView, ttl_ms~ : Int64, wait_timeout_ms? : Int32, poll_interval_ms? : Int32, f : async () -> T) -> T?
+
+pub struct RedisLockLease { ... }
+declare pub async fn RedisLockLease::extend_ttl(self : RedisLockLease, ttl_ms~ : Int64) -> Bool raise @codec.DataError
+declare pub async fn RedisLockLease::release(self : RedisLockLease) -> Bool raise @codec.DataError
+declare pub fn RedisLockLease::key(self : RedisLockLease) -> String
+declare pub fn RedisLockLease::owner_token(self : RedisLockLease) -> String
+declare pub fn RedisLockLease::is_released(self : RedisLockLease) -> Bool
+
+// --- unmbt/ciallo-redis-plugin (packages/redis-plugin, ADR-024) ---
+// RedisKvStore 完整实现 @runtime.KvStore 全部 5 方法（含 ttl_sec <= 0 与 MemoryKv 对齐）
+declare pub let lock_key : @runtime.ContextKey[@redis_client.RedisLock]
+```

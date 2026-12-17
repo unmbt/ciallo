@@ -1241,6 +1241,187 @@ pub fn Context::attachment_response(
 }
 
 ///|
+fn normalize_weak_etag(raw : StringView) -> String {
+  let trimmed = raw.trim().to_owned()
+  if trimmed.length() >= 2 &&
+    (trimmed.has_prefix("W/") || trimmed.has_prefix("w/")) {
+    trimmed[2:].trim().to_owned()
+  } else {
+    trimmed
+  }
+}
+
+///|
+fn etag_matches_if_none_match(
+  if_none_match : StringView,
+  etag : StringView,
+) -> Bool {
+  let target = normalize_weak_etag(etag)
+  if target.is_empty() {
+    return false
+  }
+  for part in if_none_match.to_owned().split(",") {
+    let tok = part.trim()
+    if tok == "*" {
+      return true
+    }
+    if !tok.is_empty() && normalize_weak_etag(tok) == target {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Checks whether the current request's `If-None-Match` header matches `etag`
+/// using RFC 9110 §13.1.2 weak comparison (supporting `*` and comma-separated lists).
+pub fn Context::etag_matches(self : Context, etag : StringView) -> Bool {
+  match self.req.headers.get("if-none-match") {
+    Some(inm) => etag_matches_if_none_match(inm[:], etag)
+    None => false
+  }
+}
+
+///|
+fn format_safe_content_disposition(
+  filename : String,
+  inline_disposition : Bool,
+) -> String {
+  let sanitized = strip_unsafe_unicode_filename(
+    @http.sanitize_filename(filename[:]),
+  )
+  let (ascii_name, has_non_ascii) = ascii_fallback_filename(sanitized)
+  let disposition = if inline_disposition { "inline" } else { "attachment" }
+  if has_non_ascii {
+    let encoded = rfc5987_encode_utf8(sanitized)
+    "\{disposition}; filename=\"\{ascii_name}\"; filename*=UTF-8''\{encoded}"
+  } else {
+    "\{disposition}; filename=\"\{ascii_name}\""
+  }
+}
+
+///|
+/// Builds a hardened streaming file response with RFC 9110 `Accept-Ranges: bytes`,
+/// `206 Partial Content` (`Content-Range`), `416 Range Not Satisfiable`, `ETag` /
+/// `If-None-Match` -> `304 Not Modified`, RFC 5987 `Content-Disposition` (`inline` or
+/// `attachment`), and `X-Content-Type-Options: nosniff`.
+/// Automatically cancels any unused `stream` on `304`, `416`, or `HEAD` responses.
+pub fn Context::stream_file_response(
+  self : Context,
+  stream~ : @http.ByteStream?,
+  total_size~ : Int64,
+  content_type~ : String = "application/octet-stream",
+  filename? : String,
+  inline_disposition~ : Bool = false,
+  etag? : String,
+  cache_control? : String,
+  range? : @http.ByteRange,
+  unsatisfiable~ : Bool = false,
+) -> @http.Response {
+  let cancel_stream = (reason : String) => {
+    match stream {
+      Some(s) => (s.cancel)(reason)
+      None => ()
+    }
+  }
+  let safe_etag : String? = match etag {
+    Some(e) if is_safe_header_value(e) => Some(e.trim().to_owned())
+    _ => None
+  }
+  let safe_cc : String? = match cache_control {
+    Some(cc) if is_safe_header_value(cc) => Some(cc.trim().to_owned())
+    _ => None
+  }
+  let meth = self.req.meth
+  // RFC 9110 §13.2.2: evaluate If-None-Match before Range for GET/HEAD
+  if meth == @http.Method::Get || meth == @http.Method::Head {
+    match safe_etag {
+      Some(e) if self.etag_matches(e[:]) => {
+        cancel_stream("not_modified")
+        let headers = @http.Headers::Headers()
+        headers.set("accept-ranges", "bytes")
+        headers.set("etag", e)
+        headers.set("x-content-type-options", "nosniff")
+        match safe_cc {
+          Some(cc) => headers.set("cache-control", cc)
+          None => ()
+        }
+        return @http.Response::Response(
+          status=304,
+          headers~,
+          body=@http.Body::Empty,
+        )
+      }
+      _ => ()
+    }
+  }
+  if unsatisfiable {
+    cancel_stream("range_unsatisfiable")
+    let headers = @http.Headers::Headers()
+    headers.set("accept-ranges", "bytes")
+    let size_for_hdr = if total_size >= 0L { total_size } else { 0L }
+    headers.set("content-range", "bytes */\{size_for_hdr}")
+    headers.set("x-content-type-options", "nosniff")
+    match safe_etag {
+      Some(e) => headers.set("etag", e)
+      None => ()
+    }
+    return @http.Response::Response(
+      status=416,
+      headers~,
+      body=@http.Body::Empty,
+    )
+  }
+  let safe_ct = if is_safe_header_value(content_type) {
+    content_type.trim().to_owned()
+  } else {
+    "application/octet-stream"
+  }
+  let headers = @http.Headers::Headers()
+  headers.set("content-type", safe_ct)
+  headers.set("accept-ranges", "bytes")
+  headers.set("x-content-type-options", "nosniff")
+  match filename {
+    Some(name) =>
+      headers.set(
+        "content-disposition",
+        format_safe_content_disposition(name, inline_disposition),
+      )
+    None => ()
+  }
+  match safe_etag {
+    Some(e) => headers.set("etag", e)
+    None => ()
+  }
+  match safe_cc {
+    Some(cc) => headers.set("cache-control", cc)
+    None => ()
+  }
+  let status : Int32 = match range {
+    Some(r) => {
+      headers.set("content-range", r.to_content_range_header(total_size))
+      headers.set("content-length", r.length().to_string())
+      206
+    }
+    None => {
+      if total_size >= 0L {
+        headers.set("content-length", total_size.to_string())
+      }
+      200
+    }
+  }
+  if meth == @http.Method::Head {
+    cancel_stream("head_request")
+    return @http.Response::Response(status~, headers~, body=@http.Body::Empty)
+  }
+  let body : @http.Body = match stream {
+    Some(s) => @http.Body::Stream(s)
+    None => @http.Body::Empty
+  }
+  @http.Response::Response(status~, headers~, body~)
+}
+
+///|
 /// SSE 响应（在 core 层内建基于有界 @async.Queue + with_timeout_opt(queue.get) 的取消安全 `: ping\n\n` 心跳，Native 与 JS 共享）
 pub fn Context::sse_events(
   self : Context,

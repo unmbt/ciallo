@@ -8,7 +8,11 @@ import {
 }
 
 // Values
+pub fn filter_hop_by_hop_headers(Headers, extra_strip? : Array[String]) -> Headers
+
 pub fn format_set_cookie(StringView, StringView, options? : CookieOptions) -> String
+
+pub fn parse_byte_range(StringView, Int64) -> RangeResult
 
 pub fn parse_cookies(StringView) -> Map[String, String]
 
@@ -52,6 +56,16 @@ pub fn Body::is_empty(Self) -> Bool
 pub async fn Body::read_all_bytes(Self, max_bytes? : Int64) -> Bytes
 pub async fn Body::read_all_text(Self, max_bytes? : Int64) -> String
 pub fn Body::stream_with_cleanup(ByteStream, () -> Unit) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ByteRange {
+  start : Int64
+  end : Int64
+}
+pub fn ByteRange::ByteRange(start~ : Int64, end~ : Int64) -> Self
+pub fn ByteRange::length(Self) -> Int64
+pub fn ByteRange::to_content_range_header(Self, Int64) -> String
+pub fn ByteRange::to_range_header(Self) -> String
 
 pub struct ByteStream {
   next_chunk : async () -> Bytes?
@@ -184,6 +198,14 @@ pub struct NdjsonDecoder {
 pub fn NdjsonDecoder::NdjsonDecoder(max_line_bytes? : Int32) -> Self
 pub fn NdjsonDecoder::feed(Self, BytesView) -> Array[@json.Json] raise StreamError
 pub fn NdjsonDecoder::finish(Self) -> Array[@json.Json] raise StreamError
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum RangeResult {
+  None
+  Single(ByteRange)
+  Unsatisfiable
+}
 
 pub(all) struct Request {
   meth : Method

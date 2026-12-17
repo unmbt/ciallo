@@ -13,6 +13,8 @@ pub using @client {
   type HttpPostFn,
   type RedisConfig,
   type RedisClient,
+  type RedisLock,
+  type RedisLockLease,
   type RedisPubSub,
   type UpstashHttpTransport,
   type TypedCmd,

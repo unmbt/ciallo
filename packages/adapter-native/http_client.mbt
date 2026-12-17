@@ -551,14 +551,118 @@ async fn NativeHttpClient::send_once(
 }
 
 ///|
+const NATIVE_STREAM_MAX_CHUNK_BYTES : Int32 = 65_536
+
+///|
+fn compute_read_timeout_ms(
+  deadline_ms : Int64?,
+  idle_read_timeout_ms : Int32?,
+) -> (Int32?, Bool) {
+  let mut budget : Int32? = None
+  let mut from_total = false
+  match deadline_ms {
+    Some(dl) => {
+      let rem = dl - @async.now()
+      if rem <= 0L {
+        return (Some(0), true)
+      }
+      let rem_i32 = if rem > 2_147_483_647L {
+        2_147_483_647
+      } else {
+        rem.to_int()
+      }
+      budget = Some(rem_i32)
+      from_total = true
+    }
+    None => ()
+  }
+  match idle_read_timeout_ms {
+    Some(idle) if idle > 0 =>
+      match budget {
+        Some(cur) if cur <= idle => ()
+        _ => {
+          budget = Some(idle)
+          from_total = false
+        }
+      }
+    _ => ()
+  }
+  (budget, from_total)
+}
+
+///|
+async fn read_conn_chunk_with_timeout(
+  conn : @std_http.ClientConnection,
+  deadline_ms : Int64?,
+  idle_read_timeout_ms : Int32?,
+  url : String,
+) -> Bytes? raise @runtime.RuntimeError {
+  let (timeout_ms_opt, is_total) = compute_read_timeout_ms(
+    deadline_ms, idle_read_timeout_ms,
+  )
+  match timeout_ms_opt {
+    Some(0) =>
+      raise @runtime.RuntimeError::Timeout(
+        "HTTP response stream from \{url} exceeded total_timeout_ms",
+      )
+    Some(ms) => {
+      let res = @async.with_timeout_opt(ms, () => {
+        conn.read() catch {
+          err =>
+            raise @runtime.RuntimeError::IoFailure(
+              "HTTP response body read failed: \{Repr(err)}",
+            )
+        }
+      }) catch {
+        @runtime.RuntimeError::Unavailable(_) as e => raise e
+        @runtime.RuntimeError::IoFailure(_) as e => raise e
+        @runtime.RuntimeError::Timeout(_) as e => raise e
+        err =>
+          raise @runtime.RuntimeError::IoFailure(
+            "HTTP response body read failed: \{err}",
+          )
+      }
+      match res {
+        Some(chunk_opt) => chunk_opt
+        None =>
+          if is_total {
+            raise @runtime.RuntimeError::Timeout(
+              "HTTP response stream from \{url} exceeded total_timeout_ms",
+            )
+          } else {
+            raise @runtime.RuntimeError::Timeout(
+              "HTTP response stream from \{url} exceeded idle_read_timeout_ms (\{ms}ms)",
+            )
+          }
+      }
+    }
+    None =>
+      conn.read() catch {
+        err =>
+          raise @runtime.RuntimeError::IoFailure(
+            "HTTP response body read failed: \{Repr(err)}",
+          )
+      }
+  }
+}
+
+///|
 async fn NativeHttpClient::execute(
   self : NativeHttpClient,
   req : @http.Request,
   max_redirects~ : Int32 = self.max_redirects,
+  stream_response~ : Bool = false,
+  deadline_ms~ : Int64? = None,
+  idle_read_timeout_ms~ : Int32? = None,
+  max_response_bytes~ : Int64 = self.max_response_bytes,
+  decompress~ : Bool = true,
 ) -> @http.Response raise @runtime.RuntimeError {
   let mut cur_meth = req.meth
   let mut cur_url = req.url.to_string()
   let mut cur_headers = req.headers.clone()
+  if !decompress && !cur_headers.has("accept-encoding") {
+    cur_headers.set("accept-encoding", "identity")
+  }
   let (initial_bytes, initial_stream) : (Bytes, @http.ByteStream?) = match
     req.body {
     @http.Body::Empty => (b"", None)
@@ -644,55 +748,70 @@ async fn NativeHttpClient::execute(
       std_cookie_to_webstd,
     )
     let content_type = resp_headers.get("content-type").unwrap_or("")
-    if !bodyless && is_streaming_content_type(content_type) {
-      let finished = Ref(false)
-      let close_conn = () => {
-        if !finished.val {
-          finished.val = true
-          conn.close()
-        }
-      }
-      let release_on_eof = () => {
-        if !finished.val {
-          finished.val = true
-          if keep_alive {
-            self.release_conn(origin_key, conn)
-          } else {
-            conn.close()
-          }
-        }
-      }
-      let stream = @http.ByteStream::ByteStream(
+    let should_stream = !bodyless &&
+      (stream_response || is_streaming_content_type(content_type))
+    if should_stream {
+      let reached_eof : Ref[Bool] = { val: false, }
+      let total_read : Ref[Int64] = { val: 0L, }
+      let pending_buf : Ref[Bytes] = { val: b"", }
+      let pending_off : Ref[Int32] = { val: 0, }
+      let stream_url = cur_url
+      let raw_stream = @http.ByteStream::ByteStream(
         next_chunk=() => {
-          if finished.val {
-            return None
-          }
-          let mut step_ok = false
-          defer (if !step_ok { close_conn() })
-          let chunk = conn.read() catch {
-            _ => {
-              close_conn()
-              step_ok = true
-              return None
+          if pending_off.val < pending_buf.val.length() {
+            let avail = pending_buf.val.length() - pending_off.val
+            let take = if avail > NATIVE_STREAM_MAX_CHUNK_BYTES {
+              NATIVE_STREAM_MAX_CHUNK_BYTES
+            } else {
+              avail
             }
+            let slice = pending_buf.val[pending_off.val:pending_off.val + take].to_owned()
+            pending_off.val = pending_off.val + take
+            if pending_off.val >= pending_buf.val.length() {
+              pending_buf.val = b""
+              pending_off.val = 0
+            }
+            return Some(slice)
           }
-          step_ok = true
+          let chunk = read_conn_chunk_with_timeout(
+            conn, deadline_ms, idle_read_timeout_ms, stream_url,
+          )
           match chunk {
-            Some(b) => Some(b)
+            Some(b) => {
+              total_read.val = total_read.val + b.length().to_int64()
+              if max_response_bytes > 0L && total_read.val > max_response_bytes {
+                raise @http.StreamError::PayloadTooLarge(max_response_bytes)
+              }
+              if b.length() > NATIVE_STREAM_MAX_CHUNK_BYTES {
+                let first = b[:NATIVE_STREAM_MAX_CHUNK_BYTES].to_owned()
+                pending_buf.val = b
+                pending_off.val = NATIVE_STREAM_MAX_CHUNK_BYTES
+                Some(first)
+              } else {
+                Some(b)
+              }
+            }
             None => {
-              release_on_eof()
+              reached_eof.val = true
               None
             }
           }
         },
-        cancel=_ => close_conn(),
+        cancel=_ => (),
       )
+      let wrapped = raw_stream.with_cleanup(() => {
+        if reached_eof.val && keep_alive {
+          self.release_conn(origin_key, conn)
+        } else {
+          conn.close()
+        }
+      })
       conn_owned = false
       return @http.Response::Response(
         status=resp_hdr.code,
         headers=resp_headers,
         cookies~,
-        body=@http.Body::Stream(stream),
+        body=@http.Body::Stream(wrapped),
       )
     }
 
@@ -719,18 +838,15 @@ async fn NativeHttpClient::execute(
     let buf = Buffer()
     let mut total = 0L
     for ;; {
-      let chunk = conn.read() catch {
-        err =>
-          raise @runtime.RuntimeError::IoFailure(
-            "HTTP response body read failed: \{Repr(err)}",
-          )
-      }
+      let chunk = read_conn_chunk_with_timeout(
+        conn, deadline_ms, idle_read_timeout_ms, cur_url,
+      )
       match chunk {
         Some(b) => {
           total += b.length().to_int64()
-          if self.max_response_bytes > 0L && total > self.max_response_bytes {
+          if max_response_bytes > 0L && total > max_response_bytes {
             raise @runtime.RuntimeError::IoFailure(
-              "HTTP response exceeded max_response_bytes (\{self.max_response_bytes})",
+              "HTTP response exceeded max_response_bytes (\{max_response_bytes})",
             )
           }
           buf.write_bytesview(b[:])
@@ -761,11 +877,38 @@ async fn NativeHttpClient::execute(
 async fn NativeHttpClient::send_with_limit(
   self : NativeHttpClient,
   req : @http.Request,
-  max_redirects : Int32,
+  options : @runtime.HttpSendOptions,
 ) -> @http.Response raise @runtime.RuntimeError {
-  if self.timeout_ms > 0 {
-    let opt = @async.with_timeout_opt(self.timeout_ms, () => {
-      self.execute(req, max_redirects~)
+  let max_redirects = if options.follow_redirects {
+    self.max_redirects
+  } else {
+    0
+  }
+  let effective_total_timeout = match options.total_timeout_ms {
+    Some(t) => t
+    None => self.timeout_ms
+  }
+  let effective_max_bytes = match options.max_response_bytes {
+    Some(limit) => limit
+    None => self.max_response_bytes
+  }
+  // Enforce monotonic end-to-end deadline across streaming reads when caller
+  // explicitly sets `total_timeout_ms` (keeping default SSE streams alive while active).
+  let deadline_ms : Int64? = match options.total_timeout_ms {
+    Some(t) if t > 0 => Some(@async.now() + t.to_int64())
+    _ => None
+  }
+  if effective_total_timeout > 0 {
+    let opt = @async.with_timeout_opt(effective_total_timeout, () => {
+      self.execute(
+        req,
+        max_redirects~,
+        stream_response=options.stream_response,
+        deadline_ms~,
+        idle_read_timeout_ms=options.idle_read_timeout_ms,
+        max_response_bytes=effective_max_bytes,
+        decompress=options.decompress,
+      )
     }) catch {
       @runtime.RuntimeError::Unavailable(_) as e => raise e
       @runtime.RuntimeError::IoFailure(_) as e => raise e
@@ -776,17 +919,25 @@ async fn NativeHttpClient::send_with_limit(
       Some(resp) => resp
       None =>
         raise @runtime.RuntimeError::Timeout(
-          "HTTP request to \{req.url.to_string()} timed out after \{self.timeout_ms}ms",
+          "HTTP request to \{req.url.to_string()} timed out after \{effective_total_timeout}ms",
         )
     }
   } else {
-    self.execute(req, max_redirects~)
+    self.execute(
+      req,
+      max_redirects~,
+      stream_response=options.stream_response,
+      deadline_ms~,
+      idle_read_timeout_ms=options.idle_read_timeout_ms,
+      max_response_bytes=effective_max_bytes,
+      decompress=options.decompress,
+    )
   }
 }
 
 ///|
 pub impl @runtime.HttpClient for NativeHttpClient with fn send(self, req) -> @http.Response raise @runtime.RuntimeError {
-  self.send_with_limit(req, self.max_redirects)
+  self.send_with_limit(req, @runtime.HttpSendOptions::HttpSendOptions())
 }
 
 ///|
@@ -794,5 +945,17 @@ pub impl @runtime.HttpClient for NativeHttpClient with fn send_no_redirect(
   self,
   req,
 ) -> @http.Response raise @runtime.RuntimeError {
-  self.send_with_limit(req, 0)
+  self.send_with_limit(
+    req,
+    @runtime.HttpSendOptions::HttpSendOptions(follow_redirects=false),
+  )
+}
+
+///|
+pub impl @runtime.HttpClient for NativeHttpClient with fn send_with_options(
+  self,
+  req,
+  options,
+) -> @http.Response raise @runtime.RuntimeError {
+  self.send_with_limit(req, options)
 }

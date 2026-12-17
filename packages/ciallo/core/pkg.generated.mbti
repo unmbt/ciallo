@@ -145,6 +145,7 @@ pub fn[T : @json.FromJson] Context::decode_json(Self, @json.Json) -> T raise Htt
 pub fn Context::delete_cookie(Self, StringView, path? : String, domain? : String) -> Unit
 pub fn Context::detach_for_background(Self, @http.Request) -> Self
 pub fn Context::env(Self) -> @runtime.Env
+pub fn Context::etag_matches(Self, StringView) -> Bool
 pub fn Context::exec_ctx(Self) -> @runtime.ExecutionContext
 pub fn[T] Context::get(Self, @runtime.ContextKey[T]) -> T?
 pub fn[T] Context::get_state(Self, @runtime.ContextKey[T]) -> T?
@@ -179,6 +180,7 @@ pub fn Context::set_header(Self, StringView, StringView) -> Unit
 pub fn Context::sse_events(Self, async () -> @http.SseEvent?) -> @http.Response
 pub fn[T] Context::state(Self, @runtime.ContextKey[T]) -> T raise HttpError
 pub fn Context::status(Self, Int32) -> Unit
+pub fn Context::stream_file_response(Self, stream~ : @http.ByteStream?, total_size~ : Int64, content_type? : String, filename? : String, inline_disposition? : Bool, etag? : String, cache_control? : String, range? : @http.ByteRange, unsatisfiable? : Bool) -> @http.Response
 pub async fn Context::text(Self, max_bytes? : Int64) -> String
 pub fn Context::text_response(Self, StringView, status? : Int32) -> @http.Response
 pub fn Context::trace_ctx(Self) -> @runtime.TraceContext

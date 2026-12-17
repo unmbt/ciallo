@@ -63,6 +63,36 @@ async test "R2BlobStore from_js_env extraction, prototype safety, roundtrip, and
     ),
   )
 
+  // head + get_stream with Range
+  match store.head(key="uploads/hello.txt") {
+    Some(meta) => {
+      assert_eq(meta.size, 10L)
+      assert_eq(meta.content_type, "text/plain; charset=utf-8")
+    }
+    None => fail("expected r2 head")
+  }
+  match
+    store.get_stream(
+      key="uploads/hello.txt",
+      range=@http.ByteRange::ByteRange(start=3L, end=9L),
+    ) {
+    Some((meta, stream)) => {
+      assert_eq(meta.size, 10L)
+      let out : Array[Byte] = []
+      for ;; {
+        match (stream.next_chunk)() {
+          None => break
+          Some(c) =>
+            for i in 0..<c.length() {
+              out.push(c[i])
+            }
+        }
+      }
+      assert_eq(Bytes::from_array(out), b"payload")
+    }
+    None => fail("expected r2 get_stream")
+  }
+
   store.delete(key="uploads/hello.txt")
   assert_eq(store.get(key="uploads/hello.txt"), None)
 

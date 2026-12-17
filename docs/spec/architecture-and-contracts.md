@@ -2269,3 +2269,240 @@ declare pub impl SsrEngine for MockSsrEngine
 ```
 
 - **`js/ciallo-cli`（`@unmbt/ciallo-cli`，[ADR-021](../decisions/021-cli-orchestration-and-npm-release.md)）**：零运行时依赖轻量化全栈任务编排 CLI（`ciallo gen [--check]` / `ciallo build <native|js|cf> [--check]`），统一解析本地/环境变量/`moonx` 工具链并配套独立 `.github/workflows/npm-release.yml` 自动化发版流水线。
+
+### 3.15 `v0.5` Round 3 企业级与流式代理契约增补（Wave 1 & Wave 3–5，[ADR-023](../decisions/023-stateful-token-session-and-enterprise-guards.md) / [ADR-024](../decisions/024-cron-runner-and-distributed-lock.md) / [ADR-025](../decisions/025-streaming-blob-and-http-proxy-runtime.md)）
+
+```moonbit
+// --- unmbt/webstd/http (Tier 0, 四目标纯核) ---
+#derive(Eq, @debug.Debug)
+pub(all) struct ByteRange {
+  start : Int64
+  end : Int64
+}
+pub fn ByteRange::ByteRange(start~ : Int64, end~ : Int64) -> ByteRange { ... }
+declare pub fn ByteRange::length(self : ByteRange) -> Int64
+declare pub fn ByteRange::to_range_header(self : ByteRange) -> String
+declare pub fn ByteRange::to_content_range_header(self : ByteRange, total_size : Int64) -> String
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum RangeResult {
+  None
+  Single(ByteRange)
+  Unsatisfiable
+}
+declare pub fn parse_byte_range(header : StringView, total_size : Int64) -> RangeResult
+declare pub fn filter_hop_by_hop_headers(headers : Headers, extra_strip? : Array[String]) -> Headers
+
+// --- unmbt/ciallo/runtime (Tier 1, -all+native+js+wasm) ---
+#derive(Eq, @debug.Debug)
+pub(all) struct HttpSendOptions {
+  follow_redirects : Bool
+  stream_response : Bool
+  total_timeout_ms : Int32?
+  idle_read_timeout_ms : Int32?
+  max_response_bytes : Int64?
+  decompress : Bool
+}
+pub fn HttpSendOptions::HttpSendOptions(
+  follow_redirects? : Bool,
+  stream_response? : Bool,
+  total_timeout_ms? : Int32,
+  idle_read_timeout_ms? : Int32,
+  max_response_bytes? : Int64,
+  decompress? : Bool,
+) -> HttpSendOptions { ... }
+// HttpClient trait 新增默认方法（NativeHttpClient 与 FetchHttpClient 全链路真流式实现）：
+//   async fn send_with_options(Self, @http.Request, HttpSendOptions) -> @http.Response raise RuntimeError = _
+
+// --- unmbt/ciallo/core (Tier 1, -all+native+js+wasm) ---
+declare pub fn Context::etag_matches(self : Context, etag : StringView) -> Bool
+declare pub fn Context::stream_file_response(
+  self : Context,
+  stream~ : @http.ByteStream?,
+  total_size~ : Int64,
+  content_type? : String,
+  filename? : String,
+  inline_disposition? : Bool,
+  etag? : String,
+  cache_control? : String,
+  range? : @http.ByteRange,
+  unsatisfiable? : Bool,
+) -> @http.Response
+
+// --- unmbt/ciallo-security (packages/kit-security, -all+native+js+wasm, ADR-023) ---
+// SecurityError 新增 StorageFailure(String)；CorsOptions 新增 reject_disallowed_preflight / allow_localhost_any_port
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum ConcurrentLoginPolicy {
+  MultiDevice
+  SingleDevice
+  MaxDevices(Int32)
+}
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct TokenSessionRecord {
+  token_id : String
+  subject : String
+  roles : Array[String]
+  permissions : Array[String]
+  revision : Int64
+  issued_at_ms : Int64
+  expires_at_ms : Int64
+  last_active_ms : Int64
+  metadata : Map[String, @json.Json]
+}
+
+pub struct TokenSessionManager { ... }
+pub fn TokenSessionManager::TokenSessionManager(
+  kv~ : &@runtime.KvStore,
+  clock? : &@runtime.Clock,
+  key_prefix? : String,
+  ttl_secs? : Int32,
+  sliding_ttl? : Bool,
+  refresh_throttle_ms? : Int64,
+  concurrent_policy? : ConcurrentLoginPolicy,
+  token_bytes? : Int32,
+  token_generator? : () -> Bytes,
+) -> TokenSessionManager { ... }
+declare pub async fn TokenSessionManager::issue(
+  self : TokenSessionManager,
+  subject~ : String,
+  roles? : Array[String],
+  permissions? : Array[String],
+  revision? : Int64,
+  metadata? : Map[String, @json.Json],
+  ttl_secs? : Int32,
+) -> (String, TokenSessionRecord) raise SecurityError
+declare pub async fn TokenSessionManager::verify(self : TokenSessionManager, token : StringView) -> TokenSessionRecord? raise SecurityError
+declare pub async fn TokenSessionManager::revoke(self : TokenSessionManager, token : StringView) -> Unit raise SecurityError
+declare pub async fn TokenSessionManager::revoke_token_id(self : TokenSessionManager, token_id : StringView) -> Unit raise SecurityError
+declare pub async fn TokenSessionManager::revoke_subject(self : TokenSessionManager, subject : StringView) -> Unit raise SecurityError
+declare pub async fn TokenSessionManager::grant_safe_token(self : TokenSessionManager, token_id : StringView, scope~ : String, ttl_secs~ : Int32) -> Unit raise SecurityError
+declare pub async fn TokenSessionManager::consume_safe_token(self : TokenSessionManager, token_id : StringView, scope~ : String) -> Bool raise SecurityError
+
+declare pub let token_session_key : @runtime.ContextKey[TokenSessionRecord]
+declare pub let token_session_manager_key : @runtime.ContextKey[TokenSessionManager]
+pub struct TokenSessionBundle { ... }
+pub fn TokenSessionBundle::TokenSessionBundle(
+  manager~ : TokenSessionManager,
+  fallback_headers? : Array[String],
+  allow_authorization_header? : Bool,
+  permission_loader? : async (String, Int64) -> Array[String]?,
+) -> TokenSessionBundle { ... }
+declare pub impl @core.CapabilityBundle for TokenSessionBundle
+declare pub fn require_authenticated() -> async (@core.Context) -> @http.Response?
+declare pub fn require_permission(perm : String) -> async (@core.Context) -> @http.Response?
+declare pub fn require_any_permission(perms : Array[String]) -> async (@core.Context) -> @http.Response?
+declare pub fn require_all_permissions(perms : Array[String]) -> async (@core.Context) -> @http.Response?
+declare pub fn require_safe_once(scope~ : String, manager? : TokenSessionManager) -> async (@core.Context) -> @http.Response?
+
+pub struct AeadKeyRing { ... }
+pub fn AeadKeyRing::AeadKeyRing(
+  primary_key_id~ : String,
+  primary_key~ : @config.Secret[Bytes],
+  legacy_keys? : Map[String, @config.Secret[Bytes]],
+  nonce_generator? : () -> Bytes,
+) -> AeadKeyRing raise SecurityError { ... }
+declare pub fn AeadKeyRing::from_keys(primary_key_id~ : String, keys~ : Map[String, @config.Secret[Bytes]], nonce_generator? : () -> Bytes) -> AeadKeyRing raise SecurityError
+declare pub fn AeadKeyRing::encrypt(self : AeadKeyRing, plaintext : BytesView, aad? : BytesView, nonce? : BytesView) -> String raise SecurityError
+declare pub fn AeadKeyRing::decrypt(self : AeadKeyRing, envelope : StringView, aad? : BytesView) -> Bytes raise SecurityError
+declare pub fn AeadKeyRing::encrypt_text(self : AeadKeyRing, plaintext : StringView, aad? : StringView, nonce? : BytesView) -> String raise SecurityError
+declare pub fn AeadKeyRing::decrypt_text(self : AeadKeyRing, envelope : StringView, aad? : StringView) -> String raise SecurityError
+declare pub fn AeadKeyRing::rotate(self : AeadKeyRing, new_key_id~ : String, new_key~ : @config.Secret[Bytes]) -> AeadKeyRing raise SecurityError
+declare pub fn AeadKeyRing::needs_reencrypt(self : AeadKeyRing, envelope : StringView) -> Bool raise SecurityError
+declare pub fn AeadKeyRing::reencrypt(self : AeadKeyRing, envelope : StringView, aad? : BytesView, nonce? : BytesView) -> String raise SecurityError
+declare pub fn AeadKeyRing::envelope_key_id(envelope : StringView) -> String raise SecurityError
+declare pub fn mask_keep(s : StringView, head~ : Int32, tail~ : Int32, mask_char? : Char) -> String
+declare pub fn mask_phone(s : StringView, mask_char? : Char) -> String
+declare pub fn mask_id_card(s : StringView, mask_char? : Char) -> String
+declare pub fn mask_email(s : StringView, mask_char? : Char) -> String
+declare pub fn mask_bank_card(s : StringView, mask_char? : Char) -> String
+declare pub fn mask_name(s : StringView, mask_char? : Char) -> String
+declare pub fn set_wasm_entropy_source(gen : (Int32) -> Bytes) -> Unit
+
+// --- unmbt/ciallo-resilience (packages/kit-resilience, -all+native+js+wasm, ADR-023) ---
+declare pub fn default_concurrency_bypass(ctx : @core.Context) -> Bool
+declare pub fn concurrency_limit_guard(
+  limiter : ConcurrencyLimiter,
+  bypass? : (@core.Context) -> Bool,
+) -> async (@core.Context, async (@core.Context) -> @http.Response) -> @http.Response
+declare pub fn repeat_submit_guard(
+  kv~ : &@runtime.KvStore,
+  interval_ms? : Int32,
+  key_builder? : async (@core.Context) -> String,
+  key_prefix? : String,
+  status? : Int32,
+  fail_open? : Bool,
+) -> async (@core.Context) -> @http.Response?
+
+// --- unmbt/ciallo-config (packages/kit-config, 四目标) ---
+declare pub fn parse_dotenv(text : StringView) -> Map[String, String] raise ConfigError
+declare pub fn ConfigLoader::with_dotenv(self : ConfigLoader, text : StringView, prefix? : String) -> ConfigLoader raise ConfigError
+
+// --- unmbt/ciallo-queue (packages/kit-queue, -all+native+js+wasm, ADR-024) ---
+declare pub fn CronExpr::parse_with_seconds(raw : StringView) -> CronExpr raise QueueError
+declare pub fn CronExpr::has_seconds(self : CronExpr) -> Bool
+declare pub fn CronExpr::next_run_ms(self : CronExpr, after_ms~ : Int64, tz_offset_mins? : Int32) -> Int64?
+declare pub fn CronExpr::next_n_runs_ms(self : CronExpr, after_ms~ : Int64, count~ : Int32, tz_offset_mins? : Int32) -> Array[Int64]
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum CronTriggerKind { Scheduled; Manual }
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum CronJobStatus { Succeeded; Failed(String); SkippedLock; SkippedConcurrent; SkippedStopping }
+pub struct CronLockGuard { ... }
+pub fn CronLockGuard::CronLockGuard(release : async () -> Unit) -> CronLockGuard { ... }
+declare pub async fn CronLockGuard::release(self : CronLockGuard) -> Unit
+pub struct CronRunner { ... }
+pub fn CronRunner::CronRunner(
+  name? : String,
+  clock? : &@runtime.Clock,
+  max_concurrent_jobs? : Int32,
+  shutdown_drain_ms? : Int32,
+  on_acquire_lock? : async (CronJobContext) -> CronLockGuard?,
+  on_job_start? : async (CronJobContext) -> Unit,
+  on_job_finish? : async (CronJobFinishEvent) -> Unit,
+) -> CronRunner { ... }
+declare pub fn CronRunner::register(self : CronRunner, spec : CronJobSpec) -> CronRunner
+declare pub fn CronRunner::schedule(self : CronRunner, id~ : String, name? : String, cron~ : StringView, tz_offset_mins? : Int32, paused? : Bool, disallow_concurrent? : Bool, handler : async (CronJobContext) -> Unit) -> CronRunner raise QueueError
+declare pub fn CronRunner::upsert_job(self : CronRunner, spec : CronJobSpec) -> Unit
+declare pub fn CronRunner::remove_job(self : CronRunner, id : StringView) -> Bool
+declare pub fn CronRunner::pause_job(self : CronRunner, id : StringView) -> Bool
+declare pub fn CronRunner::resume_job(self : CronRunner, id : StringView) -> Bool
+declare pub async fn CronRunner::trigger_now(self : CronRunner, id : StringView) -> CronJobStatus raise QueueError
+declare pub impl @runtime.Lifecycle for CronRunner
+
+// --- unmbt/ciallo-blob (packages/kit-blob, -all+native+js+wasm, ADR-025) ---
+#derive(Eq, @debug.Debug)
+pub(all) struct BlobMeta {
+  content_type : String
+  size : Int64
+  etag : String?
+  last_modified_ms : Int64?
+}
+// BlobStore trait 向后兼容新增默认方法：head / put_stream / get_stream(key~, range?)
+declare pub let blob_registry_key : @runtime.ContextKey[BlobRegistry]
+pub struct S3Config { ... }
+pub struct S3BlobStore { ... }
+pub fn S3BlobStore::from_config(client~ : &@runtime.HttpClient, config~ : S3Config, clock? : &@runtime.Clock) -> S3BlobStore { ... }
+declare pub impl BlobStore for S3BlobStore
+pub struct BlobRegistry { ... }
+declare pub fn BlobRegistry::register(self : BlobRegistry, instance_id~ : String, store : &BlobStore, is_default? : Bool) -> BlobRegistry
+declare pub fn BlobRegistry::set_default(self : BlobRegistry, instance_id : StringView) -> Unit raise BlobError
+declare pub fn BlobRegistry::resolve(self : BlobRegistry, instance_id? : String) -> &BlobStore raise BlobError
+declare pub impl BlobStore for BlobRegistry
+
+// --- unmbt/ciallo-compress/codec (四目标纯核，根包重导出, ADR-025) ---
+pub struct InflateStreamDecoder { ... }
+pub fn InflateStreamDecoder::InflateStreamDecoder(max_output_bytes? : Int32, max_ratio? : Int32, chunk_size? : Int32) -> InflateStreamDecoder { ... }
+declare pub fn InflateStreamDecoder::push(self : InflateStreamDecoder, chunk : BytesView) -> Array[Bytes] raise CompressError
+declare pub fn InflateStreamDecoder::finish(self : InflateStreamDecoder) -> Unit raise CompressError
+declare pub fn InflateStreamDecoder::reset(self : InflateStreamDecoder) -> Unit
+declare pub fn InflateStreamDecoder::is_finished(self : InflateStreamDecoder) -> Bool
+declare pub fn InflateStreamDecoder::total_in(self : InflateStreamDecoder) -> Int64
+declare pub fn InflateStreamDecoder::total_out(self : InflateStreamDecoder) -> Int64
+```
+
+- **`unmbt/ciallo-gen` & `@unmbt/ciallo-cli`（Wave 1）**：`schema_gen` 支持 Struct `#ciallo.serde(rename_all="camelCase"|"snake_case"|"kebab-case"|"PascalCase")` 与字段级 `#ciallo.rename(...)` 同步生成 `Schema`/`ToJson`/`FromJson`；`eden --target ts --with-runtime` 导出 `CialloOperations` / `OpParams` / `OpQuery` / `OpBody` / `OpResponse`、OpenAPI Tag 分组命名空间、`getAuthToken`、`filterQueryValue`、`timeoutMs`、`meta`、`onError` 与 `shouldRetry`；`@unmbt/ciallo-cli` 支持多应用 Monorepo `apps` 配置、`gen.eden` 数组目标与 `--app <name>` 过滤。

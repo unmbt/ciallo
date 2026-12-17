@@ -8,4 +8,4 @@ description: Streaming HTTP response compression bundle (gzip/deflate, Accept-En
 ## Quick Usage
 
 - Mount via `app.use_bundle(@ciallo_compress.CompressBundle::CompressBundle(options~))`.
-- Use `unmbt/ciallo-compress/codec` for pure 4-target `gzip_compress`/`gzip_decompress`, `zlib_compress`/`zlib_decompress`, `GzipStreamEncoder`, and `ZlibStreamEncoder`.
+- Use `unmbt/ciallo-compress/codec` for pure 4-target `gzip_compress`/`gzip_decompress`, `zlib_compress`/`zlib_decompress`, `GzipStreamEncoder`, `ZlibStreamEncoder`, and bounded-memory streaming `InflateStreamDecoder` (`push`/`finish`/`reset` with `max_output_bytes` and `max_ratio` zip-bomb protection).

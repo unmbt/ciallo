@@ -13,3 +13,10 @@ pub using @telemetry {
 
 ///|
 pub using @pool {type PoolConfig, type PoolStats, type Lease, type Pool}
+
+///|
+pub using @cache {
+  type WeightedCacheConfig,
+  type WeightedCacheStats,
+  type WeightedCache,
+}

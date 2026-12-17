@@ -43,6 +43,18 @@ pub fn jwks_auth_guard(verifier~ : JwksVerifier, issuer? : String, audience? : S
 
 pub fn jwt_auth_guard(secret~ : Bytes, clock? : &@runtime.Clock, issuer? : String, audience? : String, leeway_secs? : Int64) -> async (@core.Context) -> @http.Response?
 
+pub fn mask_bank_card(StringView, mask_char? : Char) -> String
+
+pub fn mask_email(StringView, mask_char? : Char) -> String
+
+pub fn mask_id_card(StringView, mask_char? : Char) -> String
+
+pub fn mask_keep(StringView, head~ : Int32, tail~ : Int32, mask_char? : Char) -> String
+
+pub fn mask_name(StringView, mask_char? : Char) -> String
+
+pub fn mask_phone(StringView, mask_char? : Char) -> String
+
 pub fn mount_cors(@core.App, options? : CorsOptions) -> @core.App raise @core.AppBuildError
 
 pub fn paseto_v4_decrypt(StringView, key~ : BytesView, implicit_assertion? : BytesView) -> (Bytes, Bytes) raise SecurityError
@@ -51,11 +63,21 @@ pub fn paseto_v4_encrypt(BytesView, key~ : BytesView, nonce~ : BytesView, footer
 
 pub let principal_key : @runtime.ContextKey[AuthPrincipal]
 
+pub fn require_all_permissions(Array[String]) -> async (@core.Context) -> @http.Response?
+
+pub fn require_any_permission(Array[String]) -> async (@core.Context) -> @http.Response?
+
 pub fn require_any_role(Array[String]) -> async (@core.Context) -> @http.Response?
+
+pub fn require_authenticated() -> async (@core.Context) -> @http.Response?
+
+pub fn require_permission(String) -> async (@core.Context) -> @http.Response?
 
 pub fn require_policy((@core.Context, AuthPrincipal) -> Bool, detail? : String) -> async (@core.Context) -> @http.Response?
 
 pub fn require_roles(Array[String]) -> async (@core.Context) -> @http.Response?
+
+pub fn require_safe_once(scope~ : String, manager? : TokenSessionManager) -> async (@core.Context) -> @http.Response?
 
 pub fn rotate_csrf(@core.Context) -> String raise @core.HttpError
 
@@ -74,6 +96,10 @@ pub fn sign_jwt_es256(JwtClaims, priv_d~ : BytesView, nonce_k~ : BytesView, kid?
 pub fn sign_jwt_hs256(JwtClaims, secret~ : BytesView, kid? : String) -> String
 
 pub fn sign_jwt_rs256(JwtClaims, modulus_n~ : BytesView, private_d~ : BytesView, kid? : String) -> String raise SecurityError
+
+pub let token_session_key : @runtime.ContextKey[TokenSessionRecord]
+
+pub let token_session_manager_key : @runtime.ContextKey[TokenSessionManager]
 
 pub fn verify_jwt_hs256(StringView, secret~ : BytesView, now_secs? : Int64, issuer? : String, audience? : String, leeway_secs? : Int64) -> JwtClaims raise SecurityError
 
@@ -94,9 +120,26 @@ pub(all) suberror SecurityError {
   CryptoFailure(String)
   JwksFetchFailed(String)
   UnknownKeyId(String)
+  StorageFailure(String)
 }
 
 // Types and methods
+pub struct AeadKeyRing {
+  // private fields
+}
+pub fn AeadKeyRing::AeadKeyRing(primary_key_id~ : String, primary_key~ : @ciallo-config.Secret[Bytes], legacy_keys? : Map[String, @ciallo-config.Secret[Bytes]], nonce_generator? : () -> Bytes) -> Self raise SecurityError
+pub fn AeadKeyRing::decrypt(Self, StringView, aad? : BytesView) -> Bytes raise SecurityError
+pub fn AeadKeyRing::decrypt_text(Self, StringView, aad? : StringView) -> String raise SecurityError
+pub fn AeadKeyRing::encrypt(Self, BytesView, aad? : BytesView, nonce? : BytesView) -> String raise SecurityError
+pub fn AeadKeyRing::encrypt_text(Self, StringView, aad? : StringView, nonce? : BytesView) -> String raise SecurityError
+pub fn AeadKeyRing::envelope_key_id(StringView) -> String raise SecurityError
+pub fn AeadKeyRing::from_keys(primary_key_id~ : String, keys~ : Map[String, @ciallo-config.Secret[Bytes]], nonce_generator? : () -> Bytes) -> Self raise SecurityError
+pub fn AeadKeyRing::key_ids(Self) -> Array[String]
+pub fn AeadKeyRing::needs_reencrypt(Self, StringView) -> Bool raise SecurityError
+pub fn AeadKeyRing::primary_key_id(Self) -> String
+pub fn AeadKeyRing::reencrypt(Self, StringView, aad? : BytesView, nonce? : BytesView) -> String raise SecurityError
+pub fn AeadKeyRing::rotate(Self, new_key_id~ : String, new_key~ : @ciallo-config.Secret[Bytes]) -> Self raise SecurityError
+
 #derive(Eq, @debug.Debug)
 pub struct Argon2idHasher {
   memory_kib : Int32
@@ -119,6 +162,14 @@ pub(all) struct AuthPrincipal {
   claims : JwtClaims
 }
 
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum ConcurrentLoginPolicy {
+  MultiDevice
+  SingleDevice
+  MaxDevices(Int32)
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) struct CorsOptions {
   allowed_origins : Array[String]
@@ -127,8 +178,10 @@ pub(all) struct CorsOptions {
   exposed_headers : Array[String]
   allow_credentials : Bool
   max_age_secs : Int32?
+  reject_disallowed_preflight : Bool
+  allow_localhost_any_port : Bool
 }
-pub fn CorsOptions::CorsOptions(allowed_origins? : Array[String], allowed_methods? : Array[String], allowed_headers? : Array[String], exposed_headers? : Array[String], allow_credentials? : Bool, max_age_secs? : Int32) -> Self
+pub fn CorsOptions::CorsOptions(allowed_origins? : Array[String], allowed_methods? : Array[String], allowed_headers? : Array[String], exposed_headers? : Array[String], allow_credentials? : Bool, max_age_secs? : Int32, reject_disallowed_preflight? : Bool, allow_localhost_any_port? : Bool) -> Self
 
 pub struct CsrfBundle {
   options : CsrfOptions
@@ -278,6 +331,42 @@ pub struct SessionOptions {
   id_generator : (() -> Bytes)?
 }
 pub fn SessionOptions::SessionOptions(keys~ : Array[@ciallo-config.Secret[Bytes]], cookie_name? : String, max_age_secs? : Int64, cookie_options? : @http.CookieOptions, clock? : &@runtime.Clock, nonce_generator? : () -> Bytes, id_generator? : () -> Bytes) -> Self
+
+pub struct TokenSessionBundle {
+  manager : TokenSessionManager
+  fallback_headers : Array[String]
+  allow_authorization_header : Bool
+  permission_loader : (async (String, Int64) -> Array[String]?)?
+}
+pub fn TokenSessionBundle::TokenSessionBundle(manager~ : TokenSessionManager, fallback_headers? : Array[String], allow_authorization_header? : Bool, permission_loader? : async (String, Int64) -> Array[String]?) -> Self
+pub impl @core.CapabilityBundle for TokenSessionBundle
+
+pub struct TokenSessionManager {
+  // private fields
+}
+pub fn TokenSessionManager::TokenSessionManager(kv~ : &@runtime.KvStore, clock? : &@runtime.Clock, key_prefix? : String, ttl_secs? : Int32, sliding_ttl? : Bool, refresh_throttle_ms? : Int64, concurrent_policy? : ConcurrentLoginPolicy, token_bytes? : Int32, token_generator? : () -> Bytes) -> Self
+pub async fn TokenSessionManager::consume_safe_token(Self, StringView, scope~ : String) -> Bool raise SecurityError
+pub async fn TokenSessionManager::grant_safe_token(Self, StringView, scope~ : String, ttl_secs~ : Int32) -> Unit raise SecurityError
+pub async fn TokenSessionManager::issue(Self, subject~ : String, roles? : Array[String], permissions? : Array[String], revision? : Int64, metadata? : Map[String, @json.Json], ttl_secs? : Int32) -> (String, TokenSessionRecord) raise SecurityError
+pub async fn TokenSessionManager::revoke(Self, StringView) -> Unit raise SecurityError
+pub async fn TokenSessionManager::revoke_subject(Self, StringView) -> Unit raise SecurityError
+pub async fn TokenSessionManager::revoke_token_id(Self, StringView) -> Unit raise SecurityError
+pub async fn TokenSessionManager::verify(Self, StringView) -> TokenSessionRecord? raise SecurityError
+
+#derive(Eq, @debug.Debug, @json.FromJson, @json.ToJson)
+pub(all) struct TokenSessionRecord {
+  token_id : String
+  subject : String
+  roles : Array[String]
+  permissions : Array[String]
+  revision : Int64
+  issued_at_ms : Int64
+  expires_at_ms : Int64
+  last_active_ms : Int64
+  metadata : Map[String, @json.Json]
+}
+pub fn TokenSessionRecord::TokenSessionRecord(token_id~ : String, subject~ : String, roles? : Array[String], permissions? : Array[String], revision? : Int64, issued_at_ms? : Int64, expires_at_ms? : Int64, last_active_ms? : Int64, metadata? : Map[String, @json.Json]) -> Self
+pub fn TokenSessionRecord::to_json(Self) -> @json.Json
 
 // Type aliases
 

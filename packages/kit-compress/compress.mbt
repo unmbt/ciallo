@@ -13,6 +13,7 @@ pub using @codec {
   zlib_decompress,
   type GzipStreamEncoder,
   type ZlibStreamEncoder,
+  type InflateStreamDecoder,
 }
 
 ///|

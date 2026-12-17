@@ -13,6 +13,13 @@ pub let kv_key : @runtime.ContextKey[&@runtime.KvStore] = @runtime.ContextKey::n
 )
 
 ///|
+/// 强类型分布式锁依赖注入键
+pub let lock_key : @runtime.ContextKey[@redis_client.RedisLock] = @runtime.ContextKey::new(
+  "ciallo.redis.lock",
+  missing_status=500,
+)
+
+///|
 /// 将 unmbt/ciallo-redis 无缝桥接为 unmbt/ciallo/runtime::KvStore（本地 MemoryKv <-> 生产 Redis 一键切换）
 pub struct RedisKvStore {
   client : @redis_client.RedisClient
@@ -61,11 +68,21 @@ pub impl @runtime.KvStore for RedisKvStore with fn put(
   value,
   ttl_sec?,
 ) -> Unit raise @runtime.RuntimeError {
-  ignore(
-    self.client.set(self.scoped_key(key), value, ex?=ttl_sec) catch {
-      err => raise map_redis_to_runtime_err(err)
-    },
-  )
+  let scoped = self.scoped_key(key)
+  match ttl_sec {
+    Some(sec) if sec <= 0 =>
+      ignore(
+        self.client.del([scoped]) catch {
+          err => raise map_redis_to_runtime_err(err)
+        },
+      )
+    _ =>
+      ignore(
+        self.client.set(scoped, value, ex?=ttl_sec) catch {
+          err => raise map_redis_to_runtime_err(err)
+        },
+      )
+  }
 }
 
 ///|
@@ -76,10 +93,21 @@ pub impl @runtime.KvStore for RedisKvStore with fn put_if_absent(
   value,
   ttl_sec?,
 ) -> Bool raise @runtime.RuntimeError {
-  let res = self.client.set(self.scoped_key(key), value, ex?=ttl_sec, nx=true) catch {
-    err => raise map_redis_to_runtime_err(err)
+  let scoped = self.scoped_key(key)
+  match ttl_sec {
+    Some(sec) if sec <= 0 => {
+      let existing = self.client.get(scoped) catch {
+        err => raise map_redis_to_runtime_err(err)
+      }
+      existing is None
+    }
+    _ => {
+      let res = self.client.set(scoped, value, ex?=ttl_sec, nx=true) catch {
+        err => raise map_redis_to_runtime_err(err)
+      }
+      res is Some(_)
+    }
   }
-  res is Some(_)
 }
 
 ///|
@@ -251,8 +279,13 @@ impl @core.CapabilityBundle for RedisBundle with fn install(self, app) -> Unit r
     self.client,
     namespace_prefix=self.namespace_prefix,
   )
+  let lock = @redis_client.RedisLock::RedisLock(
+    self.client,
+    key_prefix=self.namespace_prefix,
+  )
   ignore(app.provide(redis_key, self.client))
   ignore(app.provide(kv_key, kv as &@runtime.KvStore))
+  ignore(app.provide(lock_key, lock))
   ignore(
     app.register_health_check(
       ({ name: self.name, client: self.client, } : RedisHealthCheck)

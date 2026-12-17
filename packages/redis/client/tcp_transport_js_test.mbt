@@ -45,3 +45,47 @@ async test "JS TCP Redis transport connects over node:net and executes PING/GET"
   inspect(redis.ping(), content="PONG")
   debug_inspect(redis.get("greeting"), content="Some(\"hello\")")
 }
+
+///|
+extern "js" fn js_get_env_str(name : String) -> String =
+  #| (name) => {
+  #|   if (typeof globalThis.process !== "undefined" && globalThis.process && globalThis.process.env) {
+  #|     const v = globalThis.process.env[name];
+  #|     return typeof v === "string" ? v : "";
+  #|   }
+  #|   return "";
+  #| }
+
+///|
+async test "JS TCP live Redis E2E: RedisClient + RedisLock against Redis 3.0+ when CIALLO_TEST_REDIS_HOST is set" {
+  let host = js_get_env_str("CIALLO_TEST_REDIS_HOST")
+  if host.is_empty() {
+    return
+  }
+  let port_str = js_get_env_str("CIALLO_TEST_REDIS_PORT")
+  let port = if port_str.is_empty() {
+    6379
+  } else {
+    @string.parse_int(port_str) catch {
+      _ => 6379
+    }
+  }
+  let redis = @client.RedisClient::connect(
+    config=@client.RedisConfig::RedisConfig(host~, port~),
+  )
+  defer (@async.protect_from_cancel(() => redis.close()) catch { _ => () })
+
+  assert_eq(redis.ping(), "PONG")
+  let key = "ciallo:live:js:lock:smoke"
+  defer (@async.protect_from_cancel(() => ignore(redis.del([key]))) catch {
+    _ => ()
+  })
+  let lock = @client.RedisLock::RedisLock(redis)
+  guard lock.try_acquire(key~, ttl_ms=5000L) is Some(lease) else {
+    fail("expected JS lock acquire")
+  }
+  assert_true(lock.try_acquire(key~, ttl_ms=5000L) is None)
+  assert_true(lease.extend_ttl(ttl_ms=6000L))
+  assert_true(lease.release())
+  assert_eq(redis.get(key), None)
+}

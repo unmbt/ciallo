@@ -41,7 +41,11 @@ options(
     "moonbitlang/core/async/tls",
     "moonbitlang/core/async/js_async",
   ],
+  "native-stub": [ "lock_nonce_stub.c" ],
   targets: {
+    "lock_nonce_native.mbt": [ "native" ],
+    "lock_nonce_js.mbt": [ "js" ],
+    "lock_nonce_wasm.mbt": [ "wasm" ],
     "tcp_transport.mbt": [ "native", "wasm" ],
     "tls_native.mbt": [ "native" ],
     "tls_wasm.mbt": [ "wasm" ],

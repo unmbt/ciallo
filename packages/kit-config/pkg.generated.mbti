@@ -8,6 +8,8 @@ import {
 }
 
 // Values
+pub fn parse_dotenv(StringView) -> Map[String, String] raise ConfigError
+
 pub fn parse_toml(StringView) -> @json.Json raise ConfigError
 
 pub fn redact_config_json(@json.Json, extra_sensitive_keys? : Array[String]) -> @json.Json
@@ -24,6 +26,7 @@ pub(all) suberror ConfigError {
 // Types and methods
 pub struct ConfigLoader {
   layers : Array[@json.Json]
+  // private fields
 }
 pub fn ConfigLoader::ConfigLoader() -> Self
 pub fn[T : @json.FromJson + @schema.Schema] ConfigLoader::load_as(Self) -> T raise ConfigError
@@ -31,6 +34,7 @@ pub fn ConfigLoader::load_json(Self, @schema.SchemaNode) -> @json.Json raise Con
 pub fn ConfigLoader::merged_raw(Self) -> @json.Json
 pub fn ConfigLoader::with_binding_json(Self, @json.Json) -> Self
 pub fn ConfigLoader::with_defaults(Self, @json.Json) -> Self
+pub fn ConfigLoader::with_dotenv(Self, StringView, prefix? : String) -> Self raise ConfigError
 pub fn ConfigLoader::with_env_lookup(Self, Array[String], (StringView) -> String?, prefix? : String) -> Self
 pub fn ConfigLoader::with_env_vars(Self, Map[String, String], prefix? : String) -> Self
 pub fn ConfigLoader::with_json(Self, StringView) -> Self raise ConfigError

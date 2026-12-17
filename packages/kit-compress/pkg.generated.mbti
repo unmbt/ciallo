@@ -81,6 +81,8 @@ pub using @codec {type CompressError}
 
 pub using @codec {type GzipStreamEncoder}
 
+pub using @codec {type InflateStreamDecoder}
+
 pub using @codec {type ZlibStreamEncoder}
 
 // Traits

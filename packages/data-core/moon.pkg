@@ -2,6 +2,7 @@ import {
   "unmbt/ciallo-data/codec",
   "unmbt/ciallo-data/telemetry",
   "unmbt/ciallo-data/pool",
+  "unmbt/ciallo-data/cache",
 }
 
 supported_targets = "-all+native+js+wasm"

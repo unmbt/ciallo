@@ -85,6 +85,17 @@ pub(all) struct HealthStatus {
 }
 pub fn HealthStatus::to_json(Self) -> @json.Json
 
+#derive(Eq, @debug.Debug)
+pub(all) struct HttpSendOptions {
+  follow_redirects : Bool
+  stream_response : Bool
+  total_timeout_ms : Int32?
+  idle_read_timeout_ms : Int32?
+  max_response_bytes : Int64?
+  decompress : Bool
+}
+pub fn HttpSendOptions::HttpSendOptions(follow_redirects? : Bool, stream_response? : Bool, total_timeout_ms? : Int32, idle_read_timeout_ms? : Int32, max_response_bytes? : Int64, decompress? : Bool) -> Self
+
 pub struct MemoryKv {
   // private fields
 }
@@ -139,6 +150,7 @@ pub(open) trait HealthCheck {
 pub(open) trait HttpClient {
   async fn send(Self, @http.Request) -> @http.Response raise RuntimeError
   async fn send_no_redirect(Self, @http.Request) -> @http.Response raise RuntimeError = _
+  async fn send_with_options(Self, @http.Request, HttpSendOptions) -> @http.Response raise RuntimeError = _
 }
 
 pub(open) trait KvStore {

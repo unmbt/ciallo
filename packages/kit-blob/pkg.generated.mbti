@@ -3,13 +3,18 @@ package "unmbt/ciallo-blob"
 
 import {
   "moonbitlang/core/debug",
+  "unmbt/ciallo-config",
   "unmbt/ciallo/core",
   "unmbt/ciallo/runtime",
   "unmbt/webstd/http",
 }
 
 // Values
+pub fn aws_uri_encode(StringView, encode_slash? : Bool) -> String
+
 pub async fn blob_error_mapper(@core.Context, Error) -> @http.Response?
+
+pub let blob_registry_key : @runtime.ContextKey[BlobRegistry]
 
 pub let blob_store_key : @runtime.ContextKey[&BlobStore]
 
@@ -17,7 +22,11 @@ pub fn bundle(&BlobStore, name? : String, seed? : String) -> &@core.CapabilityBu
 
 pub fn bundle_per_request(name? : String, seed? : String) -> &@core.CapabilityBundle
 
+pub fn format_amz_date(Int64) -> (String, String)
+
 pub fn map_blob_error(BlobError, trace_id? : String, instance? : String) -> @http.Response
+
+pub fn sign_aws_v4(meth~ : StringView, canonical_uri~ : StringView, query_params? : Array[(String, String)], headers~ : Array[(String, String)], payload_hash~ : StringView, access_key_id~ : StringView, secret_access_key~ : @ciallo-config.Secret[String], region~ : StringView, service? : StringView, amz_date~ : StringView) -> SigV4Signature
 
 pub fn validate_blob_key(String) -> Unit raise BlobError
 
@@ -39,25 +48,107 @@ pub fn BlobBundle::BlobBundle(store? : &BlobStore, name? : String, seed? : Strin
 pub impl @core.CapabilityBundle for BlobBundle
 
 #derive(Eq, @debug.Debug)
+pub(all) struct BlobMeta {
+  content_type : String
+  size : Int64
+  etag : String?
+  last_modified_ms : Int64?
+}
+pub fn BlobMeta::BlobMeta(content_type? : String, size? : Int64, etag? : String, last_modified_ms? : Int64) -> Self
+
+#derive(Eq, @debug.Debug)
 pub(all) struct BlobObject {
   content_type : String
   data : Bytes
 }
 pub fn BlobObject::BlobObject(content_type? : String, data~ : Bytes) -> Self
 
+pub struct BlobRegistry {
+  // private fields
+}
+pub fn BlobRegistry::BlobRegistry() -> Self
+pub fn BlobRegistry::default_instance_id(Self) -> String?
+pub fn BlobRegistry::default_store(Self) -> &BlobStore?
+pub async fn BlobRegistry::delete(Self, key~ : String) -> Unit raise BlobError
+pub async fn BlobRegistry::get(Self, key~ : String) -> BlobObject? raise BlobError
+pub fn BlobRegistry::get_instance(Self, StringView) -> &BlobStore?
+pub async fn BlobRegistry::get_stream(Self, key~ : String, range? : @http.ByteRange) -> (BlobMeta, @http.ByteStream)? raise BlobError
+pub async fn BlobRegistry::head(Self, key~ : String) -> BlobMeta? raise BlobError
+pub fn BlobRegistry::len(Self) -> Int32
+pub fn BlobRegistry::list_instances(Self) -> Array[String]
+pub async fn BlobRegistry::put(Self, key~ : String, content_type~ : String, data~ : Bytes) -> Unit raise BlobError
+pub async fn BlobRegistry::put_stream(Self, key~ : String, content_type~ : String, content_length? : Int64, stream~ : @http.ByteStream) -> BlobMeta raise BlobError
+pub fn BlobRegistry::register(Self, instance_id~ : String, &BlobStore, is_default? : Bool) -> Self
+pub fn BlobRegistry::require_default(Self) -> &BlobStore raise BlobError
+pub fn BlobRegistry::require_instance(Self, StringView) -> &BlobStore raise BlobError
+pub fn BlobRegistry::resolve(Self, instance_id? : String) -> &BlobStore raise BlobError
+pub fn BlobRegistry::set_default(Self, StringView) -> Unit raise BlobError
+pub fn BlobRegistry::unregister(Self, StringView) -> Bool
+pub impl BlobStore for BlobRegistry
+
 pub struct FsBlobStore {
   // private fields
 }
 pub fn FsBlobStore::FsBlobStore(root_dir~ : String, max_bytes? : Int64) -> Self
+pub async fn FsBlobStore::delete(Self, key~ : String) -> Unit raise BlobError
+pub async fn FsBlobStore::get(Self, key~ : String) -> BlobObject? raise BlobError
+pub async fn FsBlobStore::get_stream(Self, key~ : String, range? : @http.ByteRange) -> (BlobMeta, @http.ByteStream)? raise BlobError
+pub async fn FsBlobStore::head(Self, key~ : String) -> BlobMeta? raise BlobError
+pub async fn FsBlobStore::put(Self, key~ : String, content_type~ : String, data~ : Bytes) -> Unit raise BlobError
+pub async fn FsBlobStore::put_stream(Self, key~ : String, content_type~ : String, content_length? : Int64, stream~ : @http.ByteStream) -> BlobMeta raise BlobError
 pub impl BlobStore for FsBlobStore
 
 pub struct MemoryBlobStore {
   // private fields
 }
-pub fn MemoryBlobStore::MemoryBlobStore(max_bytes? : Int64) -> Self
+pub fn MemoryBlobStore::MemoryBlobStore(max_bytes? : Int64, clock? : &@runtime.Clock) -> Self
 pub fn MemoryBlobStore::contains(Self, String) -> Bool
+pub async fn MemoryBlobStore::delete(Self, key~ : String) -> Unit raise BlobError
+pub async fn MemoryBlobStore::get(Self, key~ : String) -> BlobObject? raise BlobError
+pub async fn MemoryBlobStore::get_stream(Self, key~ : String, range? : @http.ByteRange) -> (BlobMeta, @http.ByteStream)? raise BlobError
+pub async fn MemoryBlobStore::head(Self, key~ : String) -> BlobMeta? raise BlobError
 pub fn MemoryBlobStore::len(Self) -> Int32
+pub async fn MemoryBlobStore::put(Self, key~ : String, content_type~ : String, data~ : Bytes) -> Unit raise BlobError
+pub async fn MemoryBlobStore::put_stream(Self, key~ : String, content_type~ : String, content_length? : Int64, stream~ : @http.ByteStream) -> BlobMeta raise BlobError
 pub impl BlobStore for MemoryBlobStore
+
+pub struct S3BlobStore {
+  // private fields
+}
+pub fn S3BlobStore::S3BlobStore(client~ : &@runtime.HttpClient, endpoint~ : String, region? : String, bucket~ : String, access_key_id~ : String, secret_access_key~ : @ciallo-config.Secret[String], session_token? : @ciallo-config.Secret[String], path_style? : Bool, key_prefix? : String, max_bytes? : Int64, clock? : &@runtime.Clock) -> Self
+pub async fn S3BlobStore::delete(Self, key~ : String) -> Unit raise BlobError
+pub fn S3BlobStore::from_config(client~ : &@runtime.HttpClient, config~ : S3Config, clock? : &@runtime.Clock) -> Self
+pub async fn S3BlobStore::get(Self, key~ : String) -> BlobObject? raise BlobError
+pub async fn S3BlobStore::get_stream(Self, key~ : String, range? : @http.ByteRange) -> (BlobMeta, @http.ByteStream)? raise BlobError
+pub async fn S3BlobStore::head(Self, key~ : String) -> BlobMeta? raise BlobError
+pub async fn S3BlobStore::put(Self, key~ : String, content_type~ : String, data~ : Bytes) -> Unit raise BlobError
+pub async fn S3BlobStore::put_stream(Self, key~ : String, content_type~ : String, content_length? : Int64, stream~ : @http.ByteStream) -> BlobMeta raise BlobError
+pub impl BlobStore for S3BlobStore
+
+pub struct S3Config {
+  endpoint : String
+  region : String
+  bucket : String
+  access_key_id : String
+  secret_access_key : @ciallo-config.Secret[String]
+  session_token : @ciallo-config.Secret[String]?
+  path_style : Bool
+  key_prefix : String
+  max_bytes : Int64?
+}
+pub fn S3Config::S3Config(endpoint~ : String, region? : String, bucket~ : String, access_key_id~ : String, secret_access_key~ : @ciallo-config.Secret[String], session_token? : @ciallo-config.Secret[String], path_style? : Bool, key_prefix? : String, max_bytes? : Int64) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SigV4Signature {
+  authorization : String
+  signature : String
+  signed_headers : String
+  canonical_request : String
+  string_to_sign : String
+  amz_date : String
+  date_stamp : String
+  payload_hash : String
+}
 
 // Type aliases
 
@@ -66,4 +157,7 @@ pub(open) trait BlobStore {
   async fn put(Self, key~ : String, content_type~ : String, data~ : Bytes) -> Unit raise BlobError
   async fn get(Self, key~ : String) -> BlobObject? raise BlobError
   async fn delete(Self, key~ : String) -> Unit raise BlobError
+  async fn head(Self, key~ : String) -> BlobMeta? raise BlobError = _
+  async fn put_stream(Self, key~ : String, content_type~ : String, content_length? : Int64, stream~ : @http.ByteStream) -> BlobMeta raise BlobError = _
+  async fn get_stream(Self, key~ : String, range? : @http.ByteRange) -> (BlobMeta, @http.ByteStream)? raise BlobError = _
 }

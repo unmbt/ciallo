@@ -1,4 +1,7 @@
 ///|
+const BLOB_STREAM_CHUNK_SIZE : Int32 = 65536
+
+///|
 /// Errors raised by `BlobStore` implementations and key/content-type validators.
 #non_exhaustive
 #derive(Eq, Debug)
@@ -26,11 +29,206 @@ pub fn BlobObject::BlobObject(
 }
 
 ///|
+/// Metadata describing a stored blob object without loading its payload bytes.
+#derive(Eq, Debug)
+pub(all) struct BlobMeta {
+  content_type : String
+  size : Int64
+  etag : String?
+  last_modified_ms : Int64?
+}
+
+///|
+pub fn BlobMeta::BlobMeta(
+  content_type~ : String = "application/octet-stream",
+  size~ : Int64 = 0L,
+  etag? : String,
+  last_modified_ms? : Int64,
+) -> BlobMeta {
+  { content_type, size, etag, last_modified_ms, }
+}
+
+///|
 /// Platform-neutral writable blob/attachment storage abstraction.
+///
+/// `head`, `put_stream`, and `get_stream` provide default implementations over `put`/`get`
+/// so existing `BlobStore` implementations remain 100% source-compatible while native FS,
+/// Node/Bun FS, Memory, R2, and S3 stores override them with bounded 64KiB streaming I/O.
 pub(open) trait BlobStore {
   async fn put(Self, key~ : String, content_type~ : String, data~ : Bytes) -> Unit raise BlobError
   async fn get(Self, key~ : String) -> BlobObject? raise BlobError
   async fn delete(Self, key~ : String) -> Unit raise BlobError
+  async fn head(Self, key~ : String) -> BlobMeta? raise BlobError = _
+  async fn put_stream(
+    Self,
+    key~ : String,
+    content_type~ : String,
+    content_length? : Int64,
+    stream~ : @http.ByteStream,
+  ) -> BlobMeta raise BlobError = _
+  async fn get_stream(Self, key~ : String, range? : @http.ByteRange) -> (
+    BlobMeta,
+    @http.ByteStream,
+  )? raise BlobError = _
+}
+
+///|
+fn clamp_range_bounds(
+  total_size : Int64,
+  range : @http.ByteRange?,
+) -> (Int64, Int64) {
+  if total_size <= 0L {
+    return (0L, 0L)
+  }
+  match range {
+    None => (0L, total_size)
+    Some(r) => {
+      if r.start < 0L || r.start >= total_size || r.end < r.start {
+        return (0L, 0L)
+      }
+      let end_incl = if r.end >= total_size { total_size - 1L } else { r.end }
+      (r.start, end_incl - r.start + 1L)
+    }
+  }
+}
+
+///|
+fn bytes_to_chunked_stream(
+  data : Bytes,
+  range? : @http.ByteRange,
+  chunk_size~ : Int32 = BLOB_STREAM_CHUNK_SIZE,
+) -> @http.ByteStream {
+  let eff_chunk = if chunk_size < 1 {
+    BLOB_STREAM_CHUNK_SIZE
+  } else {
+    chunk_size
+  }
+  let total = data.length().to_int64()
+  let (start64, len64) = clamp_range_bounds(total, range)
+  let start = start64.to_int()
+  let end_excl = (start64 + len64).to_int()
+  let pos : Ref[Int32] = { val: start, }
+  let cancelled : Ref[Bool] = { val: false, }
+  @http.ByteStream::ByteStream(
+    next_chunk=() => {
+      if cancelled.val || pos.val >= end_excl {
+        return None
+      }
+      let rem = end_excl - pos.val
+      let take = if rem > eff_chunk { eff_chunk } else { rem }
+      let chunk = data[pos.val:pos.val + take].to_owned()
+      pos.val = pos.val + take
+      Some(chunk)
+    },
+    cancel=_ => {
+      cancelled.val = true
+      pos.val = end_excl
+    },
+  )
+}
+
+///|
+async fn read_stream_bounded(
+  stream : @http.ByteStream,
+  max_bytes : Int64?,
+  content_length : Int64?,
+) -> Bytes raise BlobError {
+  match content_length {
+    Some(len) if len < 0L => {
+      (stream.cancel)("negative content_length")
+      raise BlobError::StorageFailure("content_length must not be negative")
+    }
+    Some(len) =>
+      match max_bytes {
+        Some(limit) if limit < 0L || len > limit => {
+          (stream.cancel)("payload too large")
+          raise BlobError::TooLarge(len)
+        }
+        _ => ()
+      }
+    None => ()
+  }
+  let buf : Array[Byte] = []
+  let mut total : Int64 = 0L
+  for ;; {
+    let chunk_opt = (stream.next_chunk)() catch {
+      err => {
+        (stream.cancel)("stream read error")
+        raise BlobError::StorageFailure("failed reading upload stream: \{err}")
+      }
+    }
+    match chunk_opt {
+      None => break
+      Some(chunk) => {
+        if chunk.is_empty() {
+          continue
+        }
+        total += chunk.length().to_int64()
+        match max_bytes {
+          Some(limit) if limit < 0L || total > limit => {
+            (stream.cancel)("payload too large")
+            raise BlobError::TooLarge(total)
+          }
+          _ => ()
+        }
+        for i in 0..<chunk.length() {
+          buf.push(chunk[i])
+        }
+      }
+    }
+  }
+  Bytes::from_array(buf)
+}
+
+///|
+impl BlobStore with fn head(self, key~ : String) -> BlobMeta? raise BlobError {
+  match self.get(key~) {
+    Some(obj) =>
+      Some(
+        BlobMeta::BlobMeta(
+          content_type=obj.content_type,
+          size=obj.data.length().to_int64(),
+        ),
+      )
+    None => None
+  }
+}
+
+///|
+impl BlobStore with fn put_stream(
+  self,
+  key~ : String,
+  content_type~ : String,
+  content_length? : Int64,
+  stream~ : @http.ByteStream,
+) -> BlobMeta raise BlobError {
+  validate_blob_key(key)
+  let ct = normalize_content_type(content_type)
+  let data = read_stream_bounded(stream, None, content_length)
+  self.put(key~, content_type=ct, data~)
+  BlobMeta::BlobMeta(
+    content_type=ct,
+    size=data.length().to_int64(),
+    etag="\"\{@crypto.sha256_hex(data[:])}\"",
+  )
+}
+
+///|
+impl BlobStore with fn get_stream(self, key~ : String, range? : @http.ByteRange) -> (
+  BlobMeta,
+  @http.ByteStream,
+)? raise BlobError {
+  match self.get(key~) {
+    Some(obj) => {
+      let meta = BlobMeta::BlobMeta(
+        content_type=obj.content_type,
+        size=obj.data.length().to_int64(),
+        etag="\"\{@crypto.sha256_hex(obj.data[:])}\"",
+      )
+      Some((meta, bytes_to_chunked_stream(obj.data, range?)))
+    }
+    None => None
+  }
 }
 
 ///|
@@ -208,13 +406,17 @@ pub async fn blob_error_mapper(
 ///|
 /// Cross-target in-memory `BlobStore` for unit and integration testing.
 pub struct MemoryBlobStore {
-  priv items : Map[String, BlobObject]
+  priv items : Map[String, (BlobObject, BlobMeta)]
   priv max_bytes : Int64?
+  priv clock : &@runtime.Clock
 }
 
 ///|
-pub fn MemoryBlobStore::MemoryBlobStore(max_bytes? : Int64) -> MemoryBlobStore {
-  { items: Map([]), max_bytes, }
+pub fn MemoryBlobStore::MemoryBlobStore(
+  max_bytes? : Int64,
+  clock~ : &@runtime.Clock = @runtime.SystemClock::SystemClock(),
+) -> MemoryBlobStore {
+  { items: Map([]), max_bytes, clock, }
 }
 
 ///|
@@ -237,14 +439,20 @@ pub impl BlobStore for MemoryBlobStore with fn put(
   validate_blob_key(key)
   let ct = normalize_content_type(content_type)
   check_blob_size(data, self.max_bytes)
-  self.items[key] = { content_type: ct, data, }
+  let meta = BlobMeta::BlobMeta(
+    content_type=ct,
+    size=data.length().to_int64(),
+    etag="\"\{@crypto.sha256_hex(data[:])}\"",
+    last_modified_ms=self.clock.now_ms(),
+  )
+  self.items[key] = ({ content_type: ct, data, }, meta)
 }
 
 ///|
 pub impl BlobStore for MemoryBlobStore with fn get(self, key~ : String) -> BlobObject? raise BlobError {
   validate_blob_key(key)
   match self.items.get(key) {
-    Some(obj) =>
+    Some((obj, _)) =>
       Some({
         content_type: sanitize_read_content_type(obj.content_type),
         data: obj.data,
@@ -257,6 +465,69 @@ pub impl BlobStore for MemoryBlobStore with fn get(self, key~ : String) -> BlobO
 pub impl BlobStore for MemoryBlobStore with fn delete(self, key~ : String) -> Unit raise BlobError {
   validate_blob_key(key)
   self.items.remove(key)
+}
+
+///|
+pub impl BlobStore for MemoryBlobStore with fn head(self, key~ : String) -> BlobMeta? raise BlobError {
+  validate_blob_key(key)
+  match self.items.get(key) {
+    Some((_, meta)) =>
+      Some({
+        ..meta,
+        content_type: sanitize_read_content_type(meta.content_type),
+      })
+    None => None
+  }
+}
+
+///|
+pub impl BlobStore for MemoryBlobStore with fn put_stream(
+  self,
+  key~ : String,
+  content_type~ : String,
+  content_length? : Int64,
+  stream~ : @http.ByteStream,
+) -> BlobMeta raise BlobError {
+  validate_blob_key(key)
+  let ct = normalize_content_type(content_type)
+  let data = read_stream_bounded(stream, self.max_bytes, content_length)
+  let meta = BlobMeta::BlobMeta(
+    content_type=ct,
+    size=data.length().to_int64(),
+    etag="\"\{@crypto.sha256_hex(data[:])}\"",
+    last_modified_ms=self.clock.now_ms(),
+  )
+  self.items[key] = ({ content_type: ct, data, }, meta)
+  meta
+}
+
+///|
+pub impl BlobStore for MemoryBlobStore with fn get_stream(
+  self,
+  key~ : String,
+  range? : @http.ByteRange,
+) -> (BlobMeta, @http.ByteStream)? raise BlobError {
+  validate_blob_key(key)
+  match self.items.get(key) {
+    Some((obj, meta)) => {
+      let clean_meta : BlobMeta = {
+        ..meta,
+        content_type: sanitize_read_content_type(meta.content_type),
+      }
+      Some((clean_meta, bytes_to_chunked_stream(obj.data, range?)))
+    }
+    None => None
+  }
+}
+
+///|
+pub extend MemoryBlobStore with BlobStore::{
+  put,
+  get,
+  delete,
+  head,
+  put_stream,
+  get_stream,
 }
 
 ///|
@@ -299,6 +570,52 @@ pub impl BlobStore for FsBlobStore with fn get(self, key~ : String) -> BlobObjec
 pub impl BlobStore for FsBlobStore with fn delete(self, key~ : String) -> Unit raise BlobError {
   validate_blob_key(key)
   fs_blob_delete_impl(self.root_dir, key)
+}
+
+///|
+pub impl BlobStore for FsBlobStore with fn head(self, key~ : String) -> BlobMeta? raise BlobError {
+  validate_blob_key(key)
+  fs_blob_head_impl(self.root_dir, key)
+}
+
+///|
+pub impl BlobStore for FsBlobStore with fn put_stream(
+  self,
+  key~ : String,
+  content_type~ : String,
+  content_length? : Int64,
+  stream~ : @http.ByteStream,
+) -> BlobMeta raise BlobError {
+  validate_blob_key(key)
+  let ct = normalize_content_type(content_type)
+  fs_blob_put_stream_impl(
+    self.root_dir,
+    key,
+    ct,
+    self.max_bytes,
+    content_length,
+    stream,
+  )
+}
+
+///|
+pub impl BlobStore for FsBlobStore with fn get_stream(
+  self,
+  key~ : String,
+  range? : @http.ByteRange,
+) -> (BlobMeta, @http.ByteStream)? raise BlobError {
+  validate_blob_key(key)
+  fs_blob_get_stream_impl(self.root_dir, key, range)
+}
+
+///|
+pub extend FsBlobStore with BlobStore::{
+  put,
+  get,
+  delete,
+  head,
+  put_stream,
+  get_stream,
 }
 
 ///|

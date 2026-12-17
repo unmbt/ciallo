@@ -1,0 +1,56 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-data/cache"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+pub struct WeightedCache[K, V] {
+  // private fields
+}
+pub fn[K : Eq + Hash, V] WeightedCache::WeightedCache(max_weight_bytes? : Int64, max_entry_bytes? : Int64, ttl_ms? : Int64, weight_of? : (V) -> Int64, now_ms? : () -> Int64) -> Self[K, V]
+pub fn[K, V] WeightedCache::clear(Self[K, V]) -> Unit
+pub fn[K : Eq + Hash, V] WeightedCache::from_config(WeightedCacheConfig, weight_of? : (V) -> Int64, now_ms? : () -> Int64) -> Self[K, V]
+pub fn[K : Eq + Hash, V] WeightedCache::get(Self[K, V], K) -> V?
+pub async fn[K : Eq + Hash, V] WeightedCache::get_or_load(Self[K, V], K, ttl_ms? : Int64, async () -> V) -> V
+pub fn[K, V] WeightedCache::in_flight_count(Self[K, V]) -> Int32
+pub fn[K : Eq + Hash, V] WeightedCache::invalidate(Self[K, V], K) -> Bool
+pub fn[K, V] WeightedCache::is_empty(Self[K, V]) -> Bool
+pub fn[K, V] WeightedCache::len(Self[K, V]) -> Int32
+pub fn[K : Eq + Hash, V] WeightedCache::put(Self[K, V], K, V, ttl_ms? : Int64) -> Bool
+pub fn[K : Eq + Hash, V] WeightedCache::remove(Self[K, V], K) -> V?
+pub fn[K, V] WeightedCache::stats(Self[K, V]) -> WeightedCacheStats
+pub fn[K : Eq + Hash, V] WeightedCache::sweep_expired(Self[K, V]) -> Int32
+pub fn[K, V] WeightedCache::weight_bytes(Self[K, V]) -> Int64
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WeightedCacheConfig {
+  max_weight_bytes : Int64
+  max_entry_bytes : Int64
+  ttl_ms : Int64
+}
+pub fn WeightedCacheConfig::WeightedCacheConfig(max_weight_bytes? : Int64, max_entry_bytes? : Int64, ttl_ms? : Int64) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WeightedCacheStats {
+  entries : Int32
+  weight_bytes : Int64
+  max_weight_bytes : Int64
+  hits : Int64
+  misses : Int64
+  evictions : Int64
+  expirations : Int64
+  rejected_oversized : Int64
+  loads : Int64
+  coalesced_loads : Int64
+  failed_loads : Int64
+}
+
+// Type aliases
+
+// Traits

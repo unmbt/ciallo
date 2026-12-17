@@ -181,3 +181,22 @@ async test "RequestDecompressBundle transparently decompresses gzip/deflate JSON
   assert_eq(r_plain.status, 200)
   assert_true(r_plain.body.read_all_text().contains("\"plain\":true"))
 }
+
+///|
+test "root package re-exports InflateStreamDecoder for chunked streaming inflate" {
+  let payload = b"root-reexport-streaming-inflate-hello-hello-hello"
+  let deflated = @ciallo_compress.deflate_raw(payload[:])
+  let dec = @ciallo_compress.InflateStreamDecoder::InflateStreamDecoder(
+    max_output_bytes=1024,
+    max_ratio=20,
+    chunk_size=16,
+  )
+  let out = Buffer()
+  for i in 0..<deflated.length() {
+    for part in dec.push(deflated[i:i + 1]) {
+      out.write_bytesview(part[:])
+    }
+  }
+  dec.finish()
+  assert_eq(out.to_bytes(), payload)
+}

@@ -11,6 +11,7 @@ pub(all) suberror SecurityError {
   CryptoFailure(String)
   JwksFetchFailed(String)
   UnknownKeyId(String)
+  StorageFailure(String)
 }
 
 ///|

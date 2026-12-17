@@ -51,14 +51,105 @@ pub(all) struct CfQueueMessage {
 #derive(Eq, @debug.Debug)
 pub struct CronExpr {
   raw : String
+  second : String
   minute : String
   hour : String
   day_of_month : String
   month : String
   day_of_week : String
+  // private fields
 }
+pub fn CronExpr::has_seconds(Self) -> Bool
 pub fn CronExpr::matches(Self, CronTime) -> Bool
+pub fn CronExpr::next_n_runs_ms(Self, after_ms~ : Int64, count~ : Int32, tz_offset_mins? : Int32) -> Array[Int64]
+pub fn CronExpr::next_run_ms(Self, after_ms~ : Int64, tz_offset_mins? : Int32) -> Int64?
 pub fn CronExpr::parse(StringView) -> Self raise QueueError
+pub fn CronExpr::parse_with_seconds(StringView) -> Self raise QueueError
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CronJobContext {
+  job_id : String
+  job_name : String
+  trace_id : String
+  scheduled_at_ms : Int64
+  started_at_ms : Int64
+  trigger : CronTriggerKind
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CronJobFinishEvent {
+  job_id : String
+  job_name : String
+  trace_id : String
+  scheduled_at_ms : Int64
+  started_at_ms : Int64
+  finished_at_ms : Int64
+  elapsed_ms : Int64
+  trigger : CronTriggerKind
+  status : CronJobStatus
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CronJobInfo {
+  id : String
+  name : String
+  cron : String
+  tz_offset_mins : Int32
+  paused : Bool
+  disallow_concurrent : Bool
+  next_run_ms : Int64?
+  running_count : Int32
+}
+
+pub struct CronJobSpec {
+  id : String
+  name : String
+  expr : CronExpr
+  tz_offset_mins : Int32
+  paused : Bool
+  disallow_concurrent : Bool
+  handler : async (CronJobContext) -> Unit
+}
+pub fn CronJobSpec::CronJobSpec(id~ : String, name? : String, expr~ : CronExpr, tz_offset_mins? : Int32, paused? : Bool, disallow_concurrent? : Bool, async (CronJobContext) -> Unit) -> Self
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum CronJobStatus {
+  Succeeded
+  Failed(String)
+  SkippedLock
+  SkippedConcurrent
+  SkippedStopping
+}
+
+pub struct CronLockGuard {
+  // private fields
+}
+pub fn CronLockGuard::CronLockGuard(async () -> Unit) -> Self
+pub async fn CronLockGuard::release(Self) -> Unit
+
+pub struct CronRunner {
+  // private fields
+}
+pub fn CronRunner::CronRunner(name? : String, clock? : &@runtime.Clock, max_concurrent_jobs? : Int32, shutdown_drain_ms? : Int32, on_acquire_lock? : async (CronJobContext) -> CronLockGuard?, on_job_start? : async (CronJobContext) -> Unit, on_job_finish? : async (CronJobFinishEvent) -> Unit) -> Self
+pub fn CronRunner::get_job(Self, StringView) -> CronJobInfo?
+pub fn CronRunner::in_flight_count(Self) -> Int32
+pub fn CronRunner::is_stopped(Self) -> Bool
+pub fn CronRunner::lifecycle_name(Self) -> String
+pub fn CronRunner::list_jobs(Self) -> Array[CronJobInfo]
+pub fn CronRunner::max_concurrent_jobs(Self) -> Int32
+pub fn CronRunner::notify_schedule_changed(Self) -> Unit
+pub async fn CronRunner::on_start(Self) -> Unit
+pub async fn CronRunner::on_stop(Self) -> Unit
+pub fn CronRunner::pause_job(Self, StringView) -> Bool
+pub fn CronRunner::register(Self, CronJobSpec) -> Self
+pub fn CronRunner::remove_job(Self, StringView) -> Bool
+pub fn CronRunner::resume_job(Self, StringView) -> Bool
+pub async fn CronRunner::run_background(Self) -> Unit
+pub fn CronRunner::schedule(Self, id~ : String, name? : String, cron~ : StringView, tz_offset_mins? : Int32, paused? : Bool, disallow_concurrent? : Bool, async (CronJobContext) -> Unit) -> Self raise QueueError
+pub async fn CronRunner::trigger_now(Self, StringView) -> CronJobStatus raise QueueError
+pub fn CronRunner::upsert_job(Self, CronJobSpec) -> Unit
+pub impl @runtime.Lifecycle for CronRunner
 
 #derive(Eq, @debug.Debug)
 pub(all) struct CronTime {
@@ -67,6 +158,13 @@ pub(all) struct CronTime {
   day_of_month : Int32
   month : Int32
   day_of_week : Int32
+}
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum CronTriggerKind {
+  Scheduled
+  Manual
 }
 
 #derive(Eq, @debug.Debug)
