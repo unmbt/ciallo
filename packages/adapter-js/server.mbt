@@ -698,11 +698,7 @@ pub async fn JsHttpServer::close(
 pub(all) struct JsServeOptions {
   host : String
   port : Int32
-  trust_proxy : Bool
-  proxy_header_strategy : ProxyHeaderStrategy
-  trusted_proxy_cidrs : Array[String]
-  trusted_proxy_hops : Int32
-  real_ip_header : String?
+  proxy : TrustProxyOptions
   install_signal_handlers : Bool
   shutdown_timeout_ms : Int32
 }
@@ -711,25 +707,11 @@ pub(all) struct JsServeOptions {
 pub fn JsServeOptions::JsServeOptions(
   host~ : String = "127.0.0.1",
   port~ : Int32 = 8080,
-  trust_proxy~ : Bool = false,
-  proxy_header_strategy~ : ProxyHeaderStrategy = ProxyHeaderStrategy::XForwardedOnly,
-  trusted_proxy_cidrs~ : Array[String] = [],
-  trusted_proxy_hops~ : Int32 = 1,
-  real_ip_header? : String,
+  proxy~ : TrustProxyOptions = TrustProxyOptions::TrustProxyOptions(),
   install_signal_handlers~ : Bool = false,
   shutdown_timeout_ms~ : Int32 = 5000,
 ) -> JsServeOptions {
-  {
-    host,
-    port,
-    trust_proxy,
-    proxy_header_strategy,
-    trusted_proxy_cidrs,
-    trusted_proxy_hops,
-    real_ip_header,
-    install_signal_handlers,
-    shutdown_timeout_ms,
-  }
+  { host, port, proxy, install_signal_handlers, shutdown_timeout_ms, }
 }
 
 ///|
@@ -738,55 +720,10 @@ pub fn JsServeOptions::JsServeOptions(
 /// keeping Cloudflare Workers bundles completely free of static `node:*` imports.
 pub async fn serve(
   app : @core.App,
-  host~ : String = "127.0.0.1",
-  port~ : Int32 = 8080,
+  options~ : JsServeOptions = JsServeOptions::JsServeOptions(),
   env_mapper? : (JsEnv) -> @runtime.Env,
   on_listen? : (Int32) -> Unit,
-  trust_proxy~ : Bool = false,
-  proxy_header_strategy~ : ProxyHeaderStrategy = ProxyHeaderStrategy::XForwardedOnly,
-  trusted_proxy_cidrs~ : Array[String] = [],
-  trusted_proxy_hops~ : Int32 = 1,
-  real_ip_header? : String,
-  install_signal_handlers~ : Bool = false,
-  shutdown_timeout_ms~ : Int32 = 5000,
-  options? : JsServeOptions,
 ) -> JsHttpServer {
-  let eff_host = match options {
-    Some(o) => o.host
-    None => host
-  }
-  let eff_port = match options {
-    Some(o) => o.port
-    None => port
-  }
-  let eff_trust_proxy = match options {
-    Some(o) => o.trust_proxy
-    None => trust_proxy
-  }
-  let eff_proxy_strategy = match options {
-    Some(o) => o.proxy_header_strategy
-    None => proxy_header_strategy
-  }
-  let eff_trusted_cidrs = match options {
-    Some(o) => o.trusted_proxy_cidrs
-    None => trusted_proxy_cidrs
-  }
-  let eff_trusted_hops = match options {
-    Some(o) => o.trusted_proxy_hops
-    None => trusted_proxy_hops
-  }
-  let eff_real_ip_header = match options {
-    Some(o) => o.real_ip_header
-    None => real_ip_header
-  }
-  let eff_signals = match options {
-    Some(o) => o.install_signal_handlers
-    None => install_signal_handlers
-  }
-  let eff_shutdown_ms = match options {
-    Some(o) => o.shutdown_timeout_ms
-    None => shutdown_timeout_ms
-  }
   ignore(app.freeze())
   app.start_lifecycles()
   let bg_stopped = Ref(false)
@@ -816,16 +753,8 @@ pub async fn serve(
       app.stop_lifecycles()
     })
   }
-  let handler = to_fetch_handler(
-    app,
-    env_mapper?,
-    trust_proxy=eff_trust_proxy,
-    proxy_header_strategy=eff_proxy_strategy,
-    trusted_proxy_cidrs=eff_trusted_cidrs,
-    trusted_proxy_hops=eff_trusted_hops,
-    real_ip_header?=eff_real_ip_header,
-  )
-  let handle = js_start_http_server(eff_host, eff_port, handler).wait()
+  let handler = to_fetch_handler(app, env_mapper?, proxy=options.proxy)
+  let handle = js_start_http_server(options.host, options.port, handler).wait()
   let actual_port = js_server_port(handle)
   let srv : JsHttpServer = {
     handle,
@@ -836,10 +765,10 @@ pub async fn serve(
     stop_bg,
     bg_done,
   }
-  if eff_signals {
+  if options.install_signal_handlers {
     srv.unregister_signals = js_install_signal_handlers(() => {
       @js_async.Promise::from_async(() => {
-        srv.close(shutdown_timeout_ms=eff_shutdown_ms)
+        srv.close(shutdown_timeout_ms=options.shutdown_timeout_ms)
       })
     })
   }

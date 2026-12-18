@@ -587,11 +587,7 @@ fn extract_js_client_ip(
 pub fn to_fetch_handler(
   app : @core.App,
   env_mapper? : (JsEnv) -> @runtime.Env,
-  trust_proxy~ : Bool = false,
-  proxy_header_strategy~ : ProxyHeaderStrategy = ProxyHeaderStrategy::XForwardedOnly,
-  trusted_proxy_cidrs~ : Array[String] = [],
-  trusted_proxy_hops~ : Int32 = 1,
-  real_ip_header? : String,
+  proxy~ : TrustProxyOptions = TrustProxyOptions::TrustProxyOptions(),
 ) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse] {
   ignore(app.freeze())
   (js_req, js_env, js_ctx) => {
@@ -638,15 +634,19 @@ pub fn to_fetch_handler(
       let client_ip = extract_js_client_ip(
         web_req.headers,
         socket_ip,
-        trust_proxy,
-        proxy_header_strategy,
-        trusted_proxy_cidrs,
-        trusted_proxy_hops,
-        real_ip_header,
+        proxy.enabled,
+        proxy.strategy,
+        proxy.trusted_cidrs,
+        proxy.trusted_hops,
+        proxy.real_ip_header,
       )
       let web_req = apply_js_trusted_proxy_url(
-        web_req, socket_ip, trust_proxy, proxy_header_strategy, trusted_proxy_cidrs,
-        trusted_proxy_hops,
+        web_req,
+        socket_ip,
+        proxy.enabled,
+        proxy.strategy,
+        proxy.trusted_cidrs,
+        proxy.trusted_hops,
       )
       let ws_slot = @runtime.WsUpgradeSlot::WsUpgradeSlot()
       let env_with_ws = base_env.with_binding(

@@ -74,7 +74,9 @@ async test "Native server: UTF-8 Content-Length, multi-value Cookie + CRLF rejec
           host="127.0.0.1",
           port=0,
           install_signal_handlers=false,
-          trust_proxy=true,
+          proxy=@ciallo_native.TrustProxyOptions::TrustProxyOptions(
+            enabled=true,
+          ),
           shutdown_timeout_ms=1000,
         ),
         on_listen=p => {
@@ -353,8 +355,10 @@ async test "Native server: trust_proxy extracts real client IP and 204/HEAD obey
           port=0,
           install_signal_handlers=false,
           shutdown_timeout_ms=500,
-          trust_proxy=true,
-          proxy_header_strategy=@ciallo_native.ProxyHeaderStrategy::ForwardedThenXForwarded,
+          proxy=@ciallo_native.TrustProxyOptions::TrustProxyOptions(
+            enabled=true,
+            strategy=@ciallo_native.ProxyHeaderStrategy::ForwardedThenXForwarded,
+          ),
         ),
         on_listen=p => {
           port_ref.val = p
@@ -575,9 +579,11 @@ async test "Native server: sem.acquire before accept, header_timeout_ms / keep_a
           port=0,
           install_signal_handlers=false,
           shutdown_timeout_ms=300,
-          trust_proxy=true,
-          trusted_proxy_hops=2,
-          real_ip_header="cf-connecting-ip",
+          proxy=@ciallo_native.TrustProxyOptions::TrustProxyOptions(
+            enabled=true,
+            trusted_hops=2,
+            real_ip_header="cf-connecting-ip",
+          ),
         ),
         on_listen=p => {
           port_ref.val = p
@@ -637,10 +643,12 @@ async test "Native server: sem.acquire before accept, header_timeout_ms / keep_a
           port=0,
           install_signal_handlers=false,
           shutdown_timeout_ms=300,
-          trust_proxy=true,
-          proxy_header_strategy=@ciallo_native.ProxyHeaderStrategy::ForwardedOnly,
-          trusted_proxy_cidrs=["127.0.0.0/8"],
-          trusted_proxy_hops=2,
+          proxy=@ciallo_native.TrustProxyOptions::TrustProxyOptions(
+            enabled=true,
+            strategy=@ciallo_native.ProxyHeaderStrategy::ForwardedOnly,
+            trusted_cidrs=["127.0.0.0/8"],
+            trusted_hops=2,
+          ),
         ),
         on_listen=p => {
           port_ref.val = p
@@ -708,8 +716,10 @@ async test "Native server: sem.acquire before accept, header_timeout_ms / keep_a
           max_url_bytes=64,
           max_header_bytes=256,
           shutdown_timeout_ms=300,
-          trust_proxy=true,
-          trusted_proxy_cidrs=["10.0.0.0/8"],
+          proxy=@ciallo_native.TrustProxyOptions::TrustProxyOptions(
+            enabled=true,
+            trusted_cidrs=["10.0.0.0/8"],
+          ),
         ),
         on_listen=p => {
           port_ref.val = p

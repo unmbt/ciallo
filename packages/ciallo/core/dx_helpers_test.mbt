@@ -340,3 +340,207 @@ async test "require_key_guard enforces ContextKey presence with declared missing
   assert_eq(r_prov.status, 200)
   assert_eq(r_prov.body.read_all_text(), "ready")
 }
+
+///|
+async test "App *_no_content routes return 204, validate Req body, and emit Empty OpenAPI responses" {
+  let seen : Array[String] = []
+  let app = @core.App::App()
+    .post_no_content(
+      "/items",
+      options=@core.RouteOptions::RouteOptions(operation_id="createItemEmpty"),
+      (_ctx, req : CreateUserReq) => seen.push("post:\{req.name}"),
+    )
+    .put_no_content(
+      "/items/:id",
+      options=@core.RouteOptions::RouteOptions(operation_id="replaceItemEmpty"),
+      (_ctx, req : CreateUserReq) => seen.push("put:\{req.name}"),
+    )
+    .patch_no_content(
+      "/items/:id",
+      options=@core.RouteOptions::RouteOptions(operation_id="patchItemEmpty"),
+      (_ctx, req : CreateUserReq) => seen.push("patch:\{req.name}"),
+    )
+    .post_no_content_unit(
+      "/items/flush",
+      options=@core.RouteOptions::RouteOptions(operation_id="flushItems"),
+      _ctx => seen.push("flush"),
+    )
+    .delete_no_content(
+      "/items/:id",
+      options=@core.RouteOptions::RouteOptions(operation_id="deleteItemEmpty"),
+      ctx => {
+        let id = ctx.require_param("id")
+        seen.push("delete:\{id}")
+      },
+    )
+
+  let json_hdrs = @http.Headers::Headers(entries=[
+    ("content-type", "application/json"),
+  ])
+  let r_post = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/items",
+      headers=json_hdrs,
+      body=@http.Body::Text("{\"name\":\"alice\"}"),
+    ),
+  )
+  assert_eq(r_post.status, 204)
+  assert_eq(r_post.body.read_all_text(), "")
+
+  let r_put = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Put,
+      url="http://localhost/items/7",
+      headers=json_hdrs,
+      body=@http.Body::Text("{\"name\":\"bob\"}"),
+    ),
+  )
+  assert_eq(r_put.status, 204)
+
+  let r_patch = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Patch,
+      url="http://localhost/items/7",
+      headers=json_hdrs,
+      body=@http.Body::Text("{\"name\":\"carol\"}"),
+    ),
+  )
+  assert_eq(r_patch.status, 204)
+
+  let r_flush = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/items/flush",
+    ),
+  )
+  assert_eq(r_flush.status, 204)
+
+  let r_del = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Delete,
+      url="http://localhost/items/7",
+    ),
+  )
+  assert_eq(r_del.status, 204)
+  assert_eq(seen, ["post:alice", "put:bob", "patch:carol", "flush", "delete:7"])
+
+  // Schema validation still fires on invalid typed body (min_len=2)
+  let r_bad = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Post,
+      url="http://localhost/items",
+      headers=json_hdrs,
+      body=@http.Body::Text("{\"name\":\"x\"}"),
+    ),
+  )
+  assert_eq(r_bad.status, 422)
+
+  // OpenAPI document emits 204 without response content and exports requestBody only for body routes
+  let doc = app.openapi_document(
+    @openapi.OpenApiInfo::OpenApiInfo(title="NoContent", version="1.0.0"),
+  )
+  let spec_json = doc.to_json()
+  let spec = spec_json.stringify()
+  assert_true(spec.contains("\"createItemEmpty\""))
+  assert_true(spec.contains("\"204\""))
+  assert_true(spec.contains("core_test.CreateUserReq"))
+  assert_false(spec.contains("\"ciallo.NoContent\""))
+  guard spec_json is Object(root) else { fail("expected root object") }
+  guard root.get("paths") is Some(Object(paths)) else { fail("expected paths") }
+  guard paths.get("/items") is Some(Object(items_path)) else {
+    fail("expected /items")
+  }
+  guard items_path.get("post") is Some(Object(post_op)) else {
+    fail("expected post /items")
+  }
+  assert_true(post_op.get("requestBody") is Some(_))
+  guard post_op.get("responses") is Some(Object(post_resps)) else {
+    fail("expected post responses")
+  }
+  guard post_resps.get("204") is Some(Object(r204)) else {
+    fail("expected 204 response")
+  }
+  assert_true(r204.get("content") is None)
+  guard paths.get("/items/flush") is Some(Object(flush_path)) else {
+    fail("expected /items/flush")
+  }
+  guard flush_path.get("post") is Some(Object(flush_op)) else {
+    fail("expected post /items/flush")
+  }
+  assert_true(flush_op.get("requestBody") is None)
+}
+
+///|
+async test "App::guard_group merges deduplicated tags, App::configure chains, and Context::client_ip reads remote_addr_key" {
+  let mount_extra = (a : @core.App) => {
+    ignore(
+      a.get("/ip", ctx => ctx.text_response(ctx.client_ip().unwrap_or("none"))),
+    )
+  }
+  let app = @core.App::App()
+    .guard_group(prefix="/api", tags=["API", "System"], api => {
+      ignore(
+        api
+        .get(
+          "/users",
+          options=@core.RouteOptions::RouteOptions(operation_id="listUsers", tags=[
+            "System", "Users",
+          ]),
+          ctx => ctx.text_response("ok"),
+        )
+        .guard_group(prefix="/v2", tags=["V2", "API"], v2 => {
+          ignore(
+            v2.get(
+              "/roles",
+              options=@core.RouteOptions::RouteOptions(
+                operation_id="listRoles",
+                tags=["Roles"],
+              ),
+              ctx => ctx.text_response("ok"),
+            ),
+          )
+        }),
+      )
+    })
+    .configure(mount_extra)
+
+  // Verify Context::client_ip() absent vs present
+  let r_none = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="http://localhost/ip"),
+  )
+  assert_eq(r_none.body.read_all_text(), "none")
+
+  let env = @runtime.Env::Env().with_binding(
+    @core.remote_addr_key, "203.0.113.42",
+  )
+  let r_ip = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="http://localhost/ip"),
+    env~,
+  )
+  assert_eq(r_ip.body.read_all_text(), "203.0.113.42")
+
+  // Verify deduplicated OpenAPI tags preserving outer-to-inner order
+  let doc = app.openapi_document(
+    @openapi.OpenApiInfo::OpenApiInfo(title="Tags", version="1.0.0"),
+  )
+  let spec_json = doc.to_json()
+  guard spec_json is Object(root) else { fail("expected root object") }
+  guard root.get("paths") is Some(Object(paths)) else { fail("expected paths") }
+  guard paths.get("/api/users") is Some(Object(u_path)) else {
+    fail("expected /api/users")
+  }
+  guard u_path.get("get") is Some(Object(u_op)) else { fail("expected get") }
+  assert_eq(
+    u_op.get("tags").unwrap().stringify(),
+    "[\"API\",\"System\",\"Users\"]",
+  )
+  guard paths.get("/api/v2/roles") is Some(Object(r_path)) else {
+    fail("expected /api/v2/roles")
+  }
+  guard r_path.get("get") is Some(Object(r_op)) else { fail("expected get") }
+  assert_eq(
+    r_op.get("tags").unwrap().stringify(),
+    "[\"API\",\"System\",\"V2\",\"Roles\"]",
+  )
+}

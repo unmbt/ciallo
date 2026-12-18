@@ -3,7 +3,7 @@
 > **版本归属**：归入 **`v0.5` 统一发版轨道**（`v0.5` 尚未发包，本计划作为 `v0.5` Round 4 合入，随 `v0.5.0` 一并发布，不单开 `v0.6`）  
 > **基线状态**：承接 `v0.5` Round 1–3（`ADR-001` ~ `ADR-025`，34 个公开 MoonBit 模块 + `js/` 伴生 pnpm 工作区；Round 3 `TASK-01` ~ `TASK-12` 已于 `0a90590` 验收完成）  
 > **驱动场景**：基于下游 `unmbt/ciallo-admin` 与企业级参照工程 `demo` 的架构、安全、规范与 DX 实证复盘，集中上收下游被迫手写的通用垫片，修复已暴露的封装/去重缺陷，并补齐 ORM、`ciallo-cli` 与 Eden TS 的体验短板。  
-> **当前状态**：`In Progress`（Wave 1 已完成验收，Wave 2–5 待推进；涉及公共 API 或跨模块契约变更须先同步 `docs/spec/` 与对应 ADR）
+> **当前状态**：`In Progress`（Wave 1、Wave 2 已完成验收，Wave 3–5 待推进；涉及公共 API 或跨模块契约变更须先同步 `docs/spec/` 与对应 ADR）
 
 ---
 
@@ -114,7 +114,7 @@
 
 ### Wave 2：Web 核心路由 DX、安全原语与跨端配置
 
-#### - [ ] `TASK-05` [P1] `ciallo/core`：204 无响应体强类型路由、`guard_group` `tags?` 与 `Context::client_ip()`
+#### - [x] `TASK-05` [P1] `ciallo/core`：204 无响应体强类型路由、`guard_group` `tags?` 与 `Context::client_ip()`
 - **定位**：`packages/ciallo/core/`
 - **现状痛点**：14 条 204 路由被迫写非类型化 `api.post/put/delete` + `ctx.json_as()` + 手动 `body_schema` + `response_kind=Empty`，极易与 OpenAPI 漂移；`guard_group` 缺 `tags?`；`remote_addr_key` 缺便捷方法。
 - **接口与设计**：
@@ -123,7 +123,7 @@
   3. `Context::client_ip(self : Context) -> String?` 读取 `remote_addr_key`。
 - **验收标准**：OpenAPI 生成快照验证 `204` 无响应体、`body_schema` 自动导出、`guard_group` `tags` 继承；`client_ip()` 在有无 `remote_addr_key` 时行为正确。
 
-#### - [ ] `TASK-06` [P1] `kit-security`：`hash_password_auto` 与通用 JSON/Query 脱敏器
+#### - [x] `TASK-06` [P1] `kit-security`：`hash_password_auto` 与通用 JSON/Query 脱敏器
 - **定位**：`packages/kit-security/`
 - **现状痛点**：`Argon2idHasher::hash_password` 强制调用方传 `salt~`；下游 `sanitize.mbt` 重复实现 JSON/Query 脱敏且按 UTF-16 切片截断可能劈开代理对。
 - **接口与设计**：
@@ -131,14 +131,14 @@
   2. 提供可配置 `JsonSanitizer` / `sanitize_json_value` / `sanitize_json_text` / `sanitize_query_string`：默认复用 `mask_phone`/`mask_email`/`mask_id_card`/`mask_bank_card`/`mask_name` 与全量遮蔽键白名单（`password`/`secret`/`token`/`authorization`/`cookie`/`apikey`/`credential` 等），并按 Unicode 标量值（码点）安全截断，统一替代各处自研脱敏。
 - **验收标准**：`hash_password_auto` 两次哈希结果不同且均可 `verify_password`；脱敏器覆盖嵌套对象、深度上限、emoji/生僻字截断边界与非 JSON 文本兜底。
 
-#### - [ ] `TASK-07` [P1] 跨目标环境与 `.env` 文件读取辅助
+#### - [x] `TASK-07` [P1] 跨目标环境与 `.env` 文件读取辅助
 - **定位**：`packages/adapter-native/`、`packages/adapter-js/`（或 `packages/kit-config` 平台子包）
 - **现状痛点**：每个 Node.js/Bun 后端入口都手写 35 行 `extern "js"` `js_read_env_pairs` / `js_read_dotenv_file`。
 - **接口与设计**：
   - 保持 `kit-config` 纯核四目标零 I/O，在 `adapter-native` 与 `adapter-js`（或 `kit-config/io` `-all+native+js`）提供对称 API：`read_process_env() -> Map[String, String]` 与 `read_optional_text_file(path : StringView) -> String?`（JS 侧使用动态 `import("node:fs/promises")`，不污染 CF Workers 静态打包，且在文件不存在时返回 `None`，其它 I/O 错误可显式区分）。
 - **验收标准**：Native、Node.js、Bun 单测通过；CF Workers `wrangler`/ESM 构建不被 `node:fs` 阻断。
 
-#### - [ ] `TASK-08` [P1] 跨适配器 `serve` 签名统一、`TrustProxyOptions` 与 `App` 注册 ergonomics
+#### - [x] `TASK-08` [P1] 跨适配器 `serve` 签名统一、`TrustProxyOptions` 与 `App` 注册 ergonomics
 - **定位**：`packages/ciallo/core/`、`packages/adapter-native/`、`packages/adapter-js/`（按需新增 `docs/decisions/026-adapter-serve-options-and-trust-proxy.md`）
 - **现状痛点**：
   - `@ciallo_native.serve(app, options=...) -> Unit` 与 `@ciallo_js.serve(app, host?, port?, ..., options?) -> JsHttpServer` 风格分裂。

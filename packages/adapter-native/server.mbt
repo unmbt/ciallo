@@ -21,17 +21,10 @@ pub(all) struct NativeServerOptions {
   /// 单条 WebSocket 消息最大字节数（默认 16 MiB）
   max_ws_message_bytes : Int64
   shutdown_timeout_ms : Int32
-  /// URL 补全优先级：public_origin > (trust_proxy=true 时按 proxy_header_strategy 解析代理头) > 校验后的 Host 头 > http://{listen_addr}
+  /// URL 补全优先级：public_origin > (proxy.enabled=true 时按 proxy.strategy 解析代理头) > 校验后的 Host 头 > http://{listen_addr}
   public_origin : String?
-  trust_proxy : Bool
-  /// 代理头解析策略（默认 XForwardedOnly，防止 Nginx/ALB 场景被未剥离的 Forwarded 伪造）
-  proxy_header_strategy : ProxyHeaderStrategy
-  /// 可信反向代理对端 CIDR/IP 列表（为空时兼容旧行为；非空时仅当直连 socket_ip 命中列表才信任代理头）
-  trusted_proxy_cidrs : Array[String]
-  /// 可信反向代理跳数（默认 1：从右向左跳过 trusted_proxy_hops - 1 个受控代理，防客户端伪造 X-Forwarded-For 首跳）
-  trusted_proxy_hops : Int32
-  /// 边缘平台最高优先级真实客户端 IP 头名（如 "cf-connecting-ip"、"fly-client-ip"、"x-real-ip"）
-  real_ip_header : String?
+  /// 反向代理信任配置（与 `ciallo-js` 共享 `TrustProxyOptions`）
+  proxy : TrustProxyOptions
 }
 
 ///|
@@ -50,11 +43,7 @@ pub fn NativeServerOptions::NativeServerOptions(
   max_ws_message_bytes~ : Int64 = 16_777_216L,
   shutdown_timeout_ms~ : Int32 = 5000,
   public_origin? : String,
-  trust_proxy~ : Bool = false,
-  proxy_header_strategy~ : ProxyHeaderStrategy = ProxyHeaderStrategy::XForwardedOnly,
-  trusted_proxy_cidrs~ : Array[String] = [],
-  trusted_proxy_hops~ : Int32 = 1,
-  real_ip_header? : String,
+  proxy~ : TrustProxyOptions = TrustProxyOptions::TrustProxyOptions(),
 ) -> NativeServerOptions {
   {
     host,
@@ -71,11 +60,7 @@ pub fn NativeServerOptions::NativeServerOptions(
     max_ws_message_bytes,
     shutdown_timeout_ms,
     public_origin,
-    trust_proxy,
-    proxy_header_strategy,
-    trusted_proxy_cidrs,
-    trusted_proxy_hops,
-    real_ip_header,
+    proxy,
   }
 }
 
@@ -263,14 +248,14 @@ fn build_full_url(
     Some(o) => strip_trailing_slash(o)
     None => {
       let mut resolved : String? = None
-      if options.trust_proxy &&
+      if options.proxy.enabled &&
         peer_is_trusted_proxy &&
-        options.trusted_proxy_hops > 0 {
-        let allow_forwarded = match options.proxy_header_strategy {
+        options.proxy.trusted_hops > 0 {
+        let allow_forwarded = match options.proxy.strategy {
           ForwardedOnly | ForwardedThenXForwarded => true
           _ => false
         }
-        let allow_x_forwarded = match options.proxy_header_strategy {
+        let allow_x_forwarded = match options.proxy.strategy {
           XForwardedOnly | ForwardedThenXForwarded => true
           _ => false
         }
@@ -279,7 +264,7 @@ fn build_full_url(
             Some(fwd) => {
               let (p, h) = parse_forwarded_proto_host(
                 fwd,
-                options.trusted_proxy_hops,
+                options.proxy.trusted_hops,
               )
               match h {
                 Some(host) => {
@@ -315,7 +300,7 @@ fn build_full_url(
               } else {
                 let proto_idx = pick_trusted_hop_index(
                   proto_hops.length(),
-                  options.trusted_proxy_hops,
+                  options.proxy.trusted_hops,
                 )
                 if proto_hops[proto_idx].to_lower() == "https" {
                   "https"
@@ -332,7 +317,7 @@ fn build_full_url(
               if !host_hops.is_empty() {
                 let host_idx = pick_trusted_hop_index(
                   host_hops.length(),
-                  options.trusted_proxy_hops,
+                  options.proxy.trusted_hops,
                 )
                 let host_candidate = host_hops[host_idx]
                 if is_valid_host_header(host_candidate) {
@@ -484,9 +469,9 @@ fn extract_client_ip(
   options : NativeServerOptions,
   peer_is_trusted_proxy : Bool,
 ) -> String {
-  if options.trust_proxy && peer_is_trusted_proxy {
+  if options.proxy.enabled && peer_is_trusted_proxy {
     // 1. Highest priority: explicit edge/proxy real IP header (e.g. CF-Connecting-IP / Fly-Client-IP / X-Real-IP)
-    match options.real_ip_header {
+    match options.proxy.real_ip_header {
       Some(hdr_name) if !hdr_name.trim().is_empty() =>
         match headers.get(hdr_name.trim()) {
           Some(raw_ip) =>
@@ -498,12 +483,12 @@ fn extract_client_ip(
         }
       _ => ()
     }
-    if options.trusted_proxy_hops > 0 {
-      let allow_forwarded = match options.proxy_header_strategy {
+    if options.proxy.trusted_hops > 0 {
+      let allow_forwarded = match options.proxy.strategy {
         ForwardedOnly | ForwardedThenXForwarded => true
         _ => false
       }
-      let allow_x_forwarded = match options.proxy_header_strategy {
+      let allow_x_forwarded = match options.proxy.strategy {
         XForwardedOnly | ForwardedThenXForwarded => true
         _ => false
       }
@@ -517,7 +502,7 @@ fn extract_client_ip(
             if !hops.is_empty() {
               let idx = pick_trusted_hop_index(
                 hops.length(),
-                options.trusted_proxy_hops,
+                options.proxy.trusted_hops,
               )
               for part in split_quoted_delim(hops[idx], ';') {
                 match part.find("=") {
@@ -550,7 +535,7 @@ fn extract_client_ip(
             if !hops.is_empty() {
               let idx = pick_trusted_hop_index(
                 hops.length(),
-                options.trusted_proxy_hops,
+                options.proxy.trusted_hops,
               )
               match normalize_forwarded_for_value(hops[idx]) {
                 Some(ip) => return ip
@@ -671,7 +656,7 @@ async fn handle_single_request(
   )
   let peer_is_trusted_proxy = is_trusted_proxy_peer(
     socket_ip,
-    options.trusted_proxy_cidrs,
+    options.proxy.trusted_cidrs,
   )
   let full_url = build_full_url(
     req_hdr.path,

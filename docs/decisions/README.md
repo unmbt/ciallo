@@ -29,3 +29,4 @@ ADR 文件记录影响多个模块或开发阶段的关键架构决策。修改�
 | [ADR-023](023-stateful-token-session-and-enterprise-guards.md) | `v0.5` Round 3 Wave 3：有状态 Token 会话、细粒度权限/二级安全守卫与企业安全原语（`AeadKeyRing` / 脱敏 / CORS 增强） | Accepted |
 | [ADR-024](024-cron-runner-and-distributed-lock.md) | `v0.5` Round 3 Wave 4：分布式锁原语（`RedisLock` / `RedisKvStore`）与常驻 Cron 调度运行时（`CronRunner`） | Accepted |
 | [ADR-025](025-streaming-blob-and-http-proxy-runtime.md) | `v0.5` Round 3 Wave 5：流式对象存储（S3 / Range / `BlobRegistry`）与双端流式 HTTP 代理运行时（`HttpClient` / `WeightedCache` / `InflateStreamDecoder`） | Accepted |
+| [ADR-026](026-adapter-serve-options-and-trust-proxy.md) | `v0.5` Round 4 Wave 2：跨适配器 `TrustProxyOptions`、`serve` 签名收口、`App` 注册约定与跨端环境/文件读取 | Accepted |

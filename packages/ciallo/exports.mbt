@@ -107,6 +107,8 @@ pub using @core {
   type HttpError,
   type ProblemDetails,
   remote_addr_key,
+  type ProxyHeaderStrategy,
+  type TrustProxyOptions,
   type Scope,
   type PluginMeta,
   type LifecyclePhase,

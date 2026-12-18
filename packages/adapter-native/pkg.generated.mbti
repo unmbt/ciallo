@@ -12,6 +12,10 @@ import {
 // Values
 pub fn native_http_client(timeout_ms? : Int32, max_response_bytes? : Int64, max_redirects? : Int32, max_idle_per_origin? : Int32, idle_timeout_ms? : Int64) -> NativeHttpClient
 
+pub async fn read_optional_text_file(StringView) -> String? raise @runtime.RuntimeError
+
+pub fn read_process_env() -> Map[String, String]
+
 pub async fn serve(@core.App, options? : NativeServerOptions, env? : @runtime.Env, on_listen? : (Int32) -> Unit) -> Unit
 
 pub async fn serve_with_ws(@core.App, ws_routes~ : Map[String, async (NativeWsConn) -> Unit], options? : NativeServerOptions, env? : @runtime.Env, on_listen? : (Int32) -> Unit) -> Unit
@@ -41,13 +45,9 @@ pub(all) struct NativeServerOptions {
   max_ws_message_bytes : Int64
   shutdown_timeout_ms : Int32
   public_origin : String?
-  trust_proxy : Bool
-  proxy_header_strategy : ProxyHeaderStrategy
-  trusted_proxy_cidrs : Array[String]
-  trusted_proxy_hops : Int32
-  real_ip_header : String?
+  proxy : @core.TrustProxyOptions
 }
-pub fn NativeServerOptions::NativeServerOptions(host? : String, port? : Int32, max_connections? : Int32, reuse_addr? : Bool, install_signal_handlers? : Bool, request_timeout_ms? : Int32, keep_alive_timeout_ms? : Int32, header_timeout_ms? : Int32, body_read_timeout_ms? : Int32, max_url_bytes? : Int32, max_header_bytes? : Int32, max_ws_message_bytes? : Int64, shutdown_timeout_ms? : Int32, public_origin? : String, trust_proxy? : Bool, proxy_header_strategy? : ProxyHeaderStrategy, trusted_proxy_cidrs? : Array[String], trusted_proxy_hops? : Int32, real_ip_header? : String) -> Self
+pub fn NativeServerOptions::NativeServerOptions(host? : String, port? : Int32, max_connections? : Int32, reuse_addr? : Bool, install_signal_handlers? : Bool, request_timeout_ms? : Int32, keep_alive_timeout_ms? : Int32, header_timeout_ms? : Int32, body_read_timeout_ms? : Int32, max_url_bytes? : Int32, max_header_bytes? : Int32, max_ws_message_bytes? : Int64, shutdown_timeout_ms? : Int32, public_origin? : String, proxy? : @core.TrustProxyOptions) -> Self
 
 pub struct NativeWsConn {
   conn : @websocket.Conn
@@ -58,15 +58,11 @@ pub async fn NativeWsConn::recv(Self) -> @http.WsMessage? raise @http.WsError
 pub async fn NativeWsConn::send(Self, @http.WsMessage) -> Unit raise @http.WsError
 pub impl @runtime.WsPeer for NativeWsConn
 
-#non_exhaustive
-#derive(Eq, @debug.Debug)
-pub(all) enum ProxyHeaderStrategy {
-  XForwardedOnly
-  ForwardedOnly
-  ForwardedThenXForwarded
-}
-
 // Type aliases
 pub type NativeWsHandler = async (NativeWsConn) -> Unit
+
+pub using @core {type ProxyHeaderStrategy}
+
+pub using @core {type TrustProxyOptions}
 
 // Traits

@@ -962,6 +962,13 @@ pub fn Context::clock(self : Context) -> &@runtime.Clock {
 }
 
 ///|
+/// Returns the resolved client IP address bound to `remote_addr_key` by the runtime adapter,
+/// or `None` when not present.
+pub fn Context::client_ip(self : Context) -> String? {
+  self.get(remote_addr_key)
+}
+
+///|
 /// Applies Track 2 normalization and/or sparse FieldMask projection directly on the in-memory
 /// JSON AST during Stage 5 (`Handle`) so responses undergo at most one `.stringify()` with
 /// zero intermediate `@json.parse`. Outside Stage 5 (e.g. `OnError`, `MapResponse`), emits

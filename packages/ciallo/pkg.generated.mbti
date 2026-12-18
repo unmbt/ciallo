@@ -136,6 +136,8 @@ pub using @core {type PluginMeta}
 
 pub using @core {type ProblemDetails}
 
+pub using @core {type ProxyHeaderStrategy}
+
 pub using @http {type Request}
 
 pub using @openapi {type RequestBodySpec}
@@ -185,6 +187,8 @@ pub using @runtime {type TraceContext}
 pub using @core {type TraceEvent}
 
 pub using @core {type TraceSummary}
+
+pub using @core {type TrustProxyOptions}
 
 pub using @http {type TypedSseEvent}
 

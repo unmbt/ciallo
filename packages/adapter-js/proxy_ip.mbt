@@ -1,16 +1,5 @@
 ///|
-/// Strategy controlling which forwarding headers are trusted when `trust_proxy = true`.
-#non_exhaustive
-#derive(Debug, Eq)
-pub(all) enum ProxyHeaderStrategy {
-  /// Trust only `X-Forwarded-For` / `X-Forwarded-Proto` / `X-Forwarded-Host`
-  /// (safe behind Nginx/ALB/Cloudflare proxies that do not strip client-sent `Forwarded`).
-  XForwardedOnly
-  /// Trust only RFC 7239 `Forwarded` header.
-  ForwardedOnly
-  /// Trust `Forwarded` first, falling back to `X-Forwarded-*` if `Forwarded` is absent.
-  ForwardedThenXForwarded
-}
+pub using @core {type ProxyHeaderStrategy, type TrustProxyOptions}
 
 ///|
 fn parse_ipv4_u32_js(s : String) -> UInt32? {

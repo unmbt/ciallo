@@ -48,7 +48,10 @@ async test "App::ws upgrades over Node/Bun serve() with route params and auth gu
       }
     })
 
-  let srv = @ciallo_js.serve(app, host="127.0.0.1", port=0)
+  let srv = @ciallo_js.serve(
+    app,
+    options=@ciallo_js.JsServeOptions::JsServeOptions(host="127.0.0.1", port=0),
+  )
   defer @async.protect_from_cancel(() => srv.close())
 
   // 1. Unauthorized HTTP request blocked with 401
@@ -175,7 +178,10 @@ async test "Node/Bun WS upgrade preserves 101 & rejection headers/Set-Cookie and
     })
     .ws("/secure", (_ctx, peer) => ignore(peer.recv() catch { _ => None }))
 
-  let srv = @ciallo_js.serve(app, host="127.0.0.1", port=0)
+  let srv = @ciallo_js.serve(
+    app,
+    options=@ciallo_js.JsServeOptions::JsServeOptions(host="127.0.0.1", port=0),
+  )
   defer @async.protect_from_cancel(() => srv.close())
 
   // 1. Rejected upgrade preserves WWW-Authenticate and Retry-After headers

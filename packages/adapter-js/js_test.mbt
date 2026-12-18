@@ -183,9 +183,11 @@ async test "JS serve() runs real loopback HTTP & SSE server on Node.js / Bun wit
     })
 
   let listened_port = Ref(0)
-  let srv = @ciallo_js.serve(app, host="127.0.0.1", port=0, on_listen=p => {
-    listened_port.val = p
-  })
+  let srv = @ciallo_js.serve(
+    app,
+    options=@ciallo_js.JsServeOptions::JsServeOptions(host="127.0.0.1", port=0),
+    on_listen=p => listened_port.val = p,
+  )
   assert_true(srv.port() > 0)
   assert_eq(srv.port(), listened_port.val)
   assert_eq(events, ["start"])
@@ -236,7 +238,14 @@ async test "JS serve() populates remote_addr_key (socket + trust_proxy) and drai
       @http.Response::text("scheduled")
     })
 
-  let srv = @ciallo_js.serve(app, host="127.0.0.1", port=0, trust_proxy=true)
+  let srv = @ciallo_js.serve(
+    app,
+    options=@ciallo_js.JsServeOptions::JsServeOptions(
+      host="127.0.0.1",
+      port=0,
+      proxy=@ciallo_js.TrustProxyOptions::TrustProxyOptions(enabled=true),
+    ),
+  )
   let base = "http://127.0.0.1:\{srv.port()}"
 
   // Direct loopback socket IP (no proxy header)
@@ -278,9 +287,11 @@ async test "JS serve() with JsServeOptions enforces trusted_proxy_hops=2 and rea
     options=@ciallo_js.JsServeOptions::JsServeOptions(
       host="127.0.0.1",
       port=0,
-      trust_proxy=true,
-      trusted_proxy_hops=2,
-      real_ip_header="x-real-ip",
+      proxy=@ciallo_js.TrustProxyOptions::TrustProxyOptions(
+        enabled=true,
+        trusted_hops=2,
+        real_ip_header="x-real-ip",
+      ),
     ),
   )
   let base = "http://127.0.0.1:\{srv.port()}"
@@ -309,9 +320,11 @@ async test "JS serve() with JsServeOptions enforces trusted_proxy_hops=2 and rea
     options=@ciallo_js.JsServeOptions::JsServeOptions(
       host="127.0.0.1",
       port=0,
-      trust_proxy=true,
-      trusted_proxy_hops=0,
-      real_ip_header="x-real-ip",
+      proxy=@ciallo_js.TrustProxyOptions::TrustProxyOptions(
+        enabled=true,
+        trusted_hops=0,
+        real_ip_header="x-real-ip",
+      ),
     ),
   )
   let base0 = "http://127.0.0.1:\{srv0.port()}"
@@ -360,7 +373,10 @@ async test "JS serve() runs Lifecycle::run_background() tasks and stops cleanly 
   let app = @core.App::App()
     .register_lifecycle(JsBgLifecycleProbe::{ ticks, })
     .get("/ok", ctx => ctx.text_response("ok"))
-  let srv = @ciallo_js.serve(app, host="127.0.0.1", port=0)
+  let srv = @ciallo_js.serve(
+    app,
+    options=@ciallo_js.JsServeOptions::JsServeOptions(host="127.0.0.1", port=0),
+  )
   @async.sleep(40)
   assert_true(ticks.val >= 1)
   srv.close(shutdown_timeout_ms=1000)
@@ -412,8 +428,9 @@ async test "ADAPT-03 & ADAPT-04: JS 204/304/HEAD null-body guard, signal abort p
     options=@ciallo_js.JsServeOptions::JsServeOptions(
       host="127.0.0.1",
       port=0,
-      trust_proxy=true,
-      trusted_proxy_cidrs=["127.0.0.0/8", "::1/128"],
+      proxy=@ciallo_js.TrustProxyOptions::TrustProxyOptions(enabled=true, trusted_cidrs=[
+        "127.0.0.0/8", "::1/128",
+      ]),
     ),
   )
   let base = "http://127.0.0.1:\{srv.port()}"

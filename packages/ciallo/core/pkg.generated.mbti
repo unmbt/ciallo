@@ -76,7 +76,9 @@ pub struct App {
   // private fields
 }
 pub fn App::App(prefix? : String, options? : AppOptions, clock? : &@runtime.Clock) -> Self
+pub fn App::configure(Self, (Self) -> Unit raise AppBuildError) -> Self raise AppBuildError
 pub fn App::delete(Self, StringView, options? : RouteOptions, async (Context) -> @http.Response) -> Self raise AppBuildError
+pub fn App::delete_no_content(Self, StringView, options? : RouteOptions, async (Context) -> Unit) -> Self raise AppBuildError
 pub fn[Resp : @json.ToJson + @schema.Schema] App::delete_typed(Self, StringView, status? : Int32, options? : RouteOptions, async (Context) -> Resp) -> Self raise AppBuildError
 #callsite(autofill(loc))
 pub fn App::fallback(Self, allow_override? : Bool, async (Context) -> @http.Response, loc~ : SourceLoc) -> Self raise AppBuildError
@@ -86,7 +88,7 @@ pub fn App::get(Self, StringView, options? : RouteOptions, async (Context) -> @h
 pub fn[Item : @json.ToJson + @schema.Schema] App::get_ndjson_typed(Self, StringView, options? : RouteOptions, async (Context) -> (async () -> Item?)) -> Self raise AppBuildError
 pub fn[Frame : @json.ToJson + @schema.Schema] App::get_sse_typed(Self, StringView, options? : RouteOptions, async (Context) -> (async () -> @http.TypedSseEvent[Frame]?)) -> Self raise AppBuildError
 pub fn[Resp : @json.ToJson + @schema.Schema] App::get_typed(Self, StringView, status? : Int32, options? : RouteOptions, async (Context) -> Resp) -> Self raise AppBuildError
-pub fn App::guard_group(Self, prefix? : String, before_handle? : Array[async (Context) -> @http.Response?], params_schema? : @schema.SchemaNode, query_schema? : @schema.SchemaNode, bearer_auth? : Bool, (Self) -> Unit raise AppBuildError) -> Self raise AppBuildError
+pub fn App::guard_group(Self, prefix? : String, before_handle? : Array[async (Context) -> @http.Response?], params_schema? : @schema.SchemaNode, query_schema? : @schema.SchemaNode, bearer_auth? : Bool, tags? : Array[String], (Self) -> Unit raise AppBuildError) -> Self raise AppBuildError
 pub fn App::health_checks(Self) -> Array[&@runtime.HealthCheck]
 pub fn App::mount(Self, StringView, Self) -> Self raise AppBuildError
 pub fn App::on_after_handle(Self, scope? : Scope, async (Context, @http.Response) -> @http.Response) -> Self raise AppBuildError
@@ -101,13 +103,17 @@ pub fn App::on_trace(Self, scope? : Scope, (TraceSummary) -> Unit) -> Self raise
 pub fn App::on_transform(Self, scope? : Scope, async (Context) -> Unit) -> Self raise AppBuildError
 pub fn App::openapi_document(Self, @openapi.OpenApiInfo) -> @openapi.OpenApiDocument raise AppBuildError
 pub fn App::patch(Self, StringView, options? : RouteOptions, async (Context) -> @http.Response) -> Self raise AppBuildError
+pub fn[Req : @json.FromJson + @schema.Schema] App::patch_no_content(Self, StringView, options? : RouteOptions, async (Context, Req) -> Unit) -> Self raise AppBuildError
 pub fn[Req : @json.FromJson + @schema.Schema, Resp : @json.ToJson + @schema.Schema] App::patch_typed(Self, StringView, status? : Int32, options? : RouteOptions, async (Context, Req) -> Resp) -> Self raise AppBuildError
 pub fn App::post(Self, StringView, options? : RouteOptions, async (Context) -> @http.Response) -> Self raise AppBuildError
 pub fn[Req : @json.FromJson + @schema.Schema, Item : @json.ToJson + @schema.Schema] App::post_ndjson_typed(Self, StringView, options? : RouteOptions, async (Context, Req) -> (async () -> Item?)) -> Self raise AppBuildError
+pub fn[Req : @json.FromJson + @schema.Schema] App::post_no_content(Self, StringView, options? : RouteOptions, async (Context, Req) -> Unit) -> Self raise AppBuildError
+pub fn App::post_no_content_unit(Self, StringView, options? : RouteOptions, async (Context) -> Unit) -> Self raise AppBuildError
 pub fn[Req : @json.FromJson + @schema.Schema, Frame : @json.ToJson + @schema.Schema] App::post_sse_typed(Self, StringView, options? : RouteOptions, async (Context, Req) -> (async () -> @http.TypedSseEvent[Frame]?)) -> Self raise AppBuildError
 pub fn[Req : @json.FromJson + @schema.Schema, Resp : @json.ToJson + @schema.Schema] App::post_typed(Self, StringView, status? : Int32, options? : RouteOptions, async (Context, Req) -> Resp) -> Self raise AppBuildError
 pub fn[T] App::provide(Self, @runtime.ContextKey[T], T, allow_override? : Bool) -> Self raise AppBuildError
 pub fn App::put(Self, StringView, options? : RouteOptions, async (Context) -> @http.Response) -> Self raise AppBuildError
+pub fn[Req : @json.FromJson + @schema.Schema] App::put_no_content(Self, StringView, options? : RouteOptions, async (Context, Req) -> Unit) -> Self raise AppBuildError
 pub fn[Req : @json.FromJson + @schema.Schema, Resp : @json.ToJson + @schema.Schema] App::put_typed(Self, StringView, status? : Int32, options? : RouteOptions, async (Context, Req) -> Resp) -> Self raise AppBuildError
 pub fn App::register_health_check(Self, &@runtime.HealthCheck) -> Self raise AppBuildError
 pub fn App::register_lifecycle(Self, &@runtime.Lifecycle) -> Self raise AppBuildError
@@ -137,6 +143,7 @@ pub fn Context::app(Self) -> App
 pub fn Context::append_header(Self, StringView, StringView) -> Unit
 pub fn Context::attachment_response(Self, filename~ : String, content_type? : String, data~ : Bytes, inline_disposition? : Bool) -> @http.Response
 pub async fn Context::bytes(Self, max_bytes? : Int64) -> Bytes
+pub fn Context::client_ip(Self) -> String?
 pub fn Context::clock(Self) -> &@runtime.Clock
 pub fn Context::cookie(Self, StringView) -> String?
 pub fn Context::cookies(Self) -> Map[String, String]
@@ -240,6 +247,14 @@ pub fn ProblemDetails::to_json(Self) -> @json.Json
 pub impl @json.FromJson for ProblemDetails
 pub impl @json.ToJson for ProblemDetails
 
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum ProxyHeaderStrategy {
+  XForwardedOnly
+  ForwardedOnly
+  ForwardedThenXForwarded
+}
+
 pub(all) struct RouteOptions {
   operation_id : String?
   status : Int32?
@@ -292,6 +307,16 @@ pub(all) struct TraceSummary {
   total_micros : Int64
   events : Array[TraceEvent]
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TrustProxyOptions {
+  enabled : Bool
+  strategy : ProxyHeaderStrategy
+  trusted_cidrs : Array[String]
+  trusted_hops : Int32
+  real_ip_header : String?
+}
+pub fn TrustProxyOptions::TrustProxyOptions(enabled? : Bool, strategy? : ProxyHeaderStrategy, trusted_cidrs? : Array[String], trusted_hops? : Int32, real_ip_header? : String) -> Self
 
 pub struct TypedWsPeer[InMsg, OutMsg] {
   // private fields

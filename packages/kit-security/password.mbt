@@ -2,6 +2,14 @@
 pub(open) trait PasswordHasher {
   fn hash_password(Self, password : StringView, salt~ : BytesView) -> String raise SecurityError
   fn verify_password(Self, password : StringView, encoded : StringView) -> Bool raise SecurityError
+  /// Hashes `password` with a freshly generated 16-byte CSPRNG salt.
+  fn hash_password_auto(Self, password : StringView) -> String raise SecurityError = _
+}
+
+///|
+impl PasswordHasher with fn hash_password_auto(self, password) -> String raise SecurityError {
+  let salt = security_random_bytes(16)
+  self.hash_password(password, salt=salt[:])
 }
 
 ///|
@@ -555,7 +563,11 @@ pub impl PasswordHasher for Argon2idHasher with fn verify_password(
 }
 
 ///|
-pub extend Argon2idHasher with PasswordHasher::{hash_password, verify_password}
+pub extend Argon2idHasher with PasswordHasher::{
+  hash_password,
+  verify_password,
+  hash_password_auto,
+}
 
 ///|
 /// PBKDF2-HMAC-SHA256 PasswordHasher outputting PHC `$pbkdf2-sha256$i=...$salt$hash`.
@@ -626,4 +638,8 @@ pub impl PasswordHasher for Pbkdf2Hasher with fn verify_password(
 }
 
 ///|
-pub extend Pbkdf2Hasher with PasswordHasher::{hash_password, verify_password}
+pub extend Pbkdf2Hasher with PasswordHasher::{
+  hash_password,
+  verify_password,
+  hash_password_auto,
+}

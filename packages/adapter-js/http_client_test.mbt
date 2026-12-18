@@ -11,7 +11,10 @@ async test "fetch_http_client performs real loopback GET, POST, and timeout agai
       @http.Response::text("slow")
     })
 
-  let srv = @ciallo_js.serve(app, host="127.0.0.1", port=0)
+  let srv = @ciallo_js.serve(
+    app,
+    options=@ciallo_js.JsServeOptions::JsServeOptions(host="127.0.0.1", port=0),
+  )
   defer @async.protect_from_cancel(() => srv.close())
   let base = "http://127.0.0.1:\{srv.port()}"
   let client = @ciallo_js.fetch_http_client(timeout_ms=5000)
@@ -102,7 +105,10 @@ async test "fetch_http_client send_with_options: streaming upload/download, earl
     })
     .get("/redir", _ctx => @http.Response::redirect("/download", status=302))
 
-  let srv = @ciallo_js.serve(app, host="127.0.0.1", port=0)
+  let srv = @ciallo_js.serve(
+    app,
+    options=@ciallo_js.JsServeOptions::JsServeOptions(host="127.0.0.1", port=0),
+  )
   defer @async.protect_from_cancel(() => srv.close())
   let base = "http://127.0.0.1:\{srv.port()}"
   let client = @ciallo_js.fetch_http_client(timeout_ms=5000)

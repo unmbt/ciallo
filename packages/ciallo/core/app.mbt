@@ -1220,6 +1220,46 @@ pub async fn App::stop_lifecycles(self : App) -> Unit {
 }
 
 ///|
+fn merge_route_tags(
+  group_tags : Array[String]?,
+  route_tags : Array[String],
+) -> Array[String] {
+  match group_tags {
+    None => route_tags
+    Some(gt) =>
+      if gt.is_empty() {
+        route_tags
+      } else {
+        let out : Array[String] = []
+        for t in gt {
+          if !out.contains(t) {
+            out.push(t)
+          }
+        }
+        for t in route_tags {
+          if !out.contains(t) {
+            out.push(t)
+          }
+        }
+        out
+      }
+  }
+}
+
+///|
+/// Applies an imperative configuration callback to `self` and returns `self` for fluent chaining.
+/// Useful for embedding `mount_*_routes(app)` helpers or conditional registrations without
+/// breaking method chains or scattering `ignore(...)`.
+pub fn App::configure(
+  self : App,
+  f : (App) -> Unit raise AppBuildError,
+) -> App raise AppBuildError {
+  self.ensure_mutable()
+  f(self)
+  self
+}
+
+///|
 pub fn App::guard_group(
   self : App,
   prefix? : String,
@@ -1227,6 +1267,7 @@ pub fn App::guard_group(
   params_schema? : @schema.SchemaNode,
   query_schema? : @schema.SchemaNode,
   bearer_auth~ : Bool = false,
+  tags? : Array[String],
   configure : (App) -> Unit raise AppBuildError,
 ) -> App raise AppBuildError {
   self.ensure_mutable()
@@ -1268,12 +1309,13 @@ pub fn App::guard_group(
       }
     }
   }
-  // Apply group-level route defaults (params_schema, query_schema, bearer_auth) to sub's routes
+  // Apply group-level route defaults (params_schema, query_schema, bearer_auth, tags) to sub's routes
   for i in 0..<sub.routes.length() {
     let entry = sub.routes[i]
     let opt = entry.options
     let merged_opt : RouteOptions = {
       ..opt,
+      tags: merge_route_tags(tags, opt.tags),
       params_schema: match opt.params_schema {
         Some(s) => Some(s)
         None => params_schema
@@ -1708,6 +1750,119 @@ pub fn[Resp : ToJson + @schema.Schema] App::delete_typed(
     let dto = handler(ctx)
     build_typed_response(ctx, dto, eff_status)
   })
+}
+
+///|
+fn[Req : FromJson + @schema.Schema] App::body_no_content_route(
+  self : App,
+  meth : @http.Method,
+  path : StringView,
+  options : RouteOptions,
+  handler : async (Context, Req) -> Unit,
+) -> App raise AppBuildError {
+  let is_no_content_req = @schema.Schema::schema_id((None : Req?)) ==
+    Some("ciallo.NoContent")
+  let enriched : RouteOptions = {
+    ..options,
+    status: Some(204),
+    body_schema: if is_no_content_req {
+      None
+    } else {
+      Some(@schema.Schema::schema_ref((None : Req?)))
+    },
+    response_schema: None,
+    response_kind: Some(@openapi.ResponseKind::Empty),
+  }
+  self.route(meth, path, options=enriched, ctx => {
+    let req_body : Req = if is_no_content_req {
+      @json.from_json(Json::null()) catch {
+        _ => ctx.json_as()
+      }
+    } else {
+      ctx.json_as()
+    }
+    handler(ctx, req_body)
+    ctx.no_content()
+  })
+}
+
+///|
+fn App::unit_no_content_route(
+  self : App,
+  meth : @http.Method,
+  path : StringView,
+  options : RouteOptions,
+  handler : async (Context) -> Unit,
+) -> App raise AppBuildError {
+  let enriched : RouteOptions = {
+    ..options,
+    status: Some(204),
+    body_schema: None,
+    response_schema: None,
+    response_kind: Some(@openapi.ResponseKind::Empty),
+  }
+  self.route(meth, path, options=enriched, ctx => {
+    handler(ctx)
+    ctx.no_content()
+  })
+}
+
+///|
+/// Registers a typed `POST` route returning `204 No Content` with `ResponseKind::Empty`
+/// and automatically exporting `Req`'s schema to OpenAPI.
+pub fn[Req : FromJson + @schema.Schema] App::post_no_content(
+  self : App,
+  path : StringView,
+  options~ : RouteOptions = RouteOptions::RouteOptions(),
+  handler : async (Context, Req) -> Unit,
+) -> App raise AppBuildError {
+  self.body_no_content_route(@http.Method::Post, path, options, handler)
+}
+
+///|
+/// Registers a typed `PUT` route returning `204 No Content` with `ResponseKind::Empty`
+/// and automatically exporting `Req`'s schema to OpenAPI.
+pub fn[Req : FromJson + @schema.Schema] App::put_no_content(
+  self : App,
+  path : StringView,
+  options~ : RouteOptions = RouteOptions::RouteOptions(),
+  handler : async (Context, Req) -> Unit,
+) -> App raise AppBuildError {
+  self.body_no_content_route(@http.Method::Put, path, options, handler)
+}
+
+///|
+/// Registers a typed `PATCH` route returning `204 No Content` with `ResponseKind::Empty`
+/// and automatically exporting `Req`'s schema to OpenAPI.
+pub fn[Req : FromJson + @schema.Schema] App::patch_no_content(
+  self : App,
+  path : StringView,
+  options~ : RouteOptions = RouteOptions::RouteOptions(),
+  handler : async (Context, Req) -> Unit,
+) -> App raise AppBuildError {
+  self.body_no_content_route(@http.Method::Patch, path, options, handler)
+}
+
+///|
+/// Registers a bodyless `POST` route returning `204 No Content` with `ResponseKind::Empty`.
+pub fn App::post_no_content_unit(
+  self : App,
+  path : StringView,
+  options~ : RouteOptions = RouteOptions::RouteOptions(),
+  handler : async (Context) -> Unit,
+) -> App raise AppBuildError {
+  self.unit_no_content_route(@http.Method::Post, path, options, handler)
+}
+
+///|
+/// Registers a bodyless `DELETE` route returning `204 No Content` with `ResponseKind::Empty`.
+pub fn App::delete_no_content(
+  self : App,
+  path : StringView,
+  options~ : RouteOptions = RouteOptions::RouteOptions(),
+  handler : async (Context) -> Unit,
+) -> App raise AppBuildError {
+  self.unit_no_content_route(@http.Method::Delete, path, options, handler)
 }
 
 ///|

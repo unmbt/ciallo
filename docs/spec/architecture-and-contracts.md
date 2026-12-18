@@ -2506,3 +2506,48 @@ declare pub fn InflateStreamDecoder::total_out(self : InflateStreamDecoder) -> I
 ```
 
 - **`unmbt/ciallo-gen` & `@unmbt/ciallo-cli`（Wave 1）**：`schema_gen` 支持 Struct `#ciallo.serde(rename_all="camelCase"|"snake_case"|"kebab-case"|"PascalCase")` 与字段级 `#ciallo.rename(...)` 同步生成 `Schema`/`ToJson`/`FromJson`；`eden --target ts --with-runtime` 导出 `CialloOperations` / `OpParams` / `OpQuery` / `OpBody` / `OpResponse`、OpenAPI Tag 分组命名空间、`getAuthToken`、`filterQueryValue`、`timeoutMs`、`meta`、`onError` 与 `shouldRetry`；`@unmbt/ciallo-cli` 支持多应用 Monorepo `apps` 配置、`gen.eden` 数组目标与 `--app <name>` 过滤。
+
+### 3.16 `v0.5` Round 4 Wave 2 契约增补（[ADR-026](../decisions/026-adapter-serve-options-and-trust-proxy.md)）
+
+```moonbit
+// --- unmbt/ciallo/core (packages/ciallo/core, 根包与双端适配器重导出 TrustProxyOptions/ProxyHeaderStrategy) ---
+declare pub fn Context::client_ip(self : Context) -> String?
+declare pub fn App::configure(self : App, f : (App) -> Unit raise AppBuildError) -> App raise AppBuildError
+declare pub fn[Req : FromJson + @schema.Schema] App::post_no_content(self : App, path : StringView, options~ : RouteOptions = RouteOptions::RouteOptions(), handler : async (Context, Req) -> Unit) -> App raise AppBuildError
+declare pub fn[Req : FromJson + @schema.Schema] App::put_no_content(self : App, path : StringView, options~ : RouteOptions = RouteOptions::RouteOptions(), handler : async (Context, Req) -> Unit) -> App raise AppBuildError
+declare pub fn[Req : FromJson + @schema.Schema] App::patch_no_content(self : App, path : StringView, options~ : RouteOptions = RouteOptions::RouteOptions(), handler : async (Context, Req) -> Unit) -> App raise AppBuildError
+declare pub fn App::post_no_content_unit(self : App, path : StringView, options~ : RouteOptions = RouteOptions::RouteOptions(), handler : async (Context) -> Unit) -> App raise AppBuildError
+declare pub fn App::delete_no_content(self : App, path : StringView, options~ : RouteOptions = RouteOptions::RouteOptions(), handler : async (Context) -> Unit) -> App raise AppBuildError
+// App::guard_group 新增可选参数 tags? : Array[String]，按顺序去重合并至子路由 OpenAPI tags
+
+#non_exhaustive
+#derive(Debug, Eq)
+pub(all) enum ProxyHeaderStrategy { XForwardedOnly; ForwardedOnly; ForwardedThenXForwarded }
+
+#derive(Debug, Eq)
+pub(all) struct TrustProxyOptions {
+  enabled : Bool
+  strategy : ProxyHeaderStrategy
+  trusted_cidrs : Array[String]
+  trusted_hops : Int32
+  real_ip_header : String?
+}
+
+// --- unmbt/ciallo-security (packages/kit-security, -all+native+js+wasm) ---
+// PasswordHasher 新增默认方法 fn hash_password_auto(Self, password : StringView) -> String raise SecurityError = _（16 字节 CSPRNG 盐）
+pub struct JsonSanitizer { ... }
+pub fn JsonSanitizer::JsonSanitizer(max_depth? : Int32, redacted_placeholder? : String, truncated_placeholder? : String, truncated_suffix? : String, extra_redact_keys? : Array[String], mask_char? : Char) -> JsonSanitizer { ... }
+declare pub fn JsonSanitizer::sanitize_value(self : JsonSanitizer, val : Json) -> Json
+declare pub fn JsonSanitizer::sanitize_text(self : JsonSanitizer, raw : StringView, max_len? : Int32) -> String
+declare pub fn JsonSanitizer::sanitize_query(self : JsonSanitizer, raw_query : StringView) -> Json?
+declare pub fn truncate_codepoints(raw : StringView, max_len : Int32, suffix? : StringView) -> String
+declare pub fn sanitize_json_value(val : Json, max_depth? : Int32) -> Json
+declare pub fn sanitize_json_text(raw : StringView, max_len? : Int32) -> String
+declare pub fn sanitize_query_string(raw_query : StringView) -> Json?
+
+// --- unmbt/ciallo-native & unmbt/ciallo-js 对称环境/文件 I/O 与统一 serve ---
+declare pub fn read_process_env() -> Map[String, String]
+declare pub async fn read_optional_text_file(path : StringView) -> String? raise @runtime.RuntimeError
+// NativeServerOptions / JsServeOptions / to_fetch_handler / to_fetch_handler_with_ws 统一使用 proxy : TrustProxyOptions
+// @ciallo_js.serve(app, options~ : JsServeOptions = ..., env_mapper?, on_listen?) -> JsHttpServer
+```
