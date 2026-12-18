@@ -1,6 +1,6 @@
 name = "unmbt/ciallo-js"
 
-version = "0.3.1"
+version = "0.4.0"
 
 readme = "README.mbt.md"
 
@@ -17,7 +17,7 @@ preferred_target = "js"
 supported_targets = "-all+js"
 
 import {
-  "unmbt/webstd@0.3.0",
-  "unmbt/ciallo@0.4.0",
+  "unmbt/webstd@0.4.0",
+  "unmbt/ciallo@0.5.0",
   "unmbt/ciallo-static@0.4.0",
 }

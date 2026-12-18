@@ -1,6 +1,6 @@
 name = "unmbt/ciallo-redis"
 
-version = "0.2.1"
+version = "0.3.0"
 
 readme = "README.mbt.md"
 
@@ -17,6 +17,6 @@ preferred_target = "native"
 supported_targets = "-all+native+js+wasm+wasm-gc"
 
 import {
-  "unmbt/webstd@0.3.0",
-  "unmbt/ciallo-data@0.2.1",
+  "unmbt/webstd@0.4.0",
+  "unmbt/ciallo-data@0.3.0",
 }
