@@ -203,3 +203,38 @@ async test "TASK-03: OrmBundle per-request Env mode (Cloudflare D1) enriches ctx
   close_app.stop_lifecycles()
   assert_true(closed.val)
 }
+
+///|
+async test "TASK-02: SqlHealthCheck executes SELECT 1 and records dialect on success and failure" {
+  let ok_mock = @driver.MemoryMockDriver::MemoryMockDriver(
+    dialect=@dialect.DialectKind::MySql,
+  )
+  ok_mock.push_query_result([])
+  let ok_db = @query.Db::Db(ok_mock)
+  let ok_probe : &@runtime.HealthCheck = @orm_plugin.SqlHealthCheck::SqlHealthCheck(
+    ok_db,
+    name="primary-db",
+  )
+  assert_eq(ok_probe.check_name(), "primary-db")
+  let ok_status = ok_probe.check()
+  assert_true(ok_status.ok)
+  assert_true(ok_status.detail.unwrap_or("").contains("mysql"))
+  assert_true(ok_status.elapsed_micros >= 0L)
+  assert_eq(ok_mock.recorded_queries()[0].sql, "SELECT 1")
+
+  let err_mock = @driver.MemoryMockDriver::MemoryMockDriver(
+    dialect=@dialect.DialectKind::Sqlite,
+  )
+  err_mock.set_query_handler((_, _, _) => {
+    raise @codec.DataError::ConnectionFailed("disk locked")
+  })
+  let err_db = @query.Db::Db(err_mock)
+  let err_probe : &@runtime.HealthCheck = @orm_plugin.SqlHealthCheck::SqlHealthCheck(
+    err_db,
+  )
+  assert_eq(err_probe.check_name(), "ciallo-orm")
+  let err_status = err_probe.check()
+  assert_false(err_status.ok)
+  assert_true(err_status.detail.unwrap_or("").contains("sqlite"))
+  assert_true(err_status.detail.unwrap_or("").contains("disk locked"))
+}

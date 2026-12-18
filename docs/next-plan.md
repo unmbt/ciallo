@@ -3,7 +3,7 @@
 > **版本归属**：归入 **`v0.5` 统一发版轨道**（`v0.5` 尚未发包，本计划作为 `v0.5` Round 4 合入，随 `v0.5.0` 一并发布，不单开 `v0.6`）  
 > **基线状态**：承接 `v0.5` Round 1–3（`ADR-001` ~ `ADR-025`，34 个公开 MoonBit 模块 + `js/` 伴生 pnpm 工作区；Round 3 `TASK-01` ~ `TASK-12` 已于 `0a90590` 验收完成）  
 > **驱动场景**：基于下游 `unmbt/ciallo-admin` 与企业级参照工程 `demo` 的架构、安全、规范与 DX 实证复盘，集中上收下游被迫手写的通用垫片，修复已暴露的封装/去重缺陷，并补齐 ORM、`ciallo-cli` 与 Eden TS 的体验短板。  
-> **当前状态**：`Proposed`（按 Wave 1–5 串行推进；涉及公共 API 或跨模块契约变更须先同步 `docs/spec/` 与对应 ADR）
+> **当前状态**：`In Progress`（Wave 1 已完成验收，Wave 2–5 待推进；涉及公共 API 或跨模块契约变更须先同步 `docs/spec/` 与对应 ADR）
 
 ---
 
@@ -72,7 +72,7 @@
 
 ### Wave 1：安全封装缺陷与高频基础补全
 
-#### - [ ] `TASK-01` [P0] `kit-config`：`Secret[T]` 封装收口与 `coerce_env_json` 增强
+#### - [x] `TASK-01` [P0] `kit-config`：`Secret[T]` 封装收口与 `coerce_env_json` 增强
 - **定位**：`packages/kit-config/secret.mbt`、`packages/kit-config/config.mbt`、`packages/kit-config/pkg.generated.mbti`
 - **现状痛点**：
   - `Secret[T]` 声明 `pub struct Secret[T] { value : T }`，调用方可直接读 `.value` 绕过 `expose()` 审计入口。
@@ -83,7 +83,7 @@
   3. 同步核查 `examples/*` 与单测，确保 `load_as` 与 `#ciallo.schema` 配置结构体端到端可用。
 - **验收标准**：四目标单测覆盖 `Secret` 不可直接读 `.value`、` " 8080 " ` / ` " TRUE " ` / ` "" ` / CSV 数组转换与 `.env` 解析失败显式报错。
 
-#### - [ ] `TASK-02` [P0] `kit-actuator`：探针去重与内置 `SqlHealthCheck` / `RedisHealthCheck`
+#### - [x] `TASK-02` [P0] `kit-actuator`：探针去重与内置 `SqlHealthCheck` / `RedisHealthCheck`
 - **定位**：`packages/kit-actuator/actuator.mbt`、`packages/orm/plugin/`、`packages/redis-plugin/`
 - **现状痛点**：
   - `actuator.mbt` 将 `app.health_checks()` 与 `options.extra_checks` 直接拼接，未按 `check_name()` 去重，下游同时传两者时每次 `/readyz` 会执行两遍探活并覆盖 `components[name]`。
@@ -93,14 +93,14 @@
   2. 在 `unmbt/ciallo-orm/plugin` 提供 `SqlHealthCheck`（执行 `SELECT 1`，记录 `dialect` 与 `elapsed_micros`）；在 `unmbt/ciallo-redis-plugin` 提供 `RedisHealthCheck`（执行 `PING`）。不破坏 `kit-actuator` 零数据层依赖边界。
 - **验收标准**：同名探针仅执行一次的回归单测；`SqlHealthCheck` / `RedisHealthCheck` 成功与失败路径单测。
 
-#### - [ ] `TASK-03` [P1] `webstd/crypto`：增量流式 `Sha256State` / `Sha512State`
+#### - [x] `TASK-03` [P1] `webstd/crypto`：增量流式 `Sha256State` / `Sha512State`
 - **定位**：`packages/webstd/crypto/`
 - **现状痛点**：`webstd/crypto` 已有 `Poly1305State::{Poly1305State, update, finalize}`，但 SHA-256/512 仅暴露一次性 `sha256(BytesView)` / `sha256_hex(BytesView)`，迫使下游流式上传手写 136 行 SHA-256。
 - **接口与设计**：
   - 复用内部压缩状态暴露 `Sha256State` 与 `Sha512State`：`::new()`/`::Sha256State()`、`update(Self, BytesView) -> Unit`、`finalize(Self) -> Bytes`、`finalize_hex(Self) -> String`（以及 `clone` / `reset` 按需），保持零 `core/async` 与全四目标支持。
 - **验收标准**：全四目标 FIPS 180-4 向量测试（含空输入、64/128 字节块边界、单字节分片与大块一致）。
 
-#### - [ ] `TASK-04` [P1] `kit-problem` 状态码构造器与 `redis` `RedisConfig::from_url`
+#### - [x] `TASK-04` [P1] `kit-problem` 状态码构造器与 `redis` `RedisConfig::from_url`
 - **定位**：`packages/kit-problem/`、`packages/redis/client/`
 - **现状痛点**：
   - `kit-problem` 仅导出 `conflict`、`gateway_timeout`、`service_unavailable`。

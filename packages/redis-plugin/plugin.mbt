@@ -199,18 +199,27 @@ pub fn redis_eval_lua(
 }
 
 ///|
-priv struct RedisHealthCheck {
-  name : String
-  client : @redis_client.RedisClient
+/// Built-in readiness `HealthCheck` executing `PING` against a `@redis_client.RedisClient`.
+pub struct RedisHealthCheck {
+  priv name : String
+  priv client : @redis_client.RedisClient
 }
 
 ///|
-impl @runtime.HealthCheck for RedisHealthCheck with fn check_name(self) -> String {
+pub fn RedisHealthCheck::RedisHealthCheck(
+  client : @redis_client.RedisClient,
+  name~ : String = "ciallo-redis",
+) -> RedisHealthCheck {
+  { name, client, }
+}
+
+///|
+pub impl @runtime.HealthCheck for RedisHealthCheck with fn check_name(self) -> String {
   self.name
 }
 
 ///|
-impl @runtime.HealthCheck for RedisHealthCheck with fn check(self) -> @runtime.HealthStatus {
+pub impl @runtime.HealthCheck for RedisHealthCheck with fn check(self) -> @runtime.HealthStatus {
   let start = @async.now()
   let res : Result[String, @codec.DataError] = Ok(self.client.ping()) catch {
     err => Err(err)
@@ -288,7 +297,7 @@ impl @core.CapabilityBundle for RedisBundle with fn install(self, app) -> Unit r
   ignore(app.provide(lock_key, lock))
   ignore(
     app.register_health_check(
-      ({ name: self.name, client: self.client, } : RedisHealthCheck)
+      RedisHealthCheck::RedisHealthCheck(self.client, name=self.name)
       as &@runtime.HealthCheck,
     ),
   )

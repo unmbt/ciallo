@@ -409,3 +409,82 @@ test "PERF-04: MetricsRegistry caches escaped labels, enforces max_series on HTT
     ),
   )
 }
+
+///|
+priv struct CountingProbe {
+  name : String
+  calls : Ref[Int32]
+  detail : String
+}
+
+///|
+impl @runtime.HealthCheck for CountingProbe with fn check_name(self) -> String {
+  self.name
+}
+
+///|
+impl @runtime.HealthCheck for CountingProbe with fn check(self) -> @runtime.HealthStatus {
+  @async.pause()
+  self.calls.val = self.calls.val + 1
+  { name: self.name, ok: true, detail: Some(self.detail), elapsed_micros: 0L, }
+}
+
+///|
+async test "TASK-02: run_readiness_probes and /readyz deduplicate probes by check_name keeping last-registered" {
+  let first_calls : Ref[Int32] = { val: 0, }
+  let second_calls : Ref[Int32] = { val: 0, }
+  let other_calls : Ref[Int32] = { val: 0, }
+  let p1 : &@runtime.HealthCheck = CountingProbe::{
+    name: "db",
+    calls: first_calls,
+    detail: "first",
+  }
+  let p2 : &@runtime.HealthCheck = CountingProbe::{
+    name: "redis",
+    calls: other_calls,
+    detail: "redis-ok",
+  }
+  let p3 : &@runtime.HealthCheck = CountingProbe::{
+    name: "db",
+    calls: second_calls,
+    detail: "override",
+  }
+  let (ok, statuses) = @ciallo_actuator.run_readiness_probes([p1, p2, p3])
+  assert_true(ok)
+  assert_eq(statuses.length(), 2)
+  assert_eq(statuses[0].name, "db")
+  assert_eq(statuses[0].detail, Some("override"))
+  assert_eq(statuses[1].name, "redis")
+  assert_eq(first_calls.val, 0)
+  assert_eq(second_calls.val, 1)
+  assert_eq(other_calls.val, 1)
+
+  // Same probe name in app.register_health_check and ActuatorOptions.extra_checks runs once
+  let app_calls : Ref[Int32] = { val: 0, }
+  let extra_calls : Ref[Int32] = { val: 0, }
+  let app = @core.App::App().register_health_check(CountingProbe::{
+    name: "db",
+    calls: app_calls,
+    detail: "from-app",
+  })
+  ignore(
+    @ciallo_actuator.mount_actuator(
+      app,
+      options=@ciallo_actuator.ActuatorOptions::ActuatorOptions(extra_checks=[
+        CountingProbe::{ name: "db", calls: extra_calls, detail: "from-extra", },
+      ]),
+    ),
+  )
+  let resp = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="http://localhost/readyz",
+    ),
+  )
+  assert_eq(resp.status, 200)
+  let body = resp.body.read_all_text()
+  assert_true(body.contains("from-extra"))
+  assert_false(body.contains("from-app"))
+  assert_eq(app_calls.val, 0)
+  assert_eq(extra_calls.val, 1)
+}

@@ -237,12 +237,82 @@ pub fn ProblemBuilder::into_http_error(
 
 ///|
 #callsite(autofill(loc))
+pub fn bad_request(
+  detail : String,
+  code~ : String = "BAD_REQUEST",
+  loc~ : SourceLoc,
+) -> ProblemBuilder {
+  ProblemBuilder::ProblemBuilder(status=400, code~, detail~, loc~)
+}
+
+///|
+#callsite(autofill(loc))
+pub fn unauthorized(
+  detail : String,
+  code~ : String = "UNAUTHORIZED",
+  loc~ : SourceLoc,
+) -> ProblemBuilder {
+  ProblemBuilder::ProblemBuilder(status=401, code~, detail~, loc~)
+}
+
+///|
+#callsite(autofill(loc))
+pub fn forbidden(
+  detail : String,
+  code~ : String = "FORBIDDEN",
+  loc~ : SourceLoc,
+) -> ProblemBuilder {
+  ProblemBuilder::ProblemBuilder(status=403, code~, detail~, loc~)
+}
+
+///|
+#callsite(autofill(loc))
+pub fn not_found(
+  detail : String,
+  code~ : String = "NOT_FOUND",
+  loc~ : SourceLoc,
+) -> ProblemBuilder {
+  ProblemBuilder::ProblemBuilder(status=404, code~, detail~, loc~)
+}
+
+///|
+#callsite(autofill(loc))
 pub fn conflict(
   detail : String,
   code~ : String = "CONFLICT",
   loc~ : SourceLoc,
 ) -> ProblemBuilder {
   ProblemBuilder::ProblemBuilder(status=409, code~, detail~, loc~)
+}
+
+///|
+#callsite(autofill(loc))
+pub fn unprocessable_entity(
+  detail : String,
+  code~ : String = "UNPROCESSABLE_ENTITY",
+  loc~ : SourceLoc,
+) -> ProblemBuilder {
+  ProblemBuilder::ProblemBuilder(status=422, code~, detail~, loc~)
+}
+
+///|
+#callsite(autofill(loc))
+pub fn too_many_requests(
+  detail : String,
+  code~ : String = "TOO_MANY_REQUESTS",
+  loc~ : SourceLoc,
+) -> ProblemBuilder {
+  ProblemBuilder::ProblemBuilder(status=429, code~, detail~, loc~)
+}
+
+///|
+#callsite(autofill(loc))
+pub fn internal(
+  detail : String,
+  code~ : String = "INTERNAL_ERROR",
+  loc~ : SourceLoc,
+) -> ProblemBuilder {
+  ProblemBuilder::ProblemBuilder(status=500, code~, detail~, loc~)
 }
 
 ///|

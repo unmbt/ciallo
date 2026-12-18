@@ -11,13 +11,34 @@ import {
 
 // Values
 #callsite(autofill(loc))
+pub fn bad_request(String, code? : String, loc~ : SourceLoc) -> ProblemBuilder
+
+#callsite(autofill(loc))
 pub fn conflict(String, code? : String, loc~ : SourceLoc) -> ProblemBuilder
+
+#callsite(autofill(loc))
+pub fn forbidden(String, code? : String, loc~ : SourceLoc) -> ProblemBuilder
 
 #callsite(autofill(loc))
 pub fn gateway_timeout(String, code? : String, loc~ : SourceLoc) -> ProblemBuilder
 
 #callsite(autofill(loc))
+pub fn internal(String, code? : String, loc~ : SourceLoc) -> ProblemBuilder
+
+#callsite(autofill(loc))
+pub fn not_found(String, code? : String, loc~ : SourceLoc) -> ProblemBuilder
+
+#callsite(autofill(loc))
 pub fn service_unavailable(String, code? : String, loc~ : SourceLoc) -> ProblemBuilder
+
+#callsite(autofill(loc))
+pub fn too_many_requests(String, code? : String, loc~ : SourceLoc) -> ProblemBuilder
+
+#callsite(autofill(loc))
+pub fn unauthorized(String, code? : String, loc~ : SourceLoc) -> ProblemBuilder
+
+#callsite(autofill(loc))
+pub fn unprocessable_entity(String, code? : String, loc~ : SourceLoc) -> ProblemBuilder
 
 // Errors
 

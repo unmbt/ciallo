@@ -81,3 +81,123 @@ test "ConfigLoader layered precedence and Fail-Fast SchemaNode validation" {
   }
   assert_true(failed)
 }
+
+///|
+test "TASK-01: coerce_env_json trims scalars, handles blank optional/nullable env strings, and splits CSV arrays only for env/dotenv" {
+  let schema = @schema.SchemaNode::object([
+    @schema.ObjectField::ObjectField(
+      "port",
+      @schema.SchemaNode::integer(min=1L, max=65535L),
+    ),
+    @schema.ObjectField::ObjectField("debug", @schema.SchemaNode::boolean()),
+    @schema.ObjectField::ObjectField("ratio", @schema.SchemaNode::number()),
+    @schema.ObjectField::ObjectField(
+      "origins",
+      @schema.SchemaNode::array(@schema.SchemaNode::string()),
+    ),
+    @schema.ObjectField::ObjectField(
+      "opt_port",
+      @schema.SchemaNode::integer(min=1L, max=65535L),
+      required=false,
+    ),
+    @schema.ObjectField::ObjectField(
+      "opt_name",
+      @schema.SchemaNode::string(min_len=1),
+      required=false,
+    ),
+    @schema.ObjectField::ObjectField(
+      "nullable_tag",
+      @schema.SchemaNode::nullable(@schema.SchemaNode::string(min_len=1)),
+    ),
+    @schema.ObjectField::ObjectField(
+      "req_name",
+      @schema.SchemaNode::string(min_len=1),
+    ),
+  ])
+  let cfg = @ciallo_config.ConfigLoader::ConfigLoader()
+    .with_dotenv(
+      (
+        #|APP_PORT=" 8080 "
+        #|APP_DEBUG=" TRUE "
+        #|APP_RATIO=" 0.75 "
+        #|APP_ORIGINS="http://a, http://b , , https://c"
+        #|APP_OPT_PORT=
+        #|APP_OPT_NAME="   "
+        #|APP_NULLABLE_TAG=
+        #|APP_REQ_NAME=ciallo
+      ),
+      prefix="APP_",
+    )
+    .load_json(schema)
+  match cfg {
+    Object(m) => {
+      assert_eq(m.get("port"), Some(Json::number(8080.0)))
+      assert_eq(m.get("debug"), Some(Json::boolean(true)))
+      assert_eq(m.get("ratio"), Some(Json::number(0.75)))
+      assert_eq(
+        m.get("origins"),
+        Some(
+          Json::array([
+            Json::string("http://a"),
+            Json::string("http://b"),
+            Json::string("https://c"),
+          ]),
+        ),
+      )
+      assert_eq(m.get("opt_port"), None)
+      assert_eq(m.get("opt_name"), None)
+      assert_eq(m.get("nullable_tag"), Some(Json::null()))
+      assert_eq(m.get("req_name"), Some(Json::string("ciallo")))
+    }
+    _ => fail("expected config object")
+  }
+
+  // Required non-empty String remains rejected on blank env value
+  let mut req_failed = false
+  ignore(
+    @ciallo_config.ConfigLoader::ConfigLoader()
+    .with_env_vars(
+      Map([
+        ("APP_PORT", "8080"),
+        ("APP_DEBUG", "false"),
+        ("APP_RATIO", "1.0"),
+        ("APP_ORIGINS", ""),
+        ("APP_NULLABLE_TAG", ""),
+        ("APP_REQ_NAME", ""),
+      ]),
+      prefix="APP_",
+    )
+    .load_json(schema),
+  ) catch {
+    @ciallo_config.ConfigError::ValidationFailed(_) => req_failed = true
+    _ => ()
+  }
+  assert_true(req_failed)
+
+  // Non-env JSON string is NOT split as CSV for Array(String)
+  let arr_schema = @schema.SchemaNode::object([
+    @schema.ObjectField::ObjectField(
+      "origins",
+      @schema.SchemaNode::array(@schema.SchemaNode::string()),
+    ),
+  ])
+  let mut json_csv_failed = false
+  ignore(
+    @ciallo_config.ConfigLoader::ConfigLoader()
+    .with_json("{\"origins\":\"http://a,http://b\"}")
+    .load_json(arr_schema),
+  ) catch {
+    @ciallo_config.ConfigError::ValidationFailed(_) => json_csv_failed = true
+    _ => ()
+  }
+  assert_true(json_csv_failed)
+
+  // Empty env CSV for required Array(String) yields []
+  let empty_csv = @ciallo_config.ConfigLoader::ConfigLoader()
+    .with_env_vars(Map([("APP_ORIGINS", " , ")]), prefix="APP_")
+    .load_json(arr_schema)
+  match empty_csv {
+    Object(m) => assert_eq(m.get("origins"), Some(Json::array([])))
+    _ => fail("expected config object")
+  }
+}

@@ -1810,11 +1810,11 @@ declare pub async fn sync_openapi(
 
 所有外围能力均独立成包、按需 Tree-shake，严禁反向依赖或污染 `unmbt/webstd` 与 `unmbt/ciallo` 纯核（详见 [ADR-008](../decisions/008-compile-time-di-lifecycle-bundles-and-enterprise-kit.md) ~ [ADR-014](../decisions/014-mcp-stdio-server-and-stderr-logging.md)）：
 
-- **`unmbt/ciallo-config`**：分层配置覆盖（Defaults → TOML/JSON → Env → Workers Binding）+ `SchemaNode` 启动期 Fail-Fast + **`Secret[T]`**（`impl Debug` / `impl Show` / `impl ToJson` 永远返回 `"[REDACTED]"`，需显式 `.expose()` 读取）；
-- **`unmbt/ciallo-problem`** / **`ciallo-log`**（含同步 `StderrSink` 与 `Logger::stderr`，防止 MCP Stdio 下 `stdout` 污染） / **`ciallo-id`**（UUIDv7 主推 + ULID + Snowflake；分页契约 `Page[T]` / `CursorPage[T]` 已前置统一在 `unmbt/ciallo/schema`）；
+- **`unmbt/ciallo-config`**：分层配置覆盖（Defaults → TOML/JSON → Dotenv → Env → Workers Binding）+ `SchemaNode` 启动期 Fail-Fast（env/dotenv 标量自动 `trim()`、`Array(String)` CSV 拆分、可选/可空空串归 `None`/`null`）+ **`Secret[T]`**（`priv value : T`，`impl Debug` / `impl Show` / `impl ToJson` 永远返回 `"[REDACTED]"`，仅可显式 `.expose()` 读取）；
+- **`unmbt/ciallo-problem`**（含 `bad_request`/`unauthorized`/`forbidden`/`not_found`/`conflict`/`unprocessable_entity`/`too_many_requests`/`internal`/`service_unavailable`/`gateway_timeout` 常用 `#callsite` 构造器） / **`ciallo-log`**（含同步 `StderrSink` 与 `Logger::stderr`，防止 MCP Stdio 下 `stdout` 污染） / **`ciallo-id`**（UUIDv7 主推 + ULID + Snowflake；分页契约 `Page[T]` / `CursorPage[T]` 已前置统一在 `unmbt/ciallo/schema`）；
 - **`unmbt/ciallo-security`**（CORS / CSRF / Helmet / JWT & PASETO / Argon2id / RBAC & ABAC Guard）；
 - **`unmbt/ciallo-resilience`**（基于 `KvStore` 的 Rate Limiter、Stripe 风格 `Idempotency-Key`、Timeout / Circuit Breaker / Concurrency Limit / Retry with Jitter，入站路由与出站 `HttpClient` 共享）；
-- **`unmbt/ciallo-actuator`**（`GET /healthz`、并行聚合 `/readyz`、Prometheus/OpenMetrics `/metrics` 含 9 阶段分桶耗时、开发态脱敏诊断）；
+- **`unmbt/ciallo-actuator`**（`GET /healthz`、并行聚合 `/readyz`（按 `check_name()` 去重，保留后注册项）、Prometheus/OpenMetrics `/metrics` 含 9 阶段分桶耗时、开发态脱敏诊断）；
 - **`unmbt/ciallo-otel`**（W3C `traceparent` 中间件与异步批量 OTLP Exporter）与 **`unmbt/ciallo-queue`**（云边同构 `JobQueue` & `Scheduler`：Native 内存/Redis/Transactional Outbox Postgres Queue ↔ CF Queues & Cron Triggers）；
 - **`unmbt/ciallo-mcp`**（根包 `packages/mcp` 三目标零 `stdio`/`signal` 协议核 + 子包 `packages/mcp/stdio` `unmbt/ciallo-mcp/stdio` 生产级 Stdio Server 运行时，详见下方 3.10.1）。
 

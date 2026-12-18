@@ -90,51 +90,44 @@ fn sha512_load_be64_fixed(block : FixedArray[Byte], off : Int32) -> UInt64 {
 }
 
 ///|
-/// FIPS 180-4 SHA-512 returning 64-byte digest (used by Ed25519 / RFC 8032).
-pub fn sha512(data : BytesView) -> Bytes {
-  let state : FixedArray[UInt64] = [
-    0x6a09e667f3bcc908UL, 0xbb67ae8584caa73bUL, 0x3c6ef372fe94f82bUL, 0xa54ff53a5f1d36f1UL,
-    0x510e527fade682d1UL, 0x9b05688c2b3e6c1fUL, 0x1f83d9abfb41bd6bUL, 0x5be0cd19137e2179UL,
-  ]
-  let w : FixedArray[UInt64] = FixedArray::make(80, 0UL)
-  let tail : FixedArray[Byte] = FixedArray::make(128, b'\x00')
-  let len = data.length()
-  let mut offset = 0
-  while offset + 128 <= len {
-    for i in 0..<16 {
-      w[i] = sha512_load_be64_view(data, offset + i * 8)
-    }
-    sha512_compress(state, w)
-    offset = offset + 128
-  }
-  let mut rem = len - offset
-  for i in 0..<rem {
-    tail[i] = data[offset + i]
-  }
-  tail[rem] = b'\x80'
-  rem = rem + 1
-  if rem > 112 {
-    for i in rem..<128 {
-      tail[i] = b'\x00'
-    }
-    for i in 0..<16 {
-      w[i] = sha512_load_be64_fixed(tail, i * 8)
-    }
-    sha512_compress(state, w)
-    rem = 0
-  }
-  for i in rem..<120 {
-    tail[i] = b'\x00'
-  }
-  let total_bits = len.to_uint64() * 8UL
-  for i in 0..<8 {
-    let shift = (7 - i) * 8
-    tail[120 + i] = ((total_bits >> shift) & 0xFFUL).to_byte()
-  }
+fn sha512_init_state(state : FixedArray[UInt64]) -> Unit {
+  state[0] = 0x6a09e667f3bcc908UL
+  state[1] = 0xbb67ae8584caa73bUL
+  state[2] = 0x3c6ef372fe94f82bUL
+  state[3] = 0xa54ff53a5f1d36f1UL
+  state[4] = 0x510e527fade682d1UL
+  state[5] = 0x9b05688c2b3e6c1fUL
+  state[6] = 0x1f83d9abfb41bd6bUL
+  state[7] = 0x5be0cd19137e2179UL
+}
+
+///|
+fn sha512_compress_fixed(
+  state : FixedArray[UInt64],
+  w : FixedArray[UInt64],
+  block : FixedArray[Byte],
+) -> Unit {
   for i in 0..<16 {
-    w[i] = sha512_load_be64_fixed(tail, i * 8)
+    w[i] = sha512_load_be64_fixed(block, i * 8)
   }
   sha512_compress(state, w)
+}
+
+///|
+fn sha512_compress_view(
+  state : FixedArray[UInt64],
+  w : FixedArray[UInt64],
+  data : BytesView,
+  offset : Int32,
+) -> Unit {
+  for i in 0..<16 {
+    w[i] = sha512_load_be64_view(data, offset + i * 8)
+  }
+  sha512_compress(state, w)
+}
+
+///|
+fn sha512_state_to_bytes(state : FixedArray[UInt64]) -> Bytes {
   let out : FixedArray[Byte] = FixedArray::make(64, b'\x00')
   for i in 0..<8 {
     let v = state[i]
@@ -144,6 +137,146 @@ pub fn sha512(data : BytesView) -> Bytes {
     }
   }
   Bytes::from_array(out)
+}
+
+///|
+/// Streaming FIPS 180-4 SHA-512 hash state supporting incremental `update`
+/// across arbitrary chunk boundaries (aligned with `Poly1305State`).
+/// Calling `finalize` is idempotent; subsequent `update` calls are ignored
+/// until `reset` is invoked.
+pub struct Sha512State {
+  priv state : FixedArray[UInt64]
+  priv w : FixedArray[UInt64]
+  priv buf : FixedArray[Byte]
+  priv mut buf_len : Int32
+  priv mut total_bytes : UInt64
+  priv mut finalized : Bool
+}
+
+///|
+/// Initializes a new streaming SHA-512 state.
+pub fn Sha512State::Sha512State() -> Sha512State {
+  let state : FixedArray[UInt64] = FixedArray::make(8, 0UL)
+  sha512_init_state(state)
+  {
+    state,
+    w: FixedArray::make(80, 0UL),
+    buf: FixedArray::make(128, b'\x00'),
+    buf_len: 0,
+    total_bytes: 0UL,
+    finalized: false,
+  }
+}
+
+///|
+/// Absorbs `data` into the SHA-512 state without allocating intermediate buffers.
+pub fn Sha512State::update(self : Sha512State, data : BytesView) -> Unit {
+  if self.finalized || data.is_empty() {
+    return
+  }
+  let len = data.length()
+  self.total_bytes = self.total_bytes + len.to_uint64()
+  let mut off = 0
+  if self.buf_len > 0 {
+    let need = 128 - self.buf_len
+    let take = if len < need { len } else { need }
+    for i in 0..<take {
+      self.buf[self.buf_len + i] = data[i]
+    }
+    self.buf_len = self.buf_len + take
+    off = take
+    if self.buf_len == 128 {
+      sha512_compress_fixed(self.state, self.w, self.buf)
+      self.buf_len = 0
+    }
+  }
+  while off + 128 <= len {
+    sha512_compress_view(self.state, self.w, data, off)
+    off = off + 128
+  }
+  let rem = len - off
+  if rem > 0 {
+    for i in 0..<rem {
+      self.buf[i] = data[off + i]
+    }
+    self.buf_len = rem
+  }
+}
+
+///|
+/// Finalizes the SHA-512 digest and returns the 64-byte result.
+/// Idempotent across repeated calls.
+pub fn Sha512State::finalize(self : Sha512State) -> Bytes {
+  if !self.finalized {
+    self.finalized = true
+    let mut rem = self.buf_len
+    self.buf[rem] = b'\x80'
+    rem = rem + 1
+    if rem > 112 {
+      for i in rem..<128 {
+        self.buf[i] = b'\x00'
+      }
+      sha512_compress_fixed(self.state, self.w, self.buf)
+      rem = 0
+    }
+    for i in rem..<112 {
+      self.buf[i] = b'\x00'
+    }
+    let total_bits_hi = self.total_bytes >> 61
+    let total_bits_lo = self.total_bytes << 3
+    for i in 0..<8 {
+      let shift = (7 - i) * 8
+      self.buf[112 + i] = ((total_bits_hi >> shift) & 0xFFUL).to_byte()
+      self.buf[120 + i] = ((total_bits_lo >> shift) & 0xFFUL).to_byte()
+    }
+    sha512_compress_fixed(self.state, self.w, self.buf)
+    self.buf_len = 0
+  }
+  sha512_state_to_bytes(self.state)
+}
+
+///|
+/// Finalizes the SHA-512 digest and returns the lowercase 128-char hex string.
+pub fn Sha512State::finalize_hex(self : Sha512State) -> String {
+  bytes_to_hex(self.finalize()[:])
+}
+
+///|
+/// Resets the state back to its initial empty SHA-512 digest state.
+pub fn Sha512State::reset(self : Sha512State) -> Unit {
+  sha512_init_state(self.state)
+  self.buf_len = 0
+  self.total_bytes = 0UL
+  self.finalized = false
+}
+
+///|
+/// Returns an independent copy of the current SHA-512 state (useful for mid-stream snapshots).
+pub fn Sha512State::clone(self : Sha512State) -> Sha512State {
+  let state : FixedArray[UInt64] = FixedArray::make(8, 0UL)
+  for i in 0..<8 {
+    state[i] = self.state[i]
+  }
+  let buf : FixedArray[Byte] = FixedArray::make(128, b'\x00')
+  for i in 0..<self.buf_len {
+    buf[i] = self.buf[i]
+  }
+  {
+    state,
+    w: FixedArray::make(80, 0UL),
+    buf,
+    buf_len: self.buf_len,
+    total_bytes: self.total_bytes,
+    finalized: self.finalized,
+  }
+}
+
+///|
+/// FIPS 180-4 SHA-512 returning 64-byte digest (used by Ed25519 / RFC 8032).
+pub fn sha512(data : BytesView) -> Bytes {
+  let state = Sha512State::Sha512State()
+  state.update(data)
+  state.finalize()
 }
 
 ///|

@@ -23,3 +23,36 @@ test "ProblemBuilder strips debug chain in production and exposes it in debug mo
     Some("application/problem+json; charset=utf-8"),
   )
 }
+
+///|
+test "TASK-04: standard HTTP status constructors populate status, default code, detail, and callsite loc" {
+  let cases : Array[(Int32, String, @ciallo_problem.ProblemBuilder)] = [
+    (400, "BAD_REQUEST", @ciallo_problem.bad_request("bad")),
+    (401, "UNAUTHORIZED", @ciallo_problem.unauthorized("unauth")),
+    (403, "FORBIDDEN", @ciallo_problem.forbidden("forbid")),
+    (404, "NOT_FOUND", @ciallo_problem.not_found("missing")),
+    (409, "CONFLICT", @ciallo_problem.conflict("dup")),
+    (
+      422,
+      "UNPROCESSABLE_ENTITY",
+      @ciallo_problem.unprocessable_entity("invalid"),
+    ),
+    (429, "TOO_MANY_REQUESTS", @ciallo_problem.too_many_requests("slow down")),
+    (500, "INTERNAL_ERROR", @ciallo_problem.internal("boom")),
+    (503, "SERVICE_UNAVAILABLE", @ciallo_problem.service_unavailable("down")),
+    (504, "GATEWAY_TIMEOUT", @ciallo_problem.gateway_timeout("timeout")),
+  ]
+  for item in cases {
+    let (expected_status, expected_code, builder) = item
+    let prod = builder.build(debug=false)
+    assert_eq(prod.status, expected_status)
+    assert_eq(prod.code, expected_code)
+    assert_eq(prod.source_loc, None)
+    let dev = builder.build(debug=true)
+    assert_true(dev.source_loc is Some(_))
+  }
+  let custom = @ciallo_problem.not_found("user missing", code="USER_NOT_FOUND").build()
+  assert_eq(custom.status, 404)
+  assert_eq(custom.code, "USER_NOT_FOUND")
+  assert_eq(custom.detail, "user missing")
+}

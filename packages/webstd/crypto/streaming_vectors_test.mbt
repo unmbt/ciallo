@@ -129,3 +129,115 @@ test "BLAKE2b in-place streaming matches RFC 7693 across 0, 128, 129, and keyed 
   assert_eq(hk_128.length(), 32)
   assert_true(hk_128 != h128)
 }
+
+///|
+test "TASK-03: Sha256State incremental streaming matches one-shot across empty, block boundaries, 1-byte chunks, clone, and reset" {
+  let empty = @crypto.Sha256State::Sha256State()
+  assert_eq(
+    empty.finalize_hex(),
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  )
+  // Idempotent finalize and ignored update after finalize
+  empty.update(b"ignored"[:])
+  assert_eq(
+    empty.finalize_hex(),
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  )
+
+  let samples : Array[Bytes] = [
+    b"",
+    b"abc",
+    Bytes::make(55, b'a'),
+    Bytes::make(56, b'a'),
+    Bytes::make(64, b'b'),
+    Bytes::make(65, b'b'),
+    b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu",
+    Bytes::make(128, b'c'),
+    Bytes::make(257, b'z'),
+  ]
+  let reused = @crypto.Sha256State::Sha256State()
+  for sample in samples {
+    let expected = @crypto.sha256_hex(sample[:])
+    // 1-byte streaming
+    reused.reset()
+    for i in 0..<sample.length() {
+      reused.update(sample[i:i + 1])
+    }
+    assert_eq(reused.finalize_hex(), expected)
+    // Uneven chunking (7-byte steps)
+    let chunked = @crypto.Sha256State::Sha256State()
+    let mut off = 0
+    while off < sample.length() {
+      let end = if off + 7 < sample.length() {
+        off + 7
+      } else {
+        sample.length()
+      }
+      chunked.update(sample[off:end])
+      off = end
+    }
+    assert_eq(chunked.finalize(), @crypto.sha256(sample[:]))
+  }
+
+  // Clone preserves mid-stream state independently
+  let base = @crypto.Sha256State::Sha256State()
+  base.update(b"hello "[:])
+  let snap = base.clone()
+  base.update(b"world"[:])
+  assert_eq(snap.finalize_hex(), @crypto.sha256_hex(b"hello "[:]))
+  assert_eq(base.finalize_hex(), @crypto.sha256_hex(b"hello world"[:]))
+}
+
+///|
+test "TASK-03: Sha512State incremental streaming matches one-shot across empty, block boundaries, 1-byte chunks, clone, and reset" {
+  let empty = @crypto.Sha512State::Sha512State()
+  assert_eq(
+    empty.finalize_hex(),
+    "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
+  )
+  empty.update(b"ignored"[:])
+  assert_eq(
+    empty.finalize_hex(),
+    "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
+  )
+
+  let samples : Array[Bytes] = [
+    b"",
+    b"abc",
+    Bytes::make(111, b'a'),
+    Bytes::make(112, b'a'),
+    Bytes::make(128, b'b'),
+    Bytes::make(129, b'b'),
+    Bytes::make(256, b'c'),
+    Bytes::make(300, b'z'),
+  ]
+  let reused = @crypto.Sha512State::Sha512State()
+  for sample in samples {
+    let expected = @crypto.sha512_hex(sample[:])
+    reused.reset()
+    for i in 0..<sample.length() {
+      reused.update(sample[i:i + 1])
+    }
+    assert_eq(reused.finalize_hex(), expected)
+    // Uneven chunking (13-byte steps)
+    let chunked = @crypto.Sha512State::Sha512State()
+    let mut off = 0
+    while off < sample.length() {
+      let end = if off + 13 < sample.length() {
+        off + 13
+      } else {
+        sample.length()
+      }
+      chunked.update(sample[off:end])
+      off = end
+    }
+    assert_eq(chunked.finalize(), @crypto.sha512(sample[:]))
+  }
+
+  let base = @crypto.Sha512State::Sha512State()
+  base.update(b"hello "[:])
+  let snap = base.clone()
+  base.update(b"world"[:])
+  assert_eq(snap.finalize_hex(), @crypto.sha512_hex(b"hello "[:]))
+  assert_eq(base.finalize_hex(), @crypto.sha512_hex(b"hello world"[:]))
+}

@@ -29,6 +29,12 @@ pub struct OrmBundle {
 pub fn OrmBundle::OrmBundle(db? : @query.Db, name? : String, seed? : String, on_close? : async () -> Unit, actor_id_extractor? : (@core.Context) -> String?) -> Self
 pub impl @core.CapabilityBundle for OrmBundle
 
+pub struct SqlHealthCheck {
+  // private fields
+}
+pub fn SqlHealthCheck::SqlHealthCheck(@query.Db, name? : String) -> Self
+pub impl @runtime.HealthCheck for SqlHealthCheck
+
 // Type aliases
 
 // Traits

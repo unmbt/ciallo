@@ -37,18 +37,42 @@ pub fn ActuatorOptions::ActuatorOptions(
 }
 
 ///|
+fn dedup_probes(
+  probes : Array[&@runtime.HealthCheck],
+) -> Array[&@runtime.HealthCheck] {
+  let index_by_name : Map[String, Int32] = Map([])
+  let unique : Array[&@runtime.HealthCheck] = []
+  for probe in probes {
+    let name = probe.check_name()
+    match index_by_name.get(name) {
+      Some(idx) => unique[idx] = probe
+      None => {
+        index_by_name[name] = unique.length()
+        unique.push(probe)
+      }
+    }
+  }
+  unique
+}
+
+///|
 /// Runs all health probes in parallel with per-probe timeout isolation.
+/// Probes sharing the same `check_name()` are deduplicated before execution,
+/// keeping the last-registered probe (so `ActuatorOptions.extra_checks`
+/// overrides identically named probes registered on `App`) while preserving
+/// first-seen order.
 pub async fn run_readiness_probes(
   probes : Array[&@runtime.HealthCheck],
   probe_timeout_ms~ : Int32 = 2000,
 ) -> (Bool, Array[@runtime.HealthStatus]) {
+  let unique = dedup_probes(probes)
   let results : Array[@runtime.HealthStatus?] = Array::make(
-    probes.length(),
+    unique.length(),
     None,
   )
   @async.with_task_group(group => {
-    for i in 0..<probes.length() {
-      let probe = probes[i]
+    for i in 0..<unique.length() {
+      let probe = unique[i]
       let idx = i
       group.spawn_bg(() => {
         let name = probe.check_name()

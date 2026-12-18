@@ -46,6 +46,158 @@ pub fn RedisConfig::RedisConfig(
 }
 
 ///|
+fn decode_redis_url_part(part : StringView) -> String raise @codec.DataError {
+  @url.percent_decode(part) catch {
+    err =>
+      raise @codec.DataError::ConnectionFailed(
+        "invalid percent-encoding in Redis URL: \{Repr(err)}",
+      )
+  }
+}
+
+///|
+fn parse_redis_port(raw_port : StringView) -> Int32 raise @codec.DataError {
+  if raw_port.is_empty() {
+    raise @codec.DataError::ConnectionFailed("invalid Redis port in URL")
+  }
+  let port = @string.parse_int(raw_port) catch {
+    _ => raise @codec.DataError::ConnectionFailed("invalid Redis port in URL")
+  }
+  if port < 1 || port > 65535 {
+    raise @codec.DataError::ConnectionFailed(
+      "Redis port out of range (1..65535) in URL: \{port}",
+    )
+  }
+  port
+}
+
+///|
+/// Parses a `redis://` or `rediss://` connection URL into `RedisConfig`
+/// (defaulting to RESP2 `protocol_version = 2`).
+/// Supports percent-encoded `[user:pass@]`, bracketed IPv6 hosts (`[::1]:6379`),
+/// and optional `/db` database index.
+pub fn RedisConfig::from_url(
+  dsn : StringView,
+) -> RedisConfig raise @codec.DataError {
+  let raw = dsn.trim().to_owned()
+  let (tls, rest) = if raw.has_prefix("redis://") {
+    (false, raw[8:].to_owned())
+  } else if raw.has_prefix("rediss://") {
+    (true, raw[9:].to_owned())
+  } else {
+    raise @codec.DataError::ConnectionFailed(
+      "invalid Redis URL scheme (expected redis:// or rediss://)",
+    )
+  }
+  let authority_and_path = match rest.find("?") {
+    Some(idx) => rest[:idx].to_owned()
+    None => rest
+  }
+  let (authority, path_part) = match authority_and_path.find("/") {
+    Some(idx) =>
+      (
+        authority_and_path[:idx].to_owned(),
+        authority_and_path[idx + 1:].to_owned(),
+      )
+    None => (authority_and_path, "")
+  }
+  let (userinfo, hostport) = match authority.rev_find("@") {
+    Some(idx) => (authority[:idx].to_owned(), authority[idx + 1:].to_owned())
+    None => ("", authority)
+  }
+  let mut username : String? = None
+  let mut password : String? = None
+  if !userinfo.is_empty() {
+    match userinfo.find(":") {
+      Some(idx) => {
+        let u = decode_redis_url_part(userinfo[:idx])
+        let p = decode_redis_url_part(userinfo[idx + 1:])
+        if !u.is_empty() {
+          username = Some(u)
+        }
+        if !p.is_empty() {
+          password = Some(p)
+        }
+      }
+      None => {
+        let u = decode_redis_url_part(userinfo)
+        if !u.is_empty() {
+          username = Some(u)
+        }
+      }
+    }
+  }
+  let mut host = ""
+  let mut port : Int32 = 6379
+  if hostport.has_prefix("[") {
+    match hostport.find("]") {
+      Some(end_idx) => {
+        host = hostport[1:end_idx].to_owned()
+        let tail = hostport[end_idx + 1:].to_owned()
+        if !tail.is_empty() {
+          if tail.has_prefix(":") {
+            port = parse_redis_port(tail[1:])
+          } else {
+            raise @codec.DataError::ConnectionFailed(
+              "invalid Redis host/port in URL",
+            )
+          }
+        }
+      }
+      None =>
+        raise @codec.DataError::ConnectionFailed(
+          "unterminated IPv6 host in Redis URL",
+        )
+    }
+  } else {
+    match (hostport.find(":"), hostport.rev_find(":")) {
+      (Some(first), Some(last)) if first != last =>
+        raise @codec.DataError::ConnectionFailed(
+          "IPv6 host in Redis URL must be enclosed in brackets",
+        )
+      (Some(idx), _) => {
+        host = hostport[:idx].to_owned()
+        port = parse_redis_port(hostport[idx + 1:])
+      }
+      _ => host = hostport
+    }
+  }
+  if host.is_empty() {
+    raise @codec.DataError::ConnectionFailed(
+      "Redis host must not be empty in URL",
+    )
+  }
+  let mut db : Int32 = 0
+  if !path_part.is_empty() {
+    if path_part.contains("/") {
+      raise @codec.DataError::ConnectionFailed(
+        "invalid Redis database index in URL: \{path_part}",
+      )
+    }
+    db = @string.parse_int(path_part) catch {
+      _ =>
+        raise @codec.DataError::ConnectionFailed(
+          "invalid Redis database index in URL: \{path_part}",
+        )
+    }
+    if db < 0 {
+      raise @codec.DataError::ConnectionFailed(
+        "Redis database index must be non-negative: \{db}",
+      )
+    }
+  }
+  RedisConfig::RedisConfig(
+    host~,
+    port~,
+    username?,
+    password?,
+    db~,
+    protocol_version=2,
+    tls~,
+  )
+}
+
+///|
 priv enum PendingOutcome {
   Pending
   Done(@resp.RespValue)

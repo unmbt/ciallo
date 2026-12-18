@@ -2,7 +2,7 @@
 /// Opaque secret wrapper that ALWAYS redacts itself in Show, Debug, and ToJson.
 /// Call `.expose()` explicitly at the point of use.
 pub struct Secret[T] {
-  value : T
+  priv value : T
 }
 
 ///|

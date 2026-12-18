@@ -433,3 +433,33 @@ async test "RedisKvStore maps DataError variants to @runtime.RuntimeError" {
   }
   assert_true(got_io)
 }
+
+///|
+async test "TASK-02: RedisHealthCheck reports PING success and connection failure" {
+  let ok_mock = PluginMockTransport::new()
+  let ok_client = @redis_client.RedisClient::from_transport(
+    ok_mock as &@redis_client.RedisTransport,
+  )
+  let ok_probe : &@runtime.HealthCheck = @redis_plugin.RedisHealthCheck::RedisHealthCheck(
+    ok_client,
+    name="cache",
+  )
+  assert_eq(ok_probe.check_name(), "cache")
+  let ok_status = ok_probe.check()
+  assert_true(ok_status.ok)
+  assert_eq(ok_status.detail, Some("PONG"))
+  assert_true(ok_status.elapsed_micros >= 0L)
+
+  let err_mock = PluginMockTransport::new()
+  err_mock.fail_next = Some(@codec.DataError::ConnectionFailed("refused"))
+  let err_client = @redis_client.RedisClient::from_transport(
+    err_mock as &@redis_client.RedisTransport,
+  )
+  let err_probe : &@runtime.HealthCheck = @redis_plugin.RedisHealthCheck::RedisHealthCheck(
+    err_client,
+  )
+  assert_eq(err_probe.check_name(), "ciallo-redis")
+  let err_status = err_probe.check()
+  assert_false(err_status.ok)
+  assert_true(err_status.detail.unwrap_or("").contains("refused"))
+}

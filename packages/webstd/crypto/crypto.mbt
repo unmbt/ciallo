@@ -246,6 +246,136 @@ fn sha256_state_to_bytes(state : FixedArray[UInt32]) -> Bytes {
 }
 
 ///|
+/// Streaming FIPS 180-4 SHA-256 hash state supporting incremental `update`
+/// across arbitrary chunk boundaries (aligned with `Poly1305State`).
+/// Calling `finalize` is idempotent; subsequent `update` calls are ignored
+/// until `reset` is invoked.
+pub struct Sha256State {
+  priv state : FixedArray[UInt32]
+  priv w : FixedArray[UInt32]
+  priv buf : FixedArray[Byte]
+  priv mut buf_len : Int32
+  priv mut total_bytes : UInt64
+  priv mut finalized : Bool
+}
+
+///|
+/// Initializes a new streaming SHA-256 state.
+pub fn Sha256State::Sha256State() -> Sha256State {
+  let state : FixedArray[UInt32] = FixedArray::make(8, 0U)
+  sha256_init_state(state)
+  {
+    state,
+    w: FixedArray::make(64, 0U),
+    buf: FixedArray::make(64, b'\x00'),
+    buf_len: 0,
+    total_bytes: 0UL,
+    finalized: false,
+  }
+}
+
+///|
+/// Absorbs `data` into the SHA-256 state without allocating intermediate buffers.
+pub fn Sha256State::update(self : Sha256State, data : BytesView) -> Unit {
+  if self.finalized || data.is_empty() {
+    return
+  }
+  let len = data.length()
+  self.total_bytes = self.total_bytes + len.to_uint64()
+  let mut off = 0
+  if self.buf_len > 0 {
+    let need = 64 - self.buf_len
+    let take = if len < need { len } else { need }
+    for i in 0..<take {
+      self.buf[self.buf_len + i] = data[i]
+    }
+    self.buf_len = self.buf_len + take
+    off = take
+    if self.buf_len == 64 {
+      sha256_compress_fixed(self.state, self.w, self.buf, 0)
+      self.buf_len = 0
+    }
+  }
+  while off + 64 <= len {
+    sha256_compress_view(self.state, self.w, data, off)
+    off = off + 64
+  }
+  let rem = len - off
+  if rem > 0 {
+    for i in 0..<rem {
+      self.buf[i] = data[off + i]
+    }
+    self.buf_len = rem
+  }
+}
+
+///|
+/// Finalizes the SHA-256 digest and returns the 32-byte result.
+/// Idempotent across repeated calls.
+pub fn Sha256State::finalize(self : Sha256State) -> Bytes {
+  if !self.finalized {
+    self.finalized = true
+    let mut rem = self.buf_len
+    self.buf[rem] = b'\x80'
+    rem = rem + 1
+    if rem > 56 {
+      for i in rem..<64 {
+        self.buf[i] = b'\x00'
+      }
+      sha256_compress_fixed(self.state, self.w, self.buf, 0)
+      rem = 0
+    }
+    for i in rem..<56 {
+      self.buf[i] = b'\x00'
+    }
+    let total_bits = self.total_bytes * 8UL
+    for i in 0..<8 {
+      let shift = (7 - i) * 8
+      self.buf[56 + i] = ((total_bits >> shift) & 0xFFUL).to_byte()
+    }
+    sha256_compress_fixed(self.state, self.w, self.buf, 0)
+    self.buf_len = 0
+  }
+  sha256_state_to_bytes(self.state)
+}
+
+///|
+/// Finalizes the SHA-256 digest and returns the lowercase 64-char hex string.
+pub fn Sha256State::finalize_hex(self : Sha256State) -> String {
+  bytes_to_hex(self.finalize()[:])
+}
+
+///|
+/// Resets the state back to its initial empty SHA-256 digest state.
+pub fn Sha256State::reset(self : Sha256State) -> Unit {
+  sha256_init_state(self.state)
+  self.buf_len = 0
+  self.total_bytes = 0UL
+  self.finalized = false
+}
+
+///|
+/// Returns an independent copy of the current SHA-256 state (useful for mid-stream snapshots).
+pub fn Sha256State::clone(self : Sha256State) -> Sha256State {
+  let state : FixedArray[UInt32] = FixedArray::make(8, 0U)
+  for i in 0..<8 {
+    state[i] = self.state[i]
+  }
+  let buf : FixedArray[Byte] = FixedArray::make(64, b'\x00')
+  for i in 0..<self.buf_len {
+    buf[i] = self.buf[i]
+  }
+  {
+    state,
+    w: FixedArray::make(64, 0U),
+    buf,
+    buf_len: self.buf_len,
+    total_bytes: self.total_bytes,
+    finalized: self.finalized,
+  }
+}
+
+///|
 /// FIPS 180-4 SHA-256 returning 32-byte digest (streaming zero-copy over input blocks).
 pub fn sha256(data : BytesView) -> Bytes {
   let state : FixedArray[UInt32] = FixedArray::make(8, 0U)

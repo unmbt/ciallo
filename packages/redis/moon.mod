@@ -17,5 +17,6 @@ preferred_target = "native"
 supported_targets = "-all+native+js+wasm+wasm-gc"
 
 import {
+  "unmbt/webstd@0.3.0",
   "unmbt/ciallo-data@0.2.1",
 }

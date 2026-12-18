@@ -4,6 +4,7 @@ import {
   "unmbt/ciallo/runtime",
   "unmbt/ciallo/core",
   "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-orm/dialect",
   "unmbt/ciallo-orm/schema" @orm_schema,
   "unmbt/ciallo-orm/query",
 }

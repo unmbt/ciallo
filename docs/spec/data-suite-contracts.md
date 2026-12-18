@@ -670,6 +670,8 @@ pub fn RedisConfig::RedisConfig(
   tls? : Bool,
 ) -> RedisConfig { ... }
 
+declare pub fn RedisConfig::from_url(StringView) -> RedisConfig raise @codec.DataError
+
 declare pub async fn RedisClient::connect(
   config? : RedisConfig,
   telemetry? : @telemetry.TelemetryConfig,

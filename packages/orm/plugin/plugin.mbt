@@ -104,18 +104,38 @@ pub async fn data_error_mapper(
 }
 
 ///|
-priv struct OrmHealthCheck {
-  name : String
-  db : @query.Db
+fn dialect_label(kind : @dialect.DialectKind) -> String {
+  match kind {
+    @dialect.DialectKind::Postgres => "postgres"
+    @dialect.DialectKind::MySql => "mysql"
+    @dialect.DialectKind::Sqlite => "sqlite"
+  }
 }
 
 ///|
-impl @runtime.HealthCheck for OrmHealthCheck with fn check_name(self) -> String {
+/// Built-in readiness `HealthCheck` executing `SELECT 1` against a `@query.Db`,
+/// recording the SQL dialect and elapsed duration in microseconds.
+pub struct SqlHealthCheck {
+  priv name : String
+  priv db : @query.Db
+}
+
+///|
+pub fn SqlHealthCheck::SqlHealthCheck(
+  db : @query.Db,
+  name~ : String = "ciallo-orm",
+) -> SqlHealthCheck {
+  { name, db, }
+}
+
+///|
+pub impl @runtime.HealthCheck for SqlHealthCheck with fn check_name(self) -> String {
   self.name
 }
 
 ///|
-impl @runtime.HealthCheck for OrmHealthCheck with fn check(self) -> @runtime.HealthStatus {
+pub impl @runtime.HealthCheck for SqlHealthCheck with fn check(self) -> @runtime.HealthStatus {
+  let dialect = dialect_label(self.db.dialect())
   let start = @async.now()
   let res : Result[Array[@orm_schema.SqlRow], @codec.DataError] = Ok(
     @query.raw_query(self.db, "SELECT 1"),
@@ -128,14 +148,14 @@ impl @runtime.HealthCheck for OrmHealthCheck with fn check(self) -> @runtime.Hea
       {
         name: self.name,
         ok: true,
-        detail: Some("SELECT 1 ok"),
+        detail: Some("SELECT 1 ok (\{dialect})"),
         elapsed_micros: elapsed,
       }
     Err(e) =>
       {
         name: self.name,
         ok: false,
-        detail: Some(e.summary()),
+        detail: Some("\{dialect}: \{e.summary()}"),
         elapsed_micros: elapsed,
       }
   }
@@ -214,7 +234,7 @@ pub impl @core.CapabilityBundle for OrmBundle with fn install(self, app) -> Unit
       ignore(app.provide(db_key, singleton_db))
       ignore(
         app.register_health_check(
-          ({ name: self.name, db: singleton_db, } : OrmHealthCheck)
+          SqlHealthCheck::SqlHealthCheck(singleton_db, name=self.name)
           as &@runtime.HealthCheck,
         ),
       )

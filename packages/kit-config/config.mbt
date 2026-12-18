@@ -17,14 +17,88 @@ fn deep_merge_json(base : Json, over : Json) -> Json {
 }
 
 ///|
-fn coerce_env_json(val : Json, node : @schema.SchemaNode) -> Json {
-  let resolved = match node {
+priv enum EnvMask {
+  Leaf(Bool)
+  Obj(Map[String, EnvMask])
+}
+
+///|
+fn env_mask_for_json(val : Json, is_env : Bool) -> EnvMask {
+  match val {
+    Object(map) => {
+      let out : Map[String, EnvMask] = Map([])
+      map.each((k, v) => out[k] = env_mask_for_json(v, is_env))
+      EnvMask::Obj(out)
+    }
+    _ => EnvMask::Leaf(is_env)
+  }
+}
+
+///|
+fn merge_env_mask(base : EnvMask, over : EnvMask) -> EnvMask {
+  match (base, over) {
+    (Obj(b_map), Obj(o_map)) => {
+      let out : Map[String, EnvMask] = Map([])
+      b_map.each((k, v) => out[k] = v)
+      o_map.each((k, v) => {
+        match out.get(k) {
+          Some(existing) => out[k] = merge_env_mask(existing, v)
+          None => out[k] = v
+        }
+      })
+      EnvMask::Obj(out)
+    }
+    (_, v) => v
+  }
+}
+
+///|
+fn env_mask_flag(mask : EnvMask) -> Bool {
+  match mask {
+    Leaf(b) => b
+    Obj(_) => false
+  }
+}
+
+///|
+fn env_mask_child(mask : EnvMask, key : String) -> EnvMask {
+  match mask {
+    Obj(map) => map.get(key).unwrap_or(EnvMask::Leaf(false))
+    Leaf(b) => EnvMask::Leaf(b)
+  }
+}
+
+///|
+fn resolve_schema(node : @schema.SchemaNode) -> @schema.SchemaNode {
+  match node {
     @schema.SchemaNode::Ref(r) => r.resolve()
     other => other
   }
+}
+
+///|
+fn split_csv_strings(s : String) -> Array[Json] {
+  let out : Array[Json] = []
+  for part in s.split(",") {
+    let trimmed = part.trim().to_owned()
+    if !trimmed.is_empty() {
+      out.push(Json::string(trimmed))
+    }
+  }
+  out
+}
+
+///|
+fn coerce_env_json(
+  val : Json,
+  node : @schema.SchemaNode,
+  mask : EnvMask,
+) -> Json {
+  let resolved = resolve_schema(node)
+  let from_env = env_mask_flag(mask)
   match (val, resolved) {
     (String(s), @schema.SchemaNode::Boolean(..)) => {
-      let lower = s.to_lower()
+      let lower = s.trim().to_lower()
       if lower == "true" || lower == "1" {
         Json::boolean(true)
       } else if lower == "false" || lower == "0" {
@@ -34,13 +108,18 @@ fn coerce_env_json(val : Json, node : @schema.SchemaNode) -> Json {
       }
     }
     (String(s), @schema.SchemaNode::Integer(..)) => {
-      let parsed = @string.parse_int64(s) catch { _ => return val }
+      let parsed = @string.parse_int64(s.trim()) catch { _ => return val }
       Json::number(parsed.to_double())
     }
     (String(s), @schema.SchemaNode::Number(..)) => {
-      let parsed = @string.parse_double(s) catch { _ => return val }
+      let parsed = @string.parse_double(s.trim()) catch { _ => return val }
       Json::number(parsed)
     }
+    (String(s), @schema.SchemaNode::Array(items=item_schema, ..)) if from_env =>
+      match resolve_schema(item_schema) {
+        @schema.SchemaNode::String(..) => Json::array(split_csv_strings(s))
+        _ => val
+      }
     (Number(n, ..), @schema.SchemaNode::Int64String(..)) =>
       Json::string(n.to_int64().to_string())
     (Object(map), @schema.SchemaNode::Object(fields~, ..)) => {
@@ -48,16 +127,38 @@ fn coerce_env_json(val : Json, node : @schema.SchemaNode) -> Json {
       map.each((k, v) => out[k] = v)
       for field in fields {
         match out.get(field.name) {
-          Some(v) => out[field.name] = coerce_env_json(v, field.schema)
+          Some(v) => {
+            let child_mask = env_mask_child(mask, field.name)
+            let is_blank_env = env_mask_flag(child_mask) &&
+              v is String(s) &&
+              s.trim().is_empty()
+            if is_blank_env && !field.required {
+              out.remove(field.name)
+            } else if is_blank_env &&
+              resolve_schema(field.schema) is @schema.SchemaNode::Nullable(_) {
+              out[field.name] = Json::null()
+            } else {
+              out[field.name] = coerce_env_json(v, field.schema, child_mask)
+            }
+          }
           None => ()
         }
       }
       Json::object(out)
     }
     (Array(items), @schema.SchemaNode::Array(items=item_schema, ..)) =>
-      Json::array(items.map(it => coerce_env_json(it, item_schema)))
+      Json::array(
+        items.map(it => {
+          coerce_env_json(it, item_schema, EnvMask::Leaf(from_env))
+        }),
+      )
     (Null, @schema.SchemaNode::Nullable(_)) => Json::null()
-    (v, @schema.SchemaNode::Nullable(inner)) => coerce_env_json(v, inner)
+    (v, @schema.SchemaNode::Nullable(inner)) =>
+      if from_env && v is String(s) && s.trim().is_empty() {
+        Json::null()
+      } else {
+        coerce_env_json(v, inner, mask)
+      }
     _ => val
   }
 }
@@ -66,12 +167,13 @@ fn coerce_env_json(val : Json, node : @schema.SchemaNode) -> Json {
 /// Layered configuration loader: Defaults -> TOML -> JSON -> Dotenv -> Env -> Workers Binding.
 pub struct ConfigLoader {
   layers : Array[Json]
+  priv layer_is_env : Array[Bool]
   priv mut first_env_layer_idx : Int32?
 }
 
 ///|
 pub fn ConfigLoader::ConfigLoader() -> ConfigLoader {
-  { layers: [], first_env_layer_idx: None, }
+  { layers: [], layer_is_env: [], first_env_layer_idx: None, }
 }
 
 ///|
@@ -80,6 +182,7 @@ pub fn ConfigLoader::with_defaults(
   defaults : Json,
 ) -> ConfigLoader {
   self.layers.push(defaults)
+  self.layer_is_env.push(false)
   self
 }
 
@@ -92,6 +195,7 @@ pub fn ConfigLoader::with_json(
     err => raise ConfigError::ParseError(source="json", message=err.to_string())
   }
   self.layers.push(parsed)
+  self.layer_is_env.push(false)
   self
 }
 
@@ -102,6 +206,7 @@ pub fn ConfigLoader::with_toml(
 ) -> ConfigLoader raise ConfigError {
   let parsed = parse_toml(toml_text)
   self.layers.push(parsed)
+  self.layer_is_env.push(false)
   self
 }
 
@@ -148,9 +253,13 @@ pub fn ConfigLoader::with_dotenv(
   match self.first_env_layer_idx {
     Some(idx) => {
       self.layers.insert(idx, layer)
+      self.layer_is_env.insert(idx, true)
       self.first_env_layer_idx = Some(idx + 1)
     }
-    None => self.layers.push(layer)
+    None => {
+      self.layers.push(layer)
+      self.layer_is_env.push(true)
+    }
   }
   self
 }
@@ -168,6 +277,7 @@ pub fn ConfigLoader::with_env_vars(
     self.first_env_layer_idx = Some(self.layers.length())
   }
   self.layers.push(env_vars_to_json(vars, prefix))
+  self.layer_is_env.push(true)
   self
 }
 
@@ -199,6 +309,7 @@ pub fn ConfigLoader::with_binding_json(
     self.first_env_layer_idx = Some(self.layers.length())
   }
   self.layers.push(binding)
+  self.layer_is_env.push(false)
   self
 }
 
@@ -212,12 +323,39 @@ pub fn ConfigLoader::merged_raw(self : ConfigLoader) -> Json {
 }
 
 ///|
+fn ConfigLoader::merged_with_env_mask(self : ConfigLoader) -> (Json, EnvMask) {
+  let mut acc : Json = Json::object(Map([]))
+  let mut mask : EnvMask = EnvMask::Obj(Map([]))
+  for i in 0..<self.layers.length() {
+    let layer = self.layers[i]
+    let is_env = if i < self.layer_is_env.length() {
+      self.layer_is_env[i]
+    } else {
+      false
+    }
+    acc = deep_merge_json(acc, layer)
+    mask = merge_env_mask(mask, env_mask_for_json(layer, is_env))
+  }
+  (acc, mask)
+}
+
+///|
 /// Coerces environment strings according to `schema` and Fail-Fast validates.
+///
+/// Coercion rules:
+/// - `Boolean`, `Integer`, and `Number` strings are trimmed before parsing.
+/// - For `Array(String)` fields originating from `.env` or process env layers,
+///   a string is split on `,`, trimmed per item, and empty items are dropped.
+/// - Blank strings (`""` / whitespace-only) originating from `.env` or process env
+///   layers are omitted for optional fields (`required=false`), mapped to `null`
+///   for required `Nullable` fields, and preserved for required non-nullable fields
+///   (so `min_len` and numeric checks continue to fail fast).
 pub fn ConfigLoader::load_json(
   self : ConfigLoader,
   schema : @schema.SchemaNode,
 ) -> Json raise ConfigError {
-  let coerced = coerce_env_json(self.merged_raw(), schema)
+  let (raw, mask) = self.merged_with_env_mask()
+  let coerced = coerce_env_json(raw, schema, mask)
   let issues = @schema.validate_json(coerced, schema)
   if !issues.is_empty() {
     raise ConfigError::ValidationFailed(issues~)

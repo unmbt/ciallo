@@ -23,6 +23,12 @@ pub fn upstash_transport(url~ : String, token~ : String, http_client~ : &@runtim
 // Errors
 
 // Types and methods
+pub struct RedisHealthCheck {
+  // private fields
+}
+pub fn RedisHealthCheck::RedisHealthCheck(@client.RedisClient, name? : String) -> Self
+pub impl @runtime.HealthCheck for RedisHealthCheck
+
 pub struct RedisKvStore {
   client : @client.RedisClient
   namespace_prefix : String

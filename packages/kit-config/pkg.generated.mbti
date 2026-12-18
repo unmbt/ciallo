@@ -41,7 +41,7 @@ pub fn ConfigLoader::with_json(Self, StringView) -> Self raise ConfigError
 pub fn ConfigLoader::with_toml(Self, StringView) -> Self raise ConfigError
 
 pub struct Secret[T] {
-  value : T
+  // private fields
 }
 pub fn[T] Secret::Secret(T) -> Self[T]
 pub fn[T] Secret::expose(Self[T]) -> T
