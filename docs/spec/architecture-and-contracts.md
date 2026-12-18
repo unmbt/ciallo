@@ -2599,3 +2599,20 @@ declare pub fn CronLockGuard::from_lease(lease : &@runtime.DistributedLockLease,
 declare pub async fn CronLockGuard::extend_ttl(self : CronLockGuard) -> Bool
 // CronRunner::CronRunner 新增可选参数 lock_renew_interval_ms? : Int32
 ```
+
+### 3.19 `v0.5` Round 4 Wave 5 契约增补（`unmbt/ciallo/schema` 代码生成运行时辅助，`TASK-15`）
+
+为降低 `ciallo-gen schema` 产物的样板膨胀比（尤其是 `#ciallo.serde(rename_all=...)` 场景），在 `unmbt/ciallo/schema`（全四目标）新增 9 个零反射小型运行时辅助：
+
+```moonbit
+// --- unmbt/ciallo/schema (packages/ciallo/schema, -all+native+js+wasm+wasm-gc) ---
+declare pub fn[T : Schema] field_of(name : String, _proxy : T?, required? : Bool, description? : String) -> ObjectField
+declare pub fn[T : Schema] lazy_schema_ref(default_id : String, _proxy : T?) -> SchemaNode
+declare pub fn with_visiting_flag(flag : @ref.Ref[Bool], check : () -> Bool) -> Bool
+declare pub fn with_visiting_key(visiting : Map[String, Bool], key : String, check : () -> Bool) -> Bool
+declare pub fn[T : ToJson] set_opt_json(obj : Map[String, @json.Json], key : String, value : T?) -> Unit
+declare pub fn expect_json_object(json : @json.Json, path : @json.DecodeContext, type_name : String) -> Map[String, @json.Json] raise @json.JsonDecodeError
+declare pub fn[T : @json.FromJson] req_json_field(obj : Map[String, @json.Json], key : String, path : @json.DecodeContext) -> T raise @json.JsonDecodeError
+declare pub fn[T : @json.FromJson] opt_json_field(obj : Map[String, @json.Json], key : String, path : @json.DecodeContext) -> T? raise @json.JsonDecodeError
+declare pub fn[T : @json.FromJson] opt_nullable_json_field(obj : Map[String, @json.Json], key : String, path : @json.DecodeContext) -> T? raise @json.JsonDecodeError
+```

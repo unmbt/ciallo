@@ -78,11 +78,7 @@ export function splitGlobPrefix(pattern: string): { base: string; rest: string }
  * Recursively walks `rootDir` returning relative POSIX-normalized file paths,
  * skipping default build/cache/dependency directories.
  */
-export function walkFilesSync(
-  rootDir: string,
-  relPrefix = "",
-  out: string[] = [],
-): string[] {
+export function walkFilesSync(rootDir: string, relPrefix = "", out: string[] = []): string[] {
   let entries;
   try {
     entries = readdirSync(rootDir, { withFileTypes: true });

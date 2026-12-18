@@ -7,10 +7,7 @@ export {
   VIRTUAL_SHIM_PREFIX,
   type CialloWintertcShimsOptions,
 } from "./shims.js";
-export {
-  cialloBundleSsrReact,
-  type CialloBundleSsrReactOptions,
-} from "./ssr.js";
+export { cialloBundleSsrReact, type CialloBundleSsrReactOptions } from "./ssr.js";
 
 export interface CialloVinextOptions {
   /**

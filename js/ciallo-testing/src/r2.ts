@@ -46,13 +46,7 @@ export interface R2Objects {
 }
 
 export type R2PutValue =
-  | Uint8Array
-  | ArrayBuffer
-  | ArrayBufferView
-  | string
-  | Blob
-  | ReadableStream<Uint8Array>
-  | null;
+  Uint8Array | ArrayBuffer | ArrayBufferView | string | Blob | ReadableStream<Uint8Array> | null;
 
 export interface MemoryR2Bucket {
   put(key: string, value: R2PutValue, options?: R2PutOptions): Promise<R2ObjectMetadata>;

@@ -29,25 +29,23 @@ test "generate_schema_source handles canonical Int32, T?, Nullable[T]?, unit enu
   )
   assert_true(
     out.contains(
-      "@schema.ObjectField::ObjectField(\"name\", @schema.SchemaNode::string(min_len=1, max_len=64, meta=@schema.SchemaMeta::SchemaMeta()), required=false)",
+      "@schema.ObjectField::ObjectField(\"name\", @schema.SchemaNode::string(min_len=1, max_len=64), required=false)",
     ),
   )
   assert_true(
     out.contains(
-      "@schema.ObjectField::ObjectField(\"bio\", @schema.schema_ref_of((None : @schema.Nullable[String]?)), required=false)",
+      "@schema.field_of(\"bio\", (None : @schema.Nullable[String]?), required=false)",
     ),
   )
   assert_true(
-    out.contains(
-      "@schema.ObjectField::ObjectField(\"age\", @schema.schema_ref_of((None : Int32?)), required=false)",
-    ),
+    out.contains("@schema.field_of(\"age\", (None : Int32?), required=false)"),
   )
   assert_true(
     out.contains(
       "pub impl[T : @schema.Schema] @schema.Schema for Envelope[T] with fn schema_node",
     ),
   )
-  assert_true(out.contains("@schema.SchemaNode::schema_ref("))
+  assert_true(out.contains("@schema.lazy_schema_ref("))
 }
 
 ///|

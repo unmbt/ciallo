@@ -249,7 +249,9 @@ export async function withSpawnedServer<T>(
     return parts.length > 0 ? `\n${parts.join("\n")}` : "";
   };
 
-  let hasPrimaryError = false;
+  let result!: T;
+  let firstCleanupErr: unknown;
+  let hasCleanupErr = false;
   try {
     const deadline = Date.now() + timeoutMs;
     let lastProbeErr = "";
@@ -298,21 +300,16 @@ export async function withSpawnedServer<T>(
 
     // Invoke user callback strictly outside the readiness retry loop so callback
     // exceptions propagate immediately without being swallowed or retried.
-    return await fn({
+    result = await fn({
       baseUrl,
       port,
       child,
       getStdout: () => stdout,
       getStderr: () => stderr,
     });
-  } catch (err) {
-    hasPrimaryError = true;
-    throw err;
   } finally {
     await stopChildProcess(child, shutdownTimeoutMs);
     if (options.cleanupPaths && options.cleanupPaths.length > 0) {
-      let firstCleanupErr: unknown;
-      let hasCleanupErr = false;
       for (const p of options.cleanupPaths) {
         try {
           await removeWithRetry(p);
@@ -323,9 +320,10 @@ export async function withSpawnedServer<T>(
           }
         }
       }
-      if (hasCleanupErr && !hasPrimaryError) {
-        throw firstCleanupErr;
-      }
     }
   }
+  if (hasCleanupErr) {
+    throw firstCleanupErr;
+  }
+  return result;
 }

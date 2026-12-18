@@ -98,8 +98,14 @@ test("virtual shim modules execute cleanly with POSIX path, Buffer, and UTF-8 cr
   const bUtf8 = bufMod.Buffer.from("hello 世界", "utf8");
   assert.equal(bUtf8.toString("utf8"), "hello 世界");
   assert.equal(bUtf8.toString("utf8", 0, 5), "hello");
-  assert.equal(bufMod.Buffer.from(bUtf8.toString("base64"), "base64").toString("utf8"), "hello 世界");
-  assert.equal(bufMod.Buffer.from(bUtf8.toString("base64url"), "base64url").toString("utf8"), "hello 世界");
+  assert.equal(
+    bufMod.Buffer.from(bUtf8.toString("base64"), "base64").toString("utf8"),
+    "hello 世界",
+  );
+  assert.equal(
+    bufMod.Buffer.from(bUtf8.toString("base64url"), "base64url").toString("utf8"),
+    "hello 世界",
+  );
   assert.equal(bufMod.Buffer.from("6869", "hex").toString("utf8"), "hi");
   assert.deepEqual(Array.from(bufMod.Buffer.from("686g", "hex")), [0x68]);
   assert.equal(bufMod.Buffer.from("hi", "utf8").toString("hex"), "6869");
@@ -122,7 +128,10 @@ test("virtual shim modules execute cleanly with POSIX path, Buffer, and UTF-8 cr
   // node:crypto UTF-8 parity
   const cryptoMod = await importCode(plugin.load(`${VIRTUAL_SHIM_PREFIX}node:crypto`));
   const hStr = cryptoMod.createHash("sha256").update("世界").digest("hex");
-  const hBytes = cryptoMod.createHash("sha256").update(new TextEncoder().encode("世界")).digest("hex");
+  const hBytes = cryptoMod
+    .createHash("sha256")
+    .update(new TextEncoder().encode("世界"))
+    .digest("hex");
   assert.equal(hStr, hBytes);
   assert.match(cryptoMod.randomUUID(), /^[0-9a-f-]{36}$/i);
   assert.equal(cryptoMod.randomBytes(16).byteLength, 16);
@@ -193,10 +202,7 @@ test("cialloBundleSsrReact supports Vite 8 rolldown and Vite 6/7 rollup, and fai
     plugin.renderChunk.call({ environment: { name: "client" } }, "const orig = globalThis.fetch;"),
     null,
   );
-  assert.equal(
-    plugin.renderChunk.call({}, "const orig = globalThis.fetch;"),
-    null,
-  );
+  assert.equal(plugin.renderChunk.call({}, "const orig = globalThis.fetch;"), null);
   assert.equal(
     plugin.renderChunk.call({ environment: { name: "ssr" } }, "export const x = 1;"),
     null,

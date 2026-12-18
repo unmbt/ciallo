@@ -17,12 +17,7 @@ export type {
   TargetBuildConfig,
   WireGenConfig,
 } from "./config.js";
-export {
-  detectPackageManager,
-  isSchemaFileConfig,
-  loadConfig,
-  parseConfig,
-} from "./config.js";
+export { detectPackageManager, isSchemaFileConfig, loadConfig, parseConfig } from "./config.js";
 
 export type {
   BuildTarget,
@@ -74,16 +69,8 @@ export {
 
 export { globToRegExp, normalizeSlashes, splitGlobPrefix } from "./glob.js";
 
-export type {
-  ResolveToolOptions,
-  ToolInvocation,
-  ToolSource,
-} from "./resolve.js";
-export {
-  findCialloRoot,
-  resolveCialloGen,
-  resolveQjsPack,
-} from "./resolve.js";
+export type { ResolveToolOptions, ToolInvocation, ToolSource } from "./resolve.js";
+export { findCialloRoot, resolveCialloGen, resolveQjsPack } from "./resolve.js";
 
 export type {
   CaptureResult,

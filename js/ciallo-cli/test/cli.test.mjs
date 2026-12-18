@@ -32,9 +32,7 @@ import {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DIST_CLI = resolve(__dirname, "../dist/cli.js");
-const PKG_JSON = JSON.parse(
-  readFileSync(resolve(__dirname, "../package.json"), "utf8"),
-);
+const PKG_JSON = JSON.parse(readFileSync(resolve(__dirname, "../package.json"), "utf8"));
 
 function withTempDir(fn) {
   const dir = mkdtempSync(join(tmpdir(), "ciallo-cli-test-"));
@@ -132,10 +130,7 @@ test("resolvePlatformCommand respects Windows PATH directory precedence, quoted 
     "build with space",
     "50%",
   ]);
-  assert.equal(
-    cmdLine,
-    '"C:\\Program Files\\nodejs\\npm.cmd" run "build with space" "50%"',
-  );
+  assert.equal(cmdLine, '"C:\\Program Files\\nodejs\\npm.cmd" run "build with space" "50%"');
 
   // On Windows, empirically execute a .cmd shim inside a directory containing spaces without DEP0190
   if (process.platform === "win32") {
@@ -157,10 +152,7 @@ test("resolvePlatformCommand respects Windows PATH directory precedence, quoted 
 });
 
 test("parseConfig rejects empty optional strings and mbt withRuntime: true", () => {
-  assert.throws(
-    () => parseConfig({ frontendDir: "   " }),
-    /must be a non-empty string/,
-  );
+  assert.throws(() => parseConfig({ frontendDir: "   " }), /must be a non-empty string/);
   assert.throws(
     () =>
       parseConfig({
@@ -194,9 +186,7 @@ test("resolveCialloGen validates cialloRoot, picks newest wasm, forwards env, an
     });
     assert.equal(moonxRes.source, "moonx");
     assert.equal(moonxRes.command, "moonx");
-    assert.deepEqual(moonxRes.prefixArgs, [
-      "unmbt/ciallo-gen/cmd/ciallo-gen@0.5.0",
-    ]);
+    assert.deepEqual(moonxRes.prefixArgs, ["unmbt/ciallo-gen/cmd/ciallo-gen@0.5.0"]);
 
     // Local ciallo with source but no wasm -> triggers auto-build and forwards env
     mkdirSync(join(cialloDir, "packages/gen/cmd/ciallo-gen"), { recursive: true });
@@ -457,30 +447,24 @@ test("built dist/cli.js artifact exists", () => {
 });
 
 test("TASK-03: multi-app Monorepo config supports apps.*, eden arrays, --app filtering, and --check across apps", () => {
-  assert.deepEqual(
-    parseCliArgs(["gen", "--app", "admin-server", "--check"]),
-    {
-      kind: "gen",
-      check: true,
-      app: "admin-server",
-      configPath: undefined,
-      cialloRoot: undefined,
-      cialloGenWasm: undefined,
-    },
-  );
-  assert.deepEqual(
-    parseCliArgs(["build", "native", "--app=job-server", "--skip-frontend"]),
-    {
-      kind: "build",
-      target: "native",
-      check: false,
-      skipFrontend: true,
-      app: "job-server",
-      configPath: undefined,
-      cialloRoot: undefined,
-      qjsPackBin: undefined,
-    },
-  );
+  assert.deepEqual(parseCliArgs(["gen", "--app", "admin-server", "--check"]), {
+    kind: "gen",
+    check: true,
+    app: "admin-server",
+    configPath: undefined,
+    cialloRoot: undefined,
+    cialloGenWasm: undefined,
+  });
+  assert.deepEqual(parseCliArgs(["build", "native", "--app=job-server", "--skip-frontend"]), {
+    kind: "build",
+    target: "native",
+    check: false,
+    skipFrontend: true,
+    app: "job-server",
+    configPath: undefined,
+    cialloRoot: undefined,
+    qjsPackBin: undefined,
+  });
 
   const cfg = parseConfig({
     gen: {
@@ -591,7 +575,8 @@ test("TASK-03: multi-app Monorepo config supports apps.*, eden arrays, --app fil
       /Unknown app 'toString'/,
     );
     assert.throws(
-      () => runGen(cfg, { cwd: root, app: "constructor", cialloGenWasm: fakeWasm, runner: () => {} }),
+      () =>
+        runGen(cfg, { cwd: root, app: "constructor", cialloGenWasm: fakeWasm, runner: () => {} }),
       /Unknown app 'constructor'/,
     );
 
@@ -614,21 +599,12 @@ test("TASK-03: multi-app Monorepo config supports apps.*, eden arrays, --app fil
         }),
       /OpenAPI snapshot drift detected/,
     );
-    assert.equal(
-      readFileSync(oaPath, "utf8"),
-      '{"openapi":"3.1.0","info":{"version":"1.0"}}\n',
-    );
+    assert.equal(readFileSync(oaPath, "utf8"), '{"openapi":"3.1.0","info":{"version":"1.0"}}\n');
   });
 
   // Reserved prototype app keys rejected
-  assert.throws(
-    () => parseConfig({ apps: { constructor: {} } }),
-    /invalid app name 'constructor'/,
-  );
+  assert.throws(() => parseConfig({ apps: { constructor: {} } }), /invalid app name 'constructor'/);
 
   // Empty eden array rejected
-  assert.throws(
-    () => parseConfig({ gen: { eden: [] } }),
-    /'gen\.eden' array must not be empty/,
-  );
+  assert.throws(() => parseConfig({ gen: { eden: [] } }), /'gen\.eden' array must not be empty/);
 });

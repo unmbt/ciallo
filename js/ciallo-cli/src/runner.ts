@@ -22,7 +22,7 @@ const WIN_CMD_SHIMS = new Set(["pnpm", "npm", "npx", "corepack"]);
 
 function stripOuterQuotes(s: string): string {
   const trimmed = s.trim();
-  if (trimmed.length >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
     return trimmed.slice(1, -1);
   }
   return trimmed;
@@ -85,20 +85,17 @@ export function quoteWindowsCmdToken(token: string): string {
     throw new Error("Command arguments must not contain CR, LF, or NUL characters");
   }
   if (token.length === 0) {
-    return "\"\"";
+    return '""';
   }
   // Escape embedded double quotes; quote tokens with whitespace or cmd.exe metacharacters
-  const escaped = token.replace(/"/g, "\"\"");
+  const escaped = token.replace(/"/g, '""');
   if (/[\s"&|<>^()!;=,%]/.test(token)) {
     return `"${escaped}"`;
   }
   return escaped;
 }
 
-export function buildWindowsCmdLine(
-  command: string,
-  args: readonly string[],
-): string {
+export function buildWindowsCmdLine(command: string, args: readonly string[]): string {
   const parts = [quoteWindowsCmdToken(command), ...args.map(quoteWindowsCmdToken)];
   return parts.join(" ");
 }
@@ -115,15 +112,9 @@ export function runCommand(spec: CommandSpec): void {
   if (!spec.silent) {
     console.log(`==> ${pretty}`);
   }
-  const mergedEnv: NodeJS.ProcessEnv = spec.env
-    ? { ...process.env, ...spec.env }
-    : process.env;
+  const mergedEnv: NodeJS.ProcessEnv = spec.env ? { ...process.env, ...spec.env } : process.env;
   const effectivePath = mergedEnv["PATH"] ?? mergedEnv["Path"];
-  const resolved = resolvePlatformCommand(
-    spec.command,
-    process.platform,
-    effectivePath,
-  );
+  const resolved = resolvePlatformCommand(spec.command, process.platform, effectivePath);
 
   const res = resolved.useCmdShim
     ? spawnSync(
@@ -163,9 +154,7 @@ export function runCommandCapture(
   spec: CommandSpec,
   platform: NodeJS.Platform = process.platform,
 ): CaptureResult {
-  const mergedEnv: NodeJS.ProcessEnv = spec.env
-    ? { ...process.env, ...spec.env }
-    : process.env;
+  const mergedEnv: NodeJS.ProcessEnv = spec.env ? { ...process.env, ...spec.env } : process.env;
   const effectivePath = mergedEnv["PATH"] ?? mergedEnv["Path"];
   const resolved = resolvePlatformCommand(spec.command, platform, effectivePath);
 
@@ -224,9 +213,7 @@ export interface ManagedProcess {
  */
 export function spawnManaged(spec: ManagedCommandSpec): ManagedProcess {
   const platform = spec.platform ?? process.platform;
-  const mergedEnv: NodeJS.ProcessEnv = spec.env
-    ? { ...process.env, ...spec.env }
-    : process.env;
+  const mergedEnv: NodeJS.ProcessEnv = spec.env ? { ...process.env, ...spec.env } : process.env;
   const effectivePath = mergedEnv["PATH"] ?? mergedEnv["Path"];
   const resolved = resolvePlatformCommand(spec.command, platform, effectivePath);
   const stdio: StdioOptions = spec.stdio ?? "inherit";

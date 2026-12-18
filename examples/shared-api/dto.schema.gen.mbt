@@ -12,13 +12,7 @@ pub impl @schema.Schema for Priority with fn schema_node(_proxy) -> @schema.Sche
 
 ///|
 pub impl @schema.Schema for Priority with fn schema_ref(_proxy) -> @schema.SchemaNode {
-  let id = @schema.Schema::schema_id((None : Priority?)).unwrap_or("Priority")
-  @schema.SchemaNode::schema_ref(id~, build=() => @schema.Schema::schema_node((None : Priority?)))
-}
-
-///|
-pub impl @schema.Schema for Priority with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  false
+  @schema.lazy_schema_ref("Priority", (None : Priority?))
 }
 
 ///|
@@ -30,9 +24,9 @@ pub impl @schema.Schema for CreateTodoReq with fn schema_id(_proxy) -> String? {
 pub impl @schema.Schema for CreateTodoReq with fn schema_node(_proxy) -> @schema.SchemaNode {
   @schema.SchemaNode::object(
     [
-      @schema.ObjectField::ObjectField("title", @schema.SchemaNode::string(min_len=1, max_len=120, meta=@schema.SchemaMeta::SchemaMeta())),
-      @schema.ObjectField::ObjectField("note", @schema.schema_ref_of((None : String?)), required=false),
-      @schema.ObjectField::ObjectField("priority", @schema.schema_ref_of((None : Priority?)), required=false),
+      @schema.ObjectField::ObjectField("title", @schema.SchemaNode::string(min_len=1, max_len=120)),
+      @schema.field_of("note", (None : String?), required=false),
+      @schema.field_of("priority", (None : Priority?), required=false),
     ],
     schema_id?=@schema.Schema::schema_id((None : CreateTodoReq?)),
   )
@@ -40,8 +34,7 @@ pub impl @schema.Schema for CreateTodoReq with fn schema_node(_proxy) -> @schema
 
 ///|
 pub impl @schema.Schema for CreateTodoReq with fn schema_ref(_proxy) -> @schema.SchemaNode {
-  let id = @schema.Schema::schema_id((None : CreateTodoReq?)).unwrap_or("CreateTodoReq")
-  @schema.SchemaNode::schema_ref(id~, build=() => @schema.Schema::schema_node((None : CreateTodoReq?)))
+  @schema.lazy_schema_ref("CreateTodoReq", (None : CreateTodoReq?))
 }
 
 ///|
@@ -49,12 +42,7 @@ let _ciallo_visiting_CreateTodoReq : Ref[Bool] = { val: false, }
 
 ///|
 pub impl @schema.Schema for CreateTodoReq with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  if _ciallo_visiting_CreateTodoReq.val {
-    return false
-  }
-  _ciallo_visiting_CreateTodoReq.val = true
-  defer { _ciallo_visiting_CreateTodoReq.val = false }
-  @schema.Schema::contains_dynamic_or_sensitive((None : Priority?))
+  @schema.with_visiting_flag(_ciallo_visiting_CreateTodoReq, () => @schema.Schema::contains_dynamic_or_sensitive((None : Priority?)))
 }
 
 ///|
@@ -66,8 +54,8 @@ pub impl @schema.Schema for PatchTodoReq with fn schema_id(_proxy) -> String? {
 pub impl @schema.Schema for PatchTodoReq with fn schema_node(_proxy) -> @schema.SchemaNode {
   @schema.SchemaNode::object(
     [
-      @schema.ObjectField::ObjectField("title", @schema.SchemaNode::string(min_len=1, max_len=120, meta=@schema.SchemaMeta::SchemaMeta()), required=false),
-      @schema.ObjectField::ObjectField("note", @schema.schema_ref_of((None : @schema.Nullable[String]?)), required=false, description="PATCH tri-state: omitted => keep, null => clear, string => set"),
+      @schema.ObjectField::ObjectField("title", @schema.SchemaNode::string(min_len=1, max_len=120), required=false),
+      @schema.field_of("note", (None : @schema.Nullable[String]?), required=false, description="PATCH tri-state: omitted => keep, null => clear, string => set"),
     ],
     schema_id?=@schema.Schema::schema_id((None : PatchTodoReq?)),
   )
@@ -75,21 +63,7 @@ pub impl @schema.Schema for PatchTodoReq with fn schema_node(_proxy) -> @schema.
 
 ///|
 pub impl @schema.Schema for PatchTodoReq with fn schema_ref(_proxy) -> @schema.SchemaNode {
-  let id = @schema.Schema::schema_id((None : PatchTodoReq?)).unwrap_or("PatchTodoReq")
-  @schema.SchemaNode::schema_ref(id~, build=() => @schema.Schema::schema_node((None : PatchTodoReq?)))
-}
-
-///|
-let _ciallo_visiting_PatchTodoReq : Ref[Bool] = { val: false, }
-
-///|
-pub impl @schema.Schema for PatchTodoReq with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  if _ciallo_visiting_PatchTodoReq.val {
-    return false
-  }
-  _ciallo_visiting_PatchTodoReq.val = true
-  defer { _ciallo_visiting_PatchTodoReq.val = false }
-  @schema.Schema::contains_dynamic_or_sensitive((None : @schema.Nullable[String]?))
+  @schema.lazy_schema_ref("PatchTodoReq", (None : PatchTodoReq?))
 }
 
 ///|
@@ -101,10 +75,10 @@ pub impl @schema.Schema for TodoOut with fn schema_id(_proxy) -> String? {
 pub impl @schema.Schema for TodoOut with fn schema_node(_proxy) -> @schema.SchemaNode {
   @schema.SchemaNode::object(
     [
-      @schema.ObjectField::ObjectField("id", @schema.schema_ref_of((None : Int64?))),
-      @schema.ObjectField::ObjectField("title", @schema.schema_ref_of((None : String?))),
-      @schema.ObjectField::ObjectField("note", @schema.schema_ref_of((None : @schema.Nullable[String]?))),
-      @schema.ObjectField::ObjectField("priority", @schema.schema_ref_of((None : Priority?))),
+      @schema.field_of("id", (None : Int64?)),
+      @schema.field_of("title", (None : String?)),
+      @schema.field_of("note", (None : @schema.Nullable[String]?)),
+      @schema.field_of("priority", (None : Priority?)),
     ],
     schema_id?=@schema.Schema::schema_id((None : TodoOut?)),
   )
@@ -112,8 +86,7 @@ pub impl @schema.Schema for TodoOut with fn schema_node(_proxy) -> @schema.Schem
 
 ///|
 pub impl @schema.Schema for TodoOut with fn schema_ref(_proxy) -> @schema.SchemaNode {
-  let id = @schema.Schema::schema_id((None : TodoOut?)).unwrap_or("TodoOut")
-  @schema.SchemaNode::schema_ref(id~, build=() => @schema.Schema::schema_node((None : TodoOut?)))
+  @schema.lazy_schema_ref("TodoOut", (None : TodoOut?))
 }
 
 ///|
@@ -121,12 +94,7 @@ let _ciallo_visiting_TodoOut : Ref[Bool] = { val: false, }
 
 ///|
 pub impl @schema.Schema for TodoOut with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  if _ciallo_visiting_TodoOut.val {
-    return false
-  }
-  _ciallo_visiting_TodoOut.val = true
-  defer { _ciallo_visiting_TodoOut.val = false }
-  @schema.Schema::contains_dynamic_or_sensitive((None : @schema.Nullable[String]?)) || @schema.Schema::contains_dynamic_or_sensitive((None : Priority?))
+  @schema.with_visiting_flag(_ciallo_visiting_TodoOut, () => @schema.Schema::contains_dynamic_or_sensitive((None : Priority?)))
 }
 
 ///|
@@ -138,8 +106,8 @@ pub impl @schema.Schema for StreamToken with fn schema_id(_proxy) -> String? {
 pub impl @schema.Schema for StreamToken with fn schema_node(_proxy) -> @schema.SchemaNode {
   @schema.SchemaNode::object(
     [
-      @schema.ObjectField::ObjectField("seq", @schema.schema_ref_of((None : Int32?))),
-      @schema.ObjectField::ObjectField("text", @schema.schema_ref_of((None : String?))),
+      @schema.field_of("seq", (None : Int32?)),
+      @schema.field_of("text", (None : String?)),
     ],
     schema_id?=@schema.Schema::schema_id((None : StreamToken?)),
   )
@@ -147,11 +115,5 @@ pub impl @schema.Schema for StreamToken with fn schema_node(_proxy) -> @schema.S
 
 ///|
 pub impl @schema.Schema for StreamToken with fn schema_ref(_proxy) -> @schema.SchemaNode {
-  let id = @schema.Schema::schema_id((None : StreamToken?)).unwrap_or("StreamToken")
-  @schema.SchemaNode::schema_ref(id~, build=() => @schema.Schema::schema_node((None : StreamToken?)))
-}
-
-///|
-pub impl @schema.Schema for StreamToken with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  false
+  @schema.lazy_schema_ref("StreamToken", (None : StreamToken?))
 }

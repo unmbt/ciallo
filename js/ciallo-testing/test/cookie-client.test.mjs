@@ -97,7 +97,10 @@ test("CookieClient handles FormData content-type stripping, Max-Age > Expires, p
       const headers = new Headers();
       headers.append("set-cookie", "csrf_token=root-tok; Path=/");
       headers.append("set-cookie", "csrf_token=v1-tok; Path=/api/v1");
-      headers.append("set-cookie", "keep=yes; Path=/; Max-Age=3600; Expires=Thu, 01 Jan 1970 00:00:00 GMT");
+      headers.append(
+        "set-cookie",
+        "keep=yes; Path=/; Max-Age=3600; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+      );
       headers.append("set-cookie", "__Host-csrf=sec-tok; Path=/; Secure");
       return new Response("ok", { status: 200, headers });
     }

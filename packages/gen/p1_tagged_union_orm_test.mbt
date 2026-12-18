@@ -308,9 +308,8 @@ test "GEN-02, GEN-03, GEN-04: recursive cycle guard, custom enum ToJson/FromJson
     file_name="tree.mbt",
   )
   assert_true(rec_gen.contains("_ciallo_visiting_TreeNode"))
-  assert_true(rec_gen.contains("if _ciallo_visiting_TreeNode.val {"))
   assert_true(
-    rec_gen.contains("defer { _ciallo_visiting_TreeNode.val = false }"),
+    rec_gen.contains("@schema.with_visiting_flag(_ciallo_visiting_TreeNode,"),
   )
 
   // GEN-03: Enum with #ciallo.serde(tag="type") + #ciallo.rename generates matching ToJson & FromJson,

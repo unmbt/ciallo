@@ -9,9 +9,9 @@ pub impl @schema.Schema for PostDto with fn schema_id(_proxy) -> String? {
 pub impl @schema.Schema for PostDto with fn schema_node(_proxy) -> @schema.SchemaNode {
   @schema.SchemaNode::object(
     [
-      @schema.ObjectField::ObjectField("id", @schema.schema_ref_of((None : Int32?))),
-      @schema.ObjectField::ObjectField("slug", @schema.schema_ref_of((None : String?))),
-      @schema.ObjectField::ObjectField("title", @schema.schema_ref_of((None : String?))),
+      @schema.field_of("id", (None : Int32?)),
+      @schema.field_of("slug", (None : String?)),
+      @schema.field_of("title", (None : String?)),
     ],
     schema_id?=@schema.Schema::schema_id((None : PostDto?)),
   )
@@ -19,13 +19,7 @@ pub impl @schema.Schema for PostDto with fn schema_node(_proxy) -> @schema.Schem
 
 ///|
 pub impl @schema.Schema for PostDto with fn schema_ref(_proxy) -> @schema.SchemaNode {
-  let id = @schema.Schema::schema_id((None : PostDto?)).unwrap_or("PostDto")
-  @schema.SchemaNode::schema_ref(id~, build=() => @schema.Schema::schema_node((None : PostDto?)))
-}
-
-///|
-pub impl @schema.Schema for PostDto with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  false
+  @schema.lazy_schema_ref("PostDto", (None : PostDto?))
 }
 
 ///|
@@ -37,7 +31,7 @@ pub impl @schema.Schema for PostListResp with fn schema_id(_proxy) -> String? {
 pub impl @schema.Schema for PostListResp with fn schema_node(_proxy) -> @schema.SchemaNode {
   @schema.SchemaNode::object(
     [
-      @schema.ObjectField::ObjectField("posts", @schema.schema_ref_of((None : Array[PostDto]?))),
+      @schema.field_of("posts", (None : Array[PostDto]?)),
     ],
     schema_id?=@schema.Schema::schema_id((None : PostListResp?)),
   )
@@ -45,8 +39,7 @@ pub impl @schema.Schema for PostListResp with fn schema_node(_proxy) -> @schema.
 
 ///|
 pub impl @schema.Schema for PostListResp with fn schema_ref(_proxy) -> @schema.SchemaNode {
-  let id = @schema.Schema::schema_id((None : PostListResp?)).unwrap_or("PostListResp")
-  @schema.SchemaNode::schema_ref(id~, build=() => @schema.Schema::schema_node((None : PostListResp?)))
+  @schema.lazy_schema_ref("PostListResp", (None : PostListResp?))
 }
 
 ///|
@@ -54,12 +47,7 @@ let _ciallo_visiting_PostListResp : Ref[Bool] = { val: false, }
 
 ///|
 pub impl @schema.Schema for PostListResp with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  if _ciallo_visiting_PostListResp.val {
-    return false
-  }
-  _ciallo_visiting_PostListResp.val = true
-  defer { _ciallo_visiting_PostListResp.val = false }
-  @schema.Schema::contains_dynamic_or_sensitive((None : Array[PostDto]?))
+  @schema.with_visiting_flag(_ciallo_visiting_PostListResp, () => @schema.Schema::contains_dynamic_or_sensitive((None : Array[PostDto]?)))
 }
 
 ///|
@@ -71,8 +59,8 @@ pub impl @schema.Schema for SiteStatsResp with fn schema_id(_proxy) -> String? {
 pub impl @schema.Schema for SiteStatsResp with fn schema_node(_proxy) -> @schema.SchemaNode {
   @schema.SchemaNode::object(
     [
-      @schema.ObjectField::ObjectField("total_posts", @schema.schema_ref_of((None : Int32?))),
-      @schema.ObjectField::ObjectField("runtime", @schema.schema_ref_of((None : String?))),
+      @schema.field_of("total_posts", (None : Int32?)),
+      @schema.field_of("runtime", (None : String?)),
     ],
     schema_id?=@schema.Schema::schema_id((None : SiteStatsResp?)),
   )
@@ -80,11 +68,5 @@ pub impl @schema.Schema for SiteStatsResp with fn schema_node(_proxy) -> @schema
 
 ///|
 pub impl @schema.Schema for SiteStatsResp with fn schema_ref(_proxy) -> @schema.SchemaNode {
-  let id = @schema.Schema::schema_id((None : SiteStatsResp?)).unwrap_or("SiteStatsResp")
-  @schema.SchemaNode::schema_ref(id~, build=() => @schema.Schema::schema_node((None : SiteStatsResp?)))
-}
-
-///|
-pub impl @schema.Schema for SiteStatsResp with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  false
+  @schema.lazy_schema_ref("SiteStatsResp", (None : SiteStatsResp?))
 }

@@ -30,8 +30,7 @@ const GEN_WASM_REL_DEBUG =
 
 const QJS_PACK_REL_DIR_RELEASE =
   "_build/native/release/build/unmbt/ciallo-ssr-qjs/cmd/ciallo-qjs-pack";
-const QJS_PACK_REL_DIR_DEBUG =
-  "_build/native/debug/build/unmbt/ciallo-ssr-qjs/cmd/ciallo-qjs-pack";
+const QJS_PACK_REL_DIR_DEBUG = "_build/native/debug/build/unmbt/ciallo-ssr-qjs/cmd/ciallo-qjs-pack";
 
 function isCialloWorkspaceDir(dir: string): boolean {
   if (!existsSync(dir)) return false;
@@ -79,9 +78,7 @@ export function findCialloRoot(
   if (explicitRoot && explicitRoot.trim().length > 0) {
     const abs = resolve(cwd, explicitRoot);
     if (!isCialloWorkspaceDir(abs)) {
-      throw new Error(
-        `Configured cialloRoot is not a valid ciallo workspace directory: ${abs}`,
-      );
+      throw new Error(`Configured cialloRoot is not a valid ciallo workspace directory: ${abs}`);
     }
     return abs;
   }
@@ -89,9 +86,7 @@ export function findCialloRoot(
   if (envRoot && envRoot.trim().length > 0) {
     const abs = resolve(cwd, envRoot);
     if (!isCialloWorkspaceDir(abs)) {
-      throw new Error(
-        `CIALLO_ROOT is not a valid ciallo workspace directory: ${abs}`,
-      );
+      throw new Error(`CIALLO_ROOT is not a valid ciallo workspace directory: ${abs}`);
     }
     return abs;
   }
@@ -132,10 +127,7 @@ export function resolveCialloGen(options: ResolveToolOptions): ToolInvocation {
     if (existing) {
       return { command: "moonrun", prefixArgs: [existing], source: "workspace" };
     }
-    if (
-      options.autoBuild !== false &&
-      existsSync(resolve(root, "packages/gen/cmd/ciallo-gen"))
-    ) {
+    if (options.autoBuild !== false && existsSync(resolve(root, "packages/gen/cmd/ciallo-gen"))) {
       runner({
         command: "moon",
         args: ["build", "packages/gen/cmd/ciallo-gen", "--target", "wasm"],
@@ -189,13 +181,7 @@ export function resolveQjsPack(options: ResolveToolOptions): ToolInvocation {
     ) {
       runner({
         command: "moon",
-        args: [
-          "build",
-          "packages/ssr-qjs/cmd/ciallo-qjs-pack",
-          "--target",
-          "native",
-          "--release",
-        ],
+        args: ["build", "packages/ssr-qjs/cmd/ciallo-qjs-pack", "--target", "native", "--release"],
         cwd: root,
         env: options.env,
       });

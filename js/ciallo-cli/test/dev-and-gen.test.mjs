@@ -2,14 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import {
-  existsSync,
-  mkdtempSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -117,10 +110,18 @@ test("TASK-09: gen.migrations array, schemas dir/glob discovery, orm & wire with
       gen: {
         migrations: [
           { dir: "mig/mysql", out: "packages/common/mig_mysql.gen.mbt", fnName: "mysql_migs" },
-          { dir: "mig/sqlite", out: "packages/common/mig_sqlite.gen.mbt", fnName: "sqlite_migs", migrateAlias: "m" },
+          {
+            dir: "mig/sqlite",
+            out: "packages/common/mig_sqlite.gen.mbt",
+            fnName: "sqlite_migs",
+            migrateAlias: "m",
+          },
         ],
         schemas: [
-          { input: "packages/common/dto_explicit.mbt", output: "packages/common/custom_explicit.gen.mbt" },
+          {
+            input: "packages/common/dto_explicit.mbt",
+            output: "packages/common/custom_explicit.gen.mbt",
+          },
           { dir: "packages/common", glob: "**/*.mbt" },
         ],
         orm: { input: "packages/common/models.mbt", output: "packages/common/models.orm_gen.mbt" },
@@ -130,16 +131,28 @@ test("TASK-09: gen.migrations array, schemas dir/glob discovery, orm & wire with
 
     const expanded = expandSchemaConfigs(cfg.gen.schemas, root);
     assert.deepEqual(expanded, [
-      { input: "packages/common/dto_explicit.mbt", output: "packages/common/custom_explicit.gen.mbt" },
+      {
+        input: "packages/common/dto_explicit.mbt",
+        output: "packages/common/custom_explicit.gen.mbt",
+      },
       { input: "packages/common/dto_auto.mbt", output: "packages/common/dto_auto.schema.gen.mbt" },
-      { input: "packages/common/sub/dto_nested.mbt", output: "packages/common/sub/dto_nested.schema.gen.mbt" },
+      {
+        input: "packages/common/sub/dto_nested.mbt",
+        output: "packages/common/sub/dto_nested.schema.gen.mbt",
+      },
     ]);
 
     // Single-level glob without ** does not descend into sub/
-    const shallow = expandSchemaConfigs([{ glob: "packages/common/*.mbt", outputSuffix: ".s.gen.mbt" }], root);
+    const shallow = expandSchemaConfigs(
+      [{ glob: "packages/common/*.mbt", outputSuffix: ".s.gen.mbt" }],
+      root,
+    );
     assert.deepEqual(shallow, [
       { input: "packages/common/dto_auto.mbt", output: "packages/common/dto_auto.s.gen.mbt" },
-      { input: "packages/common/dto_explicit.mbt", output: "packages/common/dto_explicit.s.gen.mbt" },
+      {
+        input: "packages/common/dto_explicit.mbt",
+        output: "packages/common/dto_explicit.s.gen.mbt",
+      },
     ]);
 
     // Missing dir throws informative error
@@ -360,8 +373,14 @@ test("TASK-11: classifyChange, ignore rules, and collectWatchDirs pruning", () =
     assert.equal(classifyChange(join(appDir, ".mooncakes/x/y.mbt"), ctx).kind, "ignore");
     assert.equal(classifyChange(join(appDir, "node_modules/a/b.mbt"), ctx).kind, "ignore");
     assert.equal(classifyChange(join(appDir, "packages/common/foo_test.mbt"), ctx).kind, "ignore");
-    assert.equal(classifyChange(join(appDir, "packages/common/pkg.generated.mbti"), ctx).kind, "ignore");
-    assert.equal(classifyChange(join(appDir, "packages/common/user_dto.schema.gen.mbt"), ctx).kind, "ignore");
+    assert.equal(
+      classifyChange(join(appDir, "packages/common/pkg.generated.mbti"), ctx).kind,
+      "ignore",
+    );
+    assert.equal(
+      classifyChange(join(appDir, "packages/common/user_dto.schema.gen.mbt"), ctx).kind,
+      "ignore",
+    );
     assert.equal(classifyChange(join(appDir, "openapi.json"), ctx).kind, "ignore");
     assert.equal(classifyChange(join(appDir, "web/custom-client.ts"), ctx).kind, "ignore");
     assert.equal(classifyChange(join(appDir, "packages/common/a.snap"), ctx).kind, "ignore");
@@ -370,7 +389,10 @@ test("TASK-11: classifyChange, ignore rules, and collectWatchDirs pruning", () =
     // Active classifications
     assert.equal(classifyChange(join(appDir, ".env"), ctx).kind, "env");
     assert.equal(classifyChange(join(appDir, ".env.local"), ctx).kind, "env");
-    assert.equal(classifyChange(join(appDir, "packages/common/mig/001.sql"), ctx).kind, "migration");
+    assert.equal(
+      classifyChange(join(appDir, "packages/common/mig/001.sql"), ctx).kind,
+      "migration",
+    );
     assert.equal(classifyChange(dtoPath, ctx).kind, "schema");
     assert.equal(classifyChange(join(appDir, "packages/repo/models.mbt"), ctx).kind, "orm");
     assert.equal(classifyChange(join(appDir, "packages/repo/di.mbt"), ctx).kind, "wire");
@@ -380,7 +402,10 @@ test("TASK-11: classifyChange, ignore rules, and collectWatchDirs pruning", () =
     // noGen downgrades schema/orm/wire to code and ignores sql
     const [noGenCtx] = resolveAppDevContexts(cfg, { cwd: appDir, noGen: true });
     assert.equal(classifyChange(dtoPath, noGenCtx).kind, "code");
-    assert.equal(classifyChange(join(appDir, "packages/common/mig/001.sql"), noGenCtx).kind, "ignore");
+    assert.equal(
+      classifyChange(join(appDir, "packages/common/mig/001.sql"), noGenCtx).kind,
+      "ignore",
+    );
 
     // collectWatchDirs prunes nested subdirectories of appDir but preserves sibling moon.work member
     const dirs = collectWatchDirs([ctx], appDir);
@@ -424,10 +449,14 @@ test("TASK-11: SingleFlightQueue coalesces, aborts cancelable build, and protect
             r();
             return;
           }
-          ctrl.signal.addEventListener("abort", () => {
-            entry.aborted = true;
-            r();
-          }, { once: true });
+          ctrl.signal.addEventListener(
+            "abort",
+            () => {
+              entry.aborted = true;
+              r();
+            },
+            { once: true },
+          );
         });
       }
     },
@@ -466,7 +495,10 @@ test("TASK-11: spawnManaged spawns child with env and awaits close on stop()", a
   try {
     const out = await new Promise((resolveOut, rejectOut) => {
       let buf = "";
-      const timer = setTimeout(() => rejectOut(new Error(`timed out waiting for stdout (got: ${JSON.stringify(buf)})`)), 5000);
+      const timer = setTimeout(
+        () => rejectOut(new Error(`timed out waiting for stdout (got: ${JSON.stringify(buf)})`)),
+        5000,
+      );
       timer.unref?.();
       proc.child.stdout.on("data", (c) => {
         buf += c.toString("utf8");
@@ -611,7 +643,11 @@ test("TASK-11: runCheck, runDoctor, and runInit", () => {
     const r3 = runInit({ cwd: root, force: true, silent: true });
     assert.equal(r3.created.length, 3);
     assert.ok(readFileSync(join(root, "ciallo.config.json"), "utf8").includes("_build-dev"));
-    assert.ok(readFileSync(join(root, "cmd/server/moon.pkg"), "utf8").includes('pkgtype(kind: "executable")'));
+    assert.ok(
+      readFileSync(join(root, "cmd/server/moon.pkg"), "utf8").includes(
+        'pkgtype(kind: "executable")',
+      ),
+    );
 
     // runCheck with gen runs gen --check + moon fmt --check + moon check --deny-warn
     const fakeWasm = join(root, "ciallo-gen.wasm");

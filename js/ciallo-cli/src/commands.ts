@@ -1,10 +1,4 @@
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import type {
   BuildConfig,
@@ -15,17 +9,8 @@ import type {
   SchemaGenConfig,
   SchemaGenFileConfig,
 } from "./config.js";
-import {
-  detectPackageManager,
-  isSchemaFileConfig,
-  loadConfig,
-} from "./config.js";
-import {
-  globToRegExp,
-  normalizeSlashes,
-  splitGlobPrefix,
-  walkFilesSync,
-} from "./glob.js";
+import { detectPackageManager, isSchemaFileConfig, loadConfig } from "./config.js";
+import { globToRegExp, normalizeSlashes, splitGlobPrefix, walkFilesSync } from "./glob.js";
 import type { ToolInvocation } from "./resolve.js";
 import { resolveCialloGen, resolveQjsPack } from "./resolve.js";
 import type { CaptureResult, RunnerFn } from "./runner.js";
@@ -223,8 +208,7 @@ function runSingleGen(
   const edenList = normalizeArray(gen.eden);
   if (gen.openapiTestPkg) {
     const testTarget = gen.openapiTestTarget ?? "native";
-    const trackedOpenApiFiles: Array<{ path: string; before: string | null }> =
-      [];
+    const trackedOpenApiFiles: Array<{ path: string; before: string | null }> = [];
     if (check && edenList.length > 0) {
       const seen = new Set<string>();
       for (const eden of edenList) {
@@ -241,30 +225,18 @@ function runSingleGen(
     const testEnv: NodeJS.ProcessEnv | undefined = check
       ? { ...(options.env ?? process.env), CIALLO_CHECK_OPENAPI: "1" }
       : options.env;
-    let runnerFailed = false;
     const driftErrors: string[] = [];
     try {
       runner({
         command: "moon",
-        args: [
-          "test",
-          gen.openapiTestPkg,
-          "--target",
-          testTarget,
-          "--deny-warn",
-        ],
+        args: ["test", gen.openapiTestPkg, "--target", testTarget, "--deny-warn"],
         cwd: genCwd,
         env: testEnv,
       });
-    } catch (err) {
-      runnerFailed = true;
-      throw err;
     } finally {
       if (check) {
         for (const snap of trackedOpenApiFiles) {
-          const after = existsSync(snap.path)
-            ? readFileSync(snap.path, "utf8")
-            : null;
+          const after = existsSync(snap.path) ? readFileSync(snap.path, "utf8") : null;
           if (snap.before !== null && after !== snap.before) {
             // Restore original file so `--check` never silently mutates the workspace
             writeFileSync(snap.path, snap.before, "utf8");
@@ -280,7 +252,7 @@ function runSingleGen(
         }
       }
     }
-    if (!runnerFailed && driftErrors.length > 0) {
+    if (driftErrors.length > 0) {
       throw new Error(driftErrors[0]);
     }
   }
@@ -293,10 +265,7 @@ function runSingleGen(
           "Invalid eden config: 'withRuntime: true' is only supported when 'target' is 'ts'",
         );
       }
-      const withRuntime =
-        eden.withRuntime !== undefined
-          ? eden.withRuntime
-          : edenTarget === "ts";
+      const withRuntime = eden.withRuntime !== undefined ? eden.withRuntime : edenTarget === "ts";
       const args = [
         ...genTool.prefixArgs,
         "eden",
@@ -317,24 +286,17 @@ function runSingleGen(
   }
 }
 
-export function selectNamedApp(
-  config: CialloConfig,
-  appName: string,
-): CialloAppConfig {
+export function selectNamedApp(config: CialloConfig, appName: string): CialloAppConfig {
   const apps = config.apps;
   if (!apps || Object.keys(apps).length === 0) {
     throw new Error(
       `Cannot use --app '${appName}' because 'apps' is not configured in ciallo.config.json`,
     );
   }
-  const found = Object.prototype.hasOwnProperty.call(apps, appName)
-    ? apps[appName]
-    : undefined;
+  const found = Object.prototype.hasOwnProperty.call(apps, appName) ? apps[appName] : undefined;
   if (!found) {
     const names = Object.keys(apps).join(", ");
-    throw new Error(
-      `Unknown app '${appName}' in ciallo.config.json (available: ${names})`,
-    );
+    throw new Error(`Unknown app '${appName}' in ciallo.config.json (available: ${names})`);
   }
   return found;
 }
@@ -353,9 +315,7 @@ export function runGen(config: CialloConfig, options: RunOptions): void {
   if (options.app !== undefined) {
     const appCfg = selectNamedApp(config, options.app);
     if (!appCfg.gen) {
-      throw new Error(
-        `Missing 'apps.${options.app}.gen' section in ciallo.config.json`,
-      );
+      throw new Error(`Missing 'apps.${options.app}.gen' section in ciallo.config.json`);
     }
     const appCwd = appCfg.cwd ? resolve(options.cwd, appCfg.cwd) : options.cwd;
     tasks.push({ gen: appCfg.gen, cwd: appCwd });
@@ -366,9 +326,7 @@ export function runGen(config: CialloConfig, options: RunOptions): void {
     if (config.apps) {
       for (const appCfg of Object.values(config.apps)) {
         if (appCfg.gen) {
-          const appCwd = appCfg.cwd
-            ? resolve(options.cwd, appCfg.cwd)
-            : options.cwd;
+          const appCwd = appCfg.cwd ? resolve(options.cwd, appCfg.cwd) : options.cwd;
           tasks.push({ gen: appCfg.gen, cwd: appCwd });
         }
       }
@@ -419,13 +377,10 @@ function runSingleBuild(
 ): void {
   const targetCfg = buildCfg[target];
   if (!targetCfg) {
-    throw new Error(
-      `Missing '${pathPrefix}.${target}' section in ciallo.config.json`,
-    );
+    throw new Error(`Missing '${pathPrefix}.${target}' section in ciallo.config.json`);
   }
   const check = options.check === true;
-  const skipFrontend =
-    options.skipFrontend === true || targetCfg.skipFrontend === true;
+  const skipFrontend = options.skipFrontend === true || targetCfg.skipFrontend === true;
 
   if (!skipFrontend) {
     const frontendDir = frontendOpts.frontendDir
@@ -437,10 +392,7 @@ function runSingleBuild(
       frontendOpts.frontendPackageManager ??
       config.frontendPackageManager ??
       detectPackageManager(frontendDir, options.cwd);
-    const script =
-      frontendOpts.frontendBuildScript ??
-      config.frontendBuildScript ??
-      "build";
+    const script = frontendOpts.frontendBuildScript ?? config.frontendBuildScript ?? "build";
     runner({
       command: pm,
       args: ["run", script],
@@ -523,19 +475,13 @@ function runSingleBuild(
  *    or single ESM bundle mode when `clientDir` is omitted; passes `--check` in check mode)
  * 3. Runs `moon build <pkg> --target <native|js> [--release] [--deny-warn]`
  */
-export function runBuild(
-  target: BuildTarget,
-  config: CialloConfig,
-  options: RunOptions,
-): void {
+export function runBuild(target: BuildTarget, config: CialloConfig, options: RunOptions): void {
   const runner = options.runner ?? runCommand;
 
   if (options.app !== undefined) {
     const appCfg = selectNamedApp(config, options.app);
     if (!appCfg.build) {
-      throw new Error(
-        `Missing 'apps.${options.app}.build' section in ciallo.config.json`,
-      );
+      throw new Error(`Missing 'apps.${options.app}.build' section in ciallo.config.json`);
     }
     const appCwd = appCfg.cwd ? resolve(options.cwd, appCfg.cwd) : options.cwd;
     runSingleBuild(
@@ -573,9 +519,7 @@ export function runBuild(
   if (config.apps) {
     for (const [appName, appCfg] of Object.entries(config.apps)) {
       if (appCfg.build?.[target]) {
-        const appCwd = appCfg.cwd
-          ? resolve(options.cwd, appCfg.cwd)
-          : options.cwd;
+        const appCwd = appCfg.cwd ? resolve(options.cwd, appCfg.cwd) : options.cwd;
         tasks.push({
           buildCfg: appCfg.build,
           cwd: appCwd,
@@ -619,9 +563,7 @@ export function runCheck(config: CialloConfig, options: RunOptions): void {
     options.app !== undefined
       ? Boolean(selectNamedApp(config, options.app).gen)
       : Boolean(config.gen) ||
-        Boolean(
-          config.apps && Object.values(config.apps).some((a) => Boolean(a.gen)),
-        );
+        Boolean(config.apps && Object.values(config.apps).some((a) => Boolean(a.gen)));
 
   if (hasGen) {
     runGen(config, { ...options, check: true, runner });
@@ -662,7 +604,12 @@ export interface DoctorOptions {
   platform?: NodeJS.Platform;
   nodeVersion?: string;
   silent?: boolean;
-  capture?: (spec: { command: string; args: string[]; cwd: string; env?: NodeJS.ProcessEnv }) => CaptureResult;
+  capture?: (spec: {
+    command: string;
+    args: string[];
+    cwd: string;
+    env?: NodeJS.ProcessEnv;
+  }) => CaptureResult;
 }
 
 function isNodeVersionSupported(version: string): boolean {
@@ -701,7 +648,7 @@ export function runDoctor(options: DoctorOptions): DoctorReport {
     status: moonRes.status === 0 && !moonRes.error ? "ok" : "fail",
     detail:
       moonRes.status === 0 && !moonRes.error
-        ? (moonRes.stdout.trim() || "installed")
+        ? moonRes.stdout.trim() || "installed"
         : (moonRes.error?.message ?? (moonRes.stderr.trim() || "not found in PATH")),
   });
 
@@ -735,10 +682,7 @@ export function runDoctor(options: DoctorOptions): DoctorReport {
       checks.push({
         name: "config",
         status: "ok",
-        detail:
-          appNames.length > 0
-            ? `${cfgPath} (apps: ${appNames.join(", ")})`
-            : cfgPath,
+        detail: appNames.length > 0 ? `${cfgPath} (apps: ${appNames.join(", ")})` : cfgPath,
       });
     } catch (err) {
       checks.push({

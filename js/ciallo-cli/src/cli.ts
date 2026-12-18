@@ -62,9 +62,7 @@ export type ParsedCliArgs =
 const require = createRequire(import.meta.url);
 const pkgJson = require("../package.json") as { version?: string };
 export const CLI_VERSION: string =
-  typeof pkgJson.version === "string" && pkgJson.version.length > 0
-    ? pkgJson.version
-    : "0.0.0";
+  typeof pkgJson.version === "string" && pkgJson.version.length > 0 ? pkgJson.version : "0.0.0";
 
 export const HELP_TEXT = `Usage:
   ciallo gen [--app <name>] [--check] [--config <path>] [--ciallo-root <path>] [--ciallo-gen-wasm <path>]
@@ -176,9 +174,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
           throw new Error(`Unexpected extra positional argument for 'ciallo build': ${rawArg}`);
         }
         if (rawArg !== "native" && rawArg !== "js" && rawArg !== "cf") {
-          throw new Error(
-            `Invalid build target '${rawArg}'. Expected one of: native, js, cf`,
-          );
+          throw new Error(`Invalid build target '${rawArg}'. Expected one of: native, js, cf`);
         }
         target = rawArg;
         continue;
@@ -211,9 +207,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       }
     }
     if (target === undefined) {
-      throw new Error(
-        "Invalid build target ''. Expected one of: native, js, cf",
-      );
+      throw new Error("Invalid build target ''. Expected one of: native, js, cf");
     }
     return {
       kind: "build",
@@ -246,9 +240,7 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
       } else if (flag === "--target") {
         const res = consumeFlagValue(argv, i, flag, inlineValue);
         if (res.value !== "native" && res.value !== "js") {
-          throw new Error(
-            `Invalid dev target '${res.value}'. Expected one of: native, js`,
-          );
+          throw new Error(`Invalid dev target '${res.value}'. Expected one of: native, js`);
         }
         target = res.value;
         i = res.nextIndex;

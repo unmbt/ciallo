@@ -51,12 +51,7 @@ function isInsideRoot(rootReal: string, candidateReal: string): boolean {
   const normCand = isWin ? candidateReal.toLowerCase() : candidateReal;
   if (normCand === normRoot) return true;
   const rel = relative(normRoot, normCand);
-  return (
-    rel !== "" &&
-    rel !== ".." &&
-    !rel.startsWith(`..${sep}`) &&
-    !isAbsolute(rel)
-  );
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
 function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
@@ -82,8 +77,7 @@ export function createStaticAssetsShim(
 ): StaticAssetsShim {
   const rootReal = realpathSync.native(resolve(rootDir));
   const immutablePrefixes = options.immutablePrefixes ?? [...DEFAULT_IMMUTABLE_PREFIXES];
-  const defaultCacheControl =
-    options.defaultCacheControl ?? "public, max-age=0, must-revalidate";
+  const defaultCacheControl = options.defaultCacheControl ?? "public, max-age=0, must-revalidate";
   const indexHtml = options.indexHtml ?? true;
   const mimeMap: Record<string, string> = {
     ...DEFAULT_MIME_TYPES,

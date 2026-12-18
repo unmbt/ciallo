@@ -4,6 +4,7 @@ package "unmbt/ciallo/schema"
 import {
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
+  "moonbitlang/core/ref",
   "unmbt/ciallo-id",
 }
 
@@ -12,15 +13,33 @@ pub fn coerce_query_params(Map[String, Array[String]], SchemaNode) -> @json.Json
 
 pub fn coerce_string_map(Map[String, String], SchemaNode) -> @json.Json raise ValidationError
 
+pub fn expect_json_object(@json.Json, @json.DecodeContext, String) -> Map[String, @json.Json] raise @json.JsonDecodeError
+
+pub fn[T : Schema] field_of(String, T?, required? : Bool, description? : String) -> ObjectField
+
+pub fn[T : Schema] lazy_schema_ref(String, T?) -> SchemaNode
+
 pub fn normalize_json(@json.Json, SchemaNode) -> @json.Json
 
+pub fn[T : @json.FromJson] opt_json_field(Map[String, @json.Json], String, @json.DecodeContext) -> T? raise @json.JsonDecodeError
+
+pub fn[T : @json.FromJson] opt_nullable_json_field(Map[String, @json.Json], String, @json.DecodeContext) -> T? raise @json.JsonDecodeError
+
 pub fn project_json(@json.Json, SchemaNode, FieldMask) -> @json.Json
+
+pub fn[T : @json.FromJson] req_json_field(Map[String, @json.Json], String, @json.DecodeContext) -> T raise @json.JsonDecodeError
 
 pub fn[T : Schema] schema_of(T?) -> SchemaNode
 
 pub fn[T : Schema] schema_ref_of(T?) -> SchemaNode
 
+pub fn[T : @json.ToJson] set_opt_json(Map[String, @json.Json], String, T?) -> Unit
+
 pub fn validate_json(@json.Json, SchemaNode) -> Array[ValidationIssue]
+
+pub fn with_visiting_flag(@ref.Ref[Bool], () -> Bool) -> Bool
+
+pub fn with_visiting_key(Map[String, Bool], String, () -> Bool) -> Bool
 
 // Errors
 #derive(Eq, @debug.Debug)

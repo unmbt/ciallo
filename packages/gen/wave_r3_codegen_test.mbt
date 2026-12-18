@@ -39,14 +39,15 @@ test "TASK-01: struct #ciallo.serde(rename_all=\"camelCase\") and field #ciallo.
     #|}
   let out = @ciallo_gen.generate_schema_source(src, file_name="admin_dto.mbt")
   // Wire names in Schema
-  assert_true(out.contains("ObjectField(\"pageNum\","))
-  assert_true(out.contains("ObjectField(\"pageSize\","))
-  assert_true(out.contains("ObjectField(\"deptId\","))
-  assert_true(out.contains("ObjectField(\"h5Url\","))
-  assert_true(out.contains("ObjectField(\"keepAlive\","))
-  assert_true(out.contains("ObjectField(\"xCustomFlag\","))
-  assert_true(out.contains("ObjectField(\"bio\","))
+  assert_true(out.contains("field_of(\"pageNum\","))
+  assert_true(out.contains("field_of(\"pageSize\","))
+  assert_true(out.contains("field_of(\"deptId\","))
+  assert_true(out.contains("field_of(\"h5Url\","))
+  assert_true(out.contains("field_of(\"keepAlive\","))
+  assert_true(out.contains("field_of(\"xCustomFlag\","))
+  assert_true(out.contains("field_of(\"bio\","))
   // Sensitive field omitted from schema_node, triggers contains_dynamic_or_sensitive = true
+  assert_false(out.contains("field_of(\"passwordHash\","))
   assert_false(out.contains("ObjectField(\"passwordHash\","))
   assert_true(
     out.contains("contains_dynamic_or_sensitive(_proxy) -> Bool {\n  true\n}"),
@@ -61,13 +62,13 @@ test "TASK-01: struct #ciallo.serde(rename_all=\"camelCase\") and field #ciallo.
   assert_true(
     out.contains("__m[\"xCustomFlag\"] = ToJson::to_json(self.internal_flag)"),
   )
-  assert_true(out.contains("path.add_key(\"pageNum\")"))
-  assert_true(out.contains("missing required field 'xCustomFlag'"))
+  assert_true(out.contains("@schema.req_json_field(__m, \"pageNum\", path)"))
+  assert_true(
+    out.contains("@schema.req_json_field(__m, \"xCustomFlag\", path)"),
+  )
   // Optional Nullable preserves missing vs explicit null
   assert_true(
-    out.contains(
-      "match __m.get(\"bio\") {\n        None => None\n        Some(raw) => Some(FromJson::from_json(raw, path.add_key(\"bio\")))",
-    ),
+    out.contains("@schema.opt_nullable_json_field(__m, \"bio\", path)"),
   )
   // Generic PageResult[T]
   assert_true(
@@ -81,11 +82,11 @@ test "TASK-01: struct #ciallo.serde(rename_all=\"camelCase\") and field #ciallo.
       "pub impl[T : FromJson] FromJson for PageResult[T] with fn from_json",
     ),
   )
-  assert_true(out.contains("ObjectField(\"totalCount\","))
+  assert_true(out.contains("field_of(\"totalCount\","))
   // Self-referential MenuTreeResp has cycle guard and custom serde
   assert_true(out.contains("_ciallo_visiting_MenuTreeResp"))
-  assert_true(out.contains("ObjectField(\"menuId\","))
-  assert_true(out.contains("ObjectField(\"parentId\","))
+  assert_true(out.contains("field_of(\"menuId\","))
+  assert_true(out.contains("field_of(\"parentId\","))
   assert_true(out.contains("pub impl ToJson for MenuTreeResp"))
   assert_true(out.contains("pub impl FromJson for MenuTreeResp"))
 }
@@ -120,12 +121,12 @@ test "TASK-01: PascalCase, kebab-case, standalone field #ciallo.rename, diagnost
     strategies_src,
     file_name="strat.mbt",
   )
-  assert_true(out.contains("ObjectField(\"UserId\","))
-  assert_true(out.contains("ObjectField(\"trace-id\","))
-  assert_true(out.contains("ObjectField(\"user_name\","))
+  assert_true(out.contains("field_of(\"UserId\","))
+  assert_true(out.contains("field_of(\"trace-id\","))
+  assert_true(out.contains("field_of(\"user_name\","))
   assert_true(out.contains("pub impl ToJson for FieldRenameOnly"))
   // LegacyDto without rename_all/rename must NOT generate ToJson/FromJson
-  assert_true(out.contains("ObjectField(\"page_num\","))
+  assert_true(out.contains("field_of(\"page_num\","))
   assert_false(out.contains("pub impl ToJson for LegacyDto"))
   assert_false(out.contains("pub impl FromJson for LegacyDto"))
 

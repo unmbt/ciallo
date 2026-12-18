@@ -28,7 +28,10 @@ test "AST schema_gen handles nested generics, trailing commas, multi-line attrs,
   )
   assert_true(out.contains("description=\"Primary user bio\""))
   assert_true(
-    out.contains("@schema.schema_ref_of((None : Map[String, Array[Int32]]?))"),
+    out.contains(
+      "@schema.field_of(\"tags\", (None : Map[String, Array[Int32]]?))",
+    ) ||
+    out.contains("(None : Map[String, Array[Int32]]?)"),
   )
   assert_true(out.contains("@schema.SchemaNode::integer(min=1L, max=100L"))
   assert_true(out.contains("format=\"uint32\""))

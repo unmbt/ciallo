@@ -9,9 +9,9 @@ pub impl @schema.Schema for ArticleDto with fn schema_id(_proxy) -> String? {
 pub impl @schema.Schema for ArticleDto with fn schema_node(_proxy) -> @schema.SchemaNode {
   @schema.SchemaNode::object(
     [
-      @schema.ObjectField::ObjectField("id", @schema.schema_ref_of((None : Int32?))),
-      @schema.ObjectField::ObjectField("title", @schema.schema_ref_of((None : String?))),
-      @schema.ObjectField::ObjectField("summary", @schema.schema_ref_of((None : String?))),
+      @schema.field_of("id", (None : Int32?)),
+      @schema.field_of("title", (None : String?)),
+      @schema.field_of("summary", (None : String?)),
     ],
     schema_id?=@schema.Schema::schema_id((None : ArticleDto?)),
   )
@@ -19,13 +19,7 @@ pub impl @schema.Schema for ArticleDto with fn schema_node(_proxy) -> @schema.Sc
 
 ///|
 pub impl @schema.Schema for ArticleDto with fn schema_ref(_proxy) -> @schema.SchemaNode {
-  let id = @schema.Schema::schema_id((None : ArticleDto?)).unwrap_or("ArticleDto")
-  @schema.SchemaNode::schema_ref(id~, build=() => @schema.Schema::schema_node((None : ArticleDto?)))
-}
-
-///|
-pub impl @schema.Schema for ArticleDto with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  false
+  @schema.lazy_schema_ref("ArticleDto", (None : ArticleDto?))
 }
 
 ///|
@@ -37,8 +31,8 @@ pub impl @schema.Schema for CreateArticleReq with fn schema_id(_proxy) -> String
 pub impl @schema.Schema for CreateArticleReq with fn schema_node(_proxy) -> @schema.SchemaNode {
   @schema.SchemaNode::object(
     [
-      @schema.ObjectField::ObjectField("title", @schema.SchemaNode::string(min_len=1, max_len=120, meta=@schema.SchemaMeta::SchemaMeta())),
-      @schema.ObjectField::ObjectField("summary", @schema.SchemaNode::string(min_len=1, max_len=400, meta=@schema.SchemaMeta::SchemaMeta())),
+      @schema.ObjectField::ObjectField("title", @schema.SchemaNode::string(min_len=1, max_len=120)),
+      @schema.ObjectField::ObjectField("summary", @schema.SchemaNode::string(min_len=1, max_len=400)),
     ],
     schema_id?=@schema.Schema::schema_id((None : CreateArticleReq?)),
   )
@@ -46,13 +40,7 @@ pub impl @schema.Schema for CreateArticleReq with fn schema_node(_proxy) -> @sch
 
 ///|
 pub impl @schema.Schema for CreateArticleReq with fn schema_ref(_proxy) -> @schema.SchemaNode {
-  let id = @schema.Schema::schema_id((None : CreateArticleReq?)).unwrap_or("CreateArticleReq")
-  @schema.SchemaNode::schema_ref(id~, build=() => @schema.Schema::schema_node((None : CreateArticleReq?)))
-}
-
-///|
-pub impl @schema.Schema for CreateArticleReq with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  false
+  @schema.lazy_schema_ref("CreateArticleReq", (None : CreateArticleReq?))
 }
 
 ///|
@@ -64,7 +52,7 @@ pub impl @schema.Schema for ArticleListResp with fn schema_id(_proxy) -> String?
 pub impl @schema.Schema for ArticleListResp with fn schema_node(_proxy) -> @schema.SchemaNode {
   @schema.SchemaNode::object(
     [
-      @schema.ObjectField::ObjectField("items", @schema.schema_ref_of((None : Array[ArticleDto]?))),
+      @schema.field_of("items", (None : Array[ArticleDto]?)),
     ],
     schema_id?=@schema.Schema::schema_id((None : ArticleListResp?)),
   )
@@ -72,8 +60,7 @@ pub impl @schema.Schema for ArticleListResp with fn schema_node(_proxy) -> @sche
 
 ///|
 pub impl @schema.Schema for ArticleListResp with fn schema_ref(_proxy) -> @schema.SchemaNode {
-  let id = @schema.Schema::schema_id((None : ArticleListResp?)).unwrap_or("ArticleListResp")
-  @schema.SchemaNode::schema_ref(id~, build=() => @schema.Schema::schema_node((None : ArticleListResp?)))
+  @schema.lazy_schema_ref("ArticleListResp", (None : ArticleListResp?))
 }
 
 ///|
@@ -81,10 +68,5 @@ let _ciallo_visiting_ArticleListResp : Ref[Bool] = { val: false, }
 
 ///|
 pub impl @schema.Schema for ArticleListResp with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  if _ciallo_visiting_ArticleListResp.val {
-    return false
-  }
-  _ciallo_visiting_ArticleListResp.val = true
-  defer { _ciallo_visiting_ArticleListResp.val = false }
-  @schema.Schema::contains_dynamic_or_sensitive((None : Array[ArticleDto]?))
+  @schema.with_visiting_flag(_ciallo_visiting_ArticleListResp, () => @schema.Schema::contains_dynamic_or_sensitive((None : Array[ArticleDto]?)))
 }

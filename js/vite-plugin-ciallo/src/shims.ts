@@ -395,9 +395,7 @@ function normalizeNodeBuiltin(specifier: string): string {
  */
 export function cialloWintertcShims(options: CialloWintertcShimsOptions = {}): Plugin {
   const ignoredEnvs = new Set(options.ignoreEnvironments ?? ["client"]);
-  const excluded = new Set(
-    (options.exclude ?? []).map((spec) => normalizeNodeBuiltin(spec)),
-  );
+  const excluded = new Set((options.exclude ?? []).map((spec) => normalizeNodeBuiltin(spec)));
 
   const virtualModules = new Map<string, string>();
   for (const [spec, code] of Object.entries(BUILTIN_VIRTUAL_SHIMS)) {

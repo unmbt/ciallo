@@ -287,9 +287,8 @@ export function createD1Shim(options: CreateD1ShimOptions = {}): D1DatabaseShim 
       async raw<T = unknown[]>(rawOptions?: D1RawOptions): Promise<T[]> {
         const stmt = db.prepare(sql);
         const includeColumnNames = Boolean(rawOptions?.columnNames);
-        const maybeSetArrays = (
-          stmt as unknown as { setReturnArrays?: (enabled: boolean) => void }
-        ).setReturnArrays;
+        const maybeSetArrays = (stmt as unknown as { setReturnArrays?: (enabled: boolean) => void })
+          .setReturnArrays;
 
         let cols = getColumnNames(stmt);
         let rows: unknown[][];

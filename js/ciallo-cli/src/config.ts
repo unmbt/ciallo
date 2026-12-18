@@ -108,11 +108,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function assertString(
-  obj: Record<string, unknown>,
-  key: string,
-  path: string,
-): string {
+function assertString(obj: Record<string, unknown>, key: string, path: string): string {
   const v = obj[key];
   if (typeof v !== "string" || v.trim().length === 0) {
     throw new Error(`Invalid ciallo config: '${path}.${key}' must be a non-empty string`);
@@ -128,9 +124,7 @@ function assertOptionalString(
   const v = obj[key];
   if (v === undefined) return undefined;
   if (typeof v !== "string" || v.trim().length === 0) {
-    throw new Error(
-      `Invalid ciallo config: '${path}.${key}' must be a non-empty string`,
-    );
+    throw new Error(`Invalid ciallo config: '${path}.${key}' must be a non-empty string`);
   }
   return v;
 }
@@ -156,9 +150,7 @@ function assertOptionalNonNegativeInt(
   const v = obj[key];
   if (v === undefined) return undefined;
   if (typeof v !== "number" || !Number.isInteger(v) || v < 0) {
-    throw new Error(
-      `Invalid ciallo config: '${path}.${key}' must be a non-negative integer`,
-    );
+    throw new Error(`Invalid ciallo config: '${path}.${key}' must be a non-negative integer`);
   }
   return v;
 }
@@ -171,15 +163,11 @@ function assertOptionalStringArray(
   const v = obj[key];
   if (v === undefined) return undefined;
   if (!Array.isArray(v)) {
-    throw new Error(
-      `Invalid ciallo config: '${path}.${key}' must be an array of strings`,
-    );
+    throw new Error(`Invalid ciallo config: '${path}.${key}' must be an array of strings`);
   }
   return v.map((item, idx) => {
     if (typeof item !== "string" || item.trim().length === 0) {
-      throw new Error(
-        `Invalid ciallo config: '${path}.${key}[${idx}]' must be a non-empty string`,
-      );
+      throw new Error(`Invalid ciallo config: '${path}.${key}[${idx}]' must be a non-empty string`);
     }
     return item;
   });
@@ -193,16 +181,12 @@ function assertOptionalStringRecord(
   const v = obj[key];
   if (v === undefined) return undefined;
   if (!isRecord(v)) {
-    throw new Error(
-      `Invalid ciallo config: '${path}.${key}' must be an object of string values`,
-    );
+    throw new Error(`Invalid ciallo config: '${path}.${key}' must be an object of string values`);
   }
   const out: Record<string, string> = {};
   for (const [k, val] of Object.entries(v)) {
     if (typeof val !== "string") {
-      throw new Error(
-        `Invalid ciallo config: '${path}.${key}.${k}' must be a string`,
-      );
+      throw new Error(`Invalid ciallo config: '${path}.${key}.${k}' must be a string`);
     }
     out[k] = val;
   }
@@ -216,19 +200,14 @@ function parseSingleOrArray<T>(
 ): T | T[] {
   if (Array.isArray(raw)) {
     if (raw.length === 0) {
-      throw new Error(
-        `Invalid ciallo config: '${path}' array must not be empty`,
-      );
+      throw new Error(`Invalid ciallo config: '${path}' array must not be empty`);
     }
     return raw.map((item, idx) => parseItem(item, `${path}[${idx}]`));
   }
   return parseItem(raw, path);
 }
 
-function parseMigrationsEntry(
-  raw: unknown,
-  path: string,
-): MigrationsGenConfig {
+function parseMigrationsEntry(raw: unknown, path: string): MigrationsGenConfig {
   if (!isRecord(raw)) {
     throw new Error(`Invalid ciallo config: '${path}' must be an object`);
   }
@@ -289,9 +268,7 @@ function parseWireEntry(raw: unknown, path: string): WireGenConfig {
   };
 }
 
-export function isSchemaFileConfig(
-  cfg: SchemaGenConfig,
-): cfg is SchemaGenFileConfig {
+export function isSchemaFileConfig(cfg: SchemaGenConfig): cfg is SchemaGenFileConfig {
   return "input" in cfg && typeof cfg.input === "string";
 }
 
@@ -301,9 +278,7 @@ function parseDevConfig(raw: unknown, path: string): DevConfig {
   }
   const targetRaw = assertOptionalString(raw, "target", path);
   if (targetRaw !== undefined && targetRaw !== "native" && targetRaw !== "js") {
-    throw new Error(
-      `Invalid ciallo config: '${path}.target' must be 'native' or 'js'`,
-    );
+    throw new Error(`Invalid ciallo config: '${path}.target' must be 'native' or 'js'`);
   }
   return {
     target: targetRaw,
@@ -323,9 +298,7 @@ function parseEdenEntry(raw: unknown, path: string): EdenGenConfig {
   }
   const targetRaw = assertOptionalString(raw, "target", path);
   if (targetRaw !== undefined && targetRaw !== "ts" && targetRaw !== "mbt") {
-    throw new Error(
-      `Invalid ciallo config: '${path}.target' must be 'ts' or 'mbt'`,
-    );
+    throw new Error(`Invalid ciallo config: '${path}.target' must be 'ts' or 'mbt'`);
   }
   const withRuntime = assertOptionalBoolean(raw, "withRuntime", path);
   if (targetRaw === "mbt" && withRuntime === true) {
@@ -355,9 +328,7 @@ function parseGenConfig(raw: unknown, path: string): GenConfig {
   }
   if (raw["schemas"] !== undefined) {
     if (!Array.isArray(raw["schemas"])) {
-      throw new Error(
-        `Invalid ciallo config: '${path}.schemas' must be an array`,
-      );
+      throw new Error(`Invalid ciallo config: '${path}.schemas' must be an array`);
     }
     gen.schemas = raw["schemas"].map((item, idx) =>
       parseSchemaEntry(item, `${path}.schemas[${idx}]`),
@@ -384,19 +355,13 @@ function parseBuildConfig(raw: unknown, path: string): BuildConfig {
   const build: BuildConfig = {};
   const parseTarget = (obj: unknown, name: string): TargetBuildConfig => {
     if (!isRecord(obj)) {
-      throw new Error(
-        `Invalid ciallo config: '${path}.${name}' must be an object`,
-      );
+      throw new Error(`Invalid ciallo config: '${path}.${name}' must be an object`);
     }
     return {
       pkg: assertString(obj, "pkg", `${path}.${name}`),
       release: assertOptionalBoolean(obj, "release", `${path}.${name}`),
       denyWarn: assertOptionalBoolean(obj, "denyWarn", `${path}.${name}`),
-      skipFrontend: assertOptionalBoolean(
-        obj,
-        "skipFrontend",
-        `${path}.${name}`,
-      ),
+      skipFrontend: assertOptionalBoolean(obj, "skipFrontend", `${path}.${name}`),
     };
   };
   if (raw["native"] !== undefined) {
@@ -405,18 +370,12 @@ function parseBuildConfig(raw: unknown, path: string): BuildConfig {
     const nativeCfg: NativeBuildConfig = { ...base };
     if (nativeRaw["qjsPack"] !== undefined) {
       if (!isRecord(nativeRaw["qjsPack"])) {
-        throw new Error(
-          `Invalid ciallo config: '${path}.native.qjsPack' must be an object`,
-        );
+        throw new Error(`Invalid ciallo config: '${path}.native.qjsPack' must be an object`);
       }
       const q = nativeRaw["qjsPack"];
       nativeCfg.qjsPack = {
         serverDir: assertString(q, "serverDir", `${path}.native.qjsPack`),
-        clientDir: assertOptionalString(
-          q,
-          "clientDir",
-          `${path}.native.qjsPack`,
-        ),
+        clientDir: assertOptionalString(q, "clientDir", `${path}.native.qjsPack`),
         outDir: assertString(q, "outDir", `${path}.native.qjsPack`),
         entry: assertOptionalString(q, "entry", `${path}.native.qjsPack`),
         cPrefix: assertOptionalString(q, "cPrefix", `${path}.native.qjsPack`),
@@ -457,11 +416,7 @@ export function parseConfig(raw: unknown): CialloConfig {
   cfg.cialloRoot = assertOptionalString(raw, "cialloRoot", "config");
   cfg.cialloGenVersion = assertOptionalString(raw, "cialloGenVersion", "config");
   cfg.frontendDir = assertOptionalString(raw, "frontendDir", "config");
-  cfg.frontendBuildScript = assertOptionalString(
-    raw,
-    "frontendBuildScript",
-    "config",
-  );
+  cfg.frontendBuildScript = assertOptionalString(raw, "frontendBuildScript", "config");
   cfg.frontendPackageManager = parsePackageManager(raw, "config");
 
   if (raw["gen"] !== undefined) {
@@ -488,24 +443,16 @@ export function parseConfig(raw: unknown): CialloConfig {
         appName === "prototype" ||
         appName === "constructor"
       ) {
-        throw new Error(
-          `Invalid ciallo config: invalid app name '${appName}' in 'apps'`,
-        );
+        throw new Error(`Invalid ciallo config: invalid app name '${appName}' in 'apps'`);
       }
       if (!isRecord(appRaw)) {
-        throw new Error(
-          `Invalid ciallo config: 'apps.${appName}' must be an object`,
-        );
+        throw new Error(`Invalid ciallo config: 'apps.${appName}' must be an object`);
       }
       const appPath = `apps.${appName}`;
       const appCfg: CialloAppConfig = {};
       appCfg.cwd = assertOptionalString(appRaw, "cwd", appPath);
       appCfg.frontendDir = assertOptionalString(appRaw, "frontendDir", appPath);
-      appCfg.frontendBuildScript = assertOptionalString(
-        appRaw,
-        "frontendBuildScript",
-        appPath,
-      );
+      appCfg.frontendBuildScript = assertOptionalString(appRaw, "frontendBuildScript", appPath);
       appCfg.frontendPackageManager = parsePackageManager(appRaw, appPath);
       if (appRaw["gen"] !== undefined) {
         appCfg.gen = parseGenConfig(appRaw["gen"], `${appPath}.gen`);
@@ -535,7 +482,7 @@ export function loadConfig(cwd: string, configPath?: string): CialloConfig {
     parsed = JSON.parse(text);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`Failed to parse ${fullPath}: ${msg}`);
+    throw new Error(`Failed to parse ${fullPath}: ${msg}`, { cause: err });
   }
   return parseConfig(parsed);
 }
@@ -543,17 +490,11 @@ export function loadConfig(cwd: string, configPath?: string): CialloConfig {
 /**
  * Auto-detects frontend package manager from lockfiles in `frontendDir` (falling back to `rootDir`).
  */
-export function detectPackageManager(
-  frontendDir: string,
-  rootDir?: string,
-): PackageManager {
+export function detectPackageManager(frontendDir: string, rootDir?: string): PackageManager {
   const dirs = rootDir && rootDir !== frontendDir ? [frontendDir, rootDir] : [frontendDir];
   for (const dir of dirs) {
     if (existsSync(resolve(dir, "pnpm-lock.yaml"))) return "pnpm";
-    if (
-      existsSync(resolve(dir, "bun.lock")) ||
-      existsSync(resolve(dir, "bun.lockb"))
-    ) {
+    if (existsSync(resolve(dir, "bun.lock")) || existsSync(resolve(dir, "bun.lockb"))) {
       return "bun";
     }
     if (existsSync(resolve(dir, "package-lock.json"))) return "npm";

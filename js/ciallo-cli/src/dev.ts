@@ -47,15 +47,19 @@ export type WatchFn = (
 
 export type SpawnManagedFn = (spec: ManagedCommandSpec) => ManagedProcess;
 
-export interface DevOptions
-  extends Omit<RunOptions, "check" | "skipFrontend" | "qjsPackBin"> {
+export interface DevOptions extends Omit<RunOptions, "check" | "skipFrontend" | "qjsPackBin"> {
   target?: DevTarget;
   noGen?: boolean;
   openapi?: boolean;
   debounceMs?: number;
   clear?: boolean;
   signal?: AbortSignal;
-  stdin?: NodeJS.ReadableStream & { isTTY?: boolean; setRawMode?: (mode: boolean) => void; resume?: () => void; pause?: () => void };
+  stdin?: NodeJS.ReadableStream & {
+    isTTY?: boolean;
+    setRawMode?: (mode: boolean) => void;
+    resume?: () => void;
+    pause?: () => void;
+  };
   stdout?: NodeJS.WritableStream;
   stderr?: NodeJS.WritableStream;
   watchFn?: WatchFn;
@@ -169,7 +173,7 @@ export function parseMoonWorkMembers(workspaceRoot: string): string[] {
   while ((m = strRe.exec(match[1])) !== null) {
     const raw = m[1];
     if (!raw) continue;
-    const unescaped = raw.replace(/\\"/g, "\"").replace(/\\\\/g, "\\");
+    const unescaped = raw.replace(/\\"/g, '"').replace(/\\\\/g, "\\");
     const abs = resolve(workspaceRoot, unescaped);
     if (existsSync(abs)) {
       members.push(abs);
@@ -210,9 +214,7 @@ export function parseMoonBuildArtifact(
   }
 
   if (artifacts.length === 0) return null;
-  const targetMatches = artifacts.filter(
-    (a) => a.backend === "" || a.backend === target,
-  );
+  const targetMatches = artifacts.filter((a) => a.backend === "" || a.backend === target);
   const pool = targetMatches.length > 0 ? targetMatches : artifacts;
   if (pool.length === 1) return pool[0]!.path;
 
@@ -401,20 +403,9 @@ export function isIgnoredDevPath(
  * Classifies a changed filesystem path into its minimal required dev action,
  * ignoring build artifacts, tests, and generator outputs to prevent restart loops.
  */
-export function classifyChange(
-  absPath: string,
-  ctx: AppDevContext,
-): ClassifiedChange {
+export function classifyChange(absPath: string, ctx: AppDevContext): ClassifiedChange {
   const resolved = resolve(absPath);
-  if (
-    isIgnoredDevPath(
-      resolved,
-      ctx.cwd,
-      ctx.extraIgnore,
-      ctx.generatedOutputs,
-      ctx.platform,
-    )
-  ) {
+  if (isIgnoredDevPath(resolved, ctx.cwd, ctx.extraIgnore, ctx.generatedOutputs, ctx.platform)) {
     return { kind: "ignore" };
   }
 
@@ -731,10 +722,7 @@ export function collectWatchDirs(
   return pruned;
 }
 
-export function resolveAppDevContexts(
-  config: CialloConfig,
-  options: DevOptions,
-): AppDevContext[] {
+export function resolveAppDevContexts(config: CialloConfig, options: DevOptions): AppDevContext[] {
   const platform = options.platform ?? process.platform;
   const rootCwd = resolve(options.cwd);
   const rootDev = config.dev ?? {};
@@ -795,26 +783,20 @@ export function resolveAppDevContexts(
   if (options.app !== undefined) {
     const appCfg = selectNamedApp(config, options.app);
     const appCwd = appCfg.cwd ? resolve(rootCwd, appCfg.cwd) : rootCwd;
-    contexts.push(
-      makeContext(options.app, appCwd, appCfg.build, appCfg.dev, appCfg.gen, true),
-    );
+    contexts.push(makeContext(options.app, appCwd, appCfg.build, appCfg.dev, appCfg.gen, true));
     return contexts;
   }
 
   const desiredTarget = options.target ?? rootDev.target ?? "native";
   if (config.apps && Object.keys(config.apps).length > 0) {
     if (config.build?.[desiredTarget]) {
-      contexts.push(
-        makeContext("root", rootCwd, config.build, undefined, undefined, true),
-      );
+      contexts.push(makeContext("root", rootCwd, config.build, undefined, undefined, true));
     }
     for (const [appName, appCfg] of Object.entries(config.apps)) {
       const appTarget = options.target ?? appCfg.dev?.target ?? rootDev.target ?? "native";
       if (appCfg.build?.[appTarget]) {
         const appCwd = appCfg.cwd ? resolve(rootCwd, appCfg.cwd) : rootCwd;
-        contexts.push(
-          makeContext(appName, appCwd, appCfg.build, appCfg.dev, appCfg.gen, true),
-        );
+        contexts.push(makeContext(appName, appCwd, appCfg.build, appCfg.dev, appCfg.gen, true));
       }
     }
     if (contexts.length === 0) {
@@ -825,17 +807,11 @@ export function resolveAppDevContexts(
     return contexts;
   }
 
-  contexts.push(
-    makeContext("app", rootCwd, config.build, undefined, undefined, true),
-  );
+  contexts.push(makeContext("app", rootCwd, config.build, undefined, undefined, true));
   return contexts;
 }
 
-function writeLines(
-  stream: NodeJS.WritableStream,
-  prefix: string,
-  text: string,
-): void {
+function writeLines(stream: NodeJS.WritableStream, prefix: string, text: string): void {
   for (const line of text.split(/\r?\n/)) {
     if (line.length === 0) continue;
     stream.write(`${prefix}${line}\n`);
@@ -909,10 +885,7 @@ type QueueItem =
  * Starts the zero-dependency `ciallo dev` watch/build/restart orchestrator.
  * Resolves when stopped via `SIGINT`, `SIGTERM`, TTY `q`, or `options.signal`.
  */
-export async function runDev(
-  config: CialloConfig,
-  options: DevOptions,
-): Promise<void> {
+export async function runDev(config: CialloConfig, options: DevOptions): Promise<void> {
   const contexts = resolveAppDevContexts(config, options);
   const showPrefix = contexts.length > 1;
   const stdout = options.stdout ?? process.stdout;
@@ -1021,10 +994,7 @@ export async function runDev(
     });
   };
 
-  const runGenStep = async (
-    rt: AppRuntime,
-    batch: DevBatch,
-  ): Promise<boolean> => {
+  const runGenStep = async (rt: AppRuntime, batch: DevBatch): Promise<boolean> => {
     const runTool = async (args: string[], cwd: string): Promise<boolean> => {
       const tool = getGenTool();
       const res = await runSimpleAsync(
@@ -1123,7 +1093,12 @@ export async function runDev(
       stdout.write(`${rt.prefix}gen wire: ${w.config.pkgDir}\n`);
       if (
         !(await runTool(
-          ["wire", resolve(w.scopeCwd, w.config.pkgDir), "-o", resolve(w.scopeCwd, w.config.output)],
+          [
+            "wire",
+            resolve(w.scopeCwd, w.config.pkgDir),
+            "-o",
+            resolve(w.scopeCwd, w.config.output),
+          ],
           w.scopeCwd,
         ))
       ) {
@@ -1158,8 +1133,7 @@ export async function runDev(
       const edenList = normalizeArray(scope.gen.eden);
       for (const eden of edenList) {
         const edenTarget = eden.target ?? "ts";
-        const withRuntime =
-          eden.withRuntime !== undefined ? eden.withRuntime : edenTarget === "ts";
+        const withRuntime = eden.withRuntime !== undefined ? eden.withRuntime : edenTarget === "ts";
         const tool = getGenTool();
         const args = [
           ...tool.prefixArgs,

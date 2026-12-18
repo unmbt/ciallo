@@ -419,6 +419,8 @@ jobs:
           pnpm --dir js install --frozen-lockfile
           pnpm --dir js -r build
           pnpm --dir js -r typecheck
+          pnpm --dir js lint
+          pnpm --dir js format:check
           pnpm --dir js -r test
 
   typecheck-eden-ts:

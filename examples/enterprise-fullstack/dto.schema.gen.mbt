@@ -9,9 +9,9 @@ pub impl @schema.Schema for ProjectRecord with fn schema_id(_proxy) -> String? {
 pub impl @schema.Schema for ProjectRecord with fn schema_node(_proxy) -> @schema.SchemaNode {
   @schema.SchemaNode::object(
     [
-      @schema.ObjectField::ObjectField("id", @schema.schema_ref_of((None : Int64?))),
-      @schema.ObjectField::ObjectField("name", @schema.schema_ref_of((None : String?))),
-      @schema.ObjectField::ObjectField("owner", @schema.schema_ref_of((None : String?))),
+      @schema.field_of("id", (None : Int64?)),
+      @schema.field_of("name", (None : String?)),
+      @schema.field_of("owner", (None : String?)),
     ],
     schema_id?=@schema.Schema::schema_id((None : ProjectRecord?)),
   )
@@ -19,8 +19,7 @@ pub impl @schema.Schema for ProjectRecord with fn schema_node(_proxy) -> @schema
 
 ///|
 pub impl @schema.Schema for ProjectRecord with fn schema_ref(_proxy) -> @schema.SchemaNode {
-  let id = @schema.Schema::schema_id((None : ProjectRecord?)).unwrap_or("ProjectRecord")
-  @schema.SchemaNode::schema_ref(id~, build=() => @schema.Schema::schema_node((None : ProjectRecord?)))
+  @schema.lazy_schema_ref("ProjectRecord", (None : ProjectRecord?))
 }
 
 ///|
@@ -37,7 +36,7 @@ pub impl @schema.Schema for ProjectListResp with fn schema_id(_proxy) -> String?
 pub impl @schema.Schema for ProjectListResp with fn schema_node(_proxy) -> @schema.SchemaNode {
   @schema.SchemaNode::object(
     [
-      @schema.ObjectField::ObjectField("projects", @schema.schema_ref_of((None : Array[ProjectRecord]?))),
+      @schema.field_of("projects", (None : Array[ProjectRecord]?)),
     ],
     schema_id?=@schema.Schema::schema_id((None : ProjectListResp?)),
   )
@@ -45,8 +44,7 @@ pub impl @schema.Schema for ProjectListResp with fn schema_node(_proxy) -> @sche
 
 ///|
 pub impl @schema.Schema for ProjectListResp with fn schema_ref(_proxy) -> @schema.SchemaNode {
-  let id = @schema.Schema::schema_id((None : ProjectListResp?)).unwrap_or("ProjectListResp")
-  @schema.SchemaNode::schema_ref(id~, build=() => @schema.Schema::schema_node((None : ProjectListResp?)))
+  @schema.lazy_schema_ref("ProjectListResp", (None : ProjectListResp?))
 }
 
 ///|
@@ -54,12 +52,7 @@ let _ciallo_visiting_ProjectListResp : Ref[Bool] = { val: false, }
 
 ///|
 pub impl @schema.Schema for ProjectListResp with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  if _ciallo_visiting_ProjectListResp.val {
-    return false
-  }
-  _ciallo_visiting_ProjectListResp.val = true
-  defer { _ciallo_visiting_ProjectListResp.val = false }
-  @schema.Schema::contains_dynamic_or_sensitive((None : Array[ProjectRecord]?))
+  @schema.with_visiting_flag(_ciallo_visiting_ProjectListResp, () => @schema.Schema::contains_dynamic_or_sensitive((None : Array[ProjectRecord]?)))
 }
 
 ///|
@@ -71,8 +64,8 @@ pub impl @schema.Schema for CreateProjectReq with fn schema_id(_proxy) -> String
 pub impl @schema.Schema for CreateProjectReq with fn schema_node(_proxy) -> @schema.SchemaNode {
   @schema.SchemaNode::object(
     [
-      @schema.ObjectField::ObjectField("name", @schema.SchemaNode::string(min_len=1, max_len=120, meta=@schema.SchemaMeta::SchemaMeta())),
-      @schema.ObjectField::ObjectField("owner", @schema.SchemaNode::string(min_len=1, max_len=80, meta=@schema.SchemaMeta::SchemaMeta())),
+      @schema.ObjectField::ObjectField("name", @schema.SchemaNode::string(min_len=1, max_len=120)),
+      @schema.ObjectField::ObjectField("owner", @schema.SchemaNode::string(min_len=1, max_len=80)),
     ],
     schema_id?=@schema.Schema::schema_id((None : CreateProjectReq?)),
   )
@@ -80,13 +73,7 @@ pub impl @schema.Schema for CreateProjectReq with fn schema_node(_proxy) -> @sch
 
 ///|
 pub impl @schema.Schema for CreateProjectReq with fn schema_ref(_proxy) -> @schema.SchemaNode {
-  let id = @schema.Schema::schema_id((None : CreateProjectReq?)).unwrap_or("CreateProjectReq")
-  @schema.SchemaNode::schema_ref(id~, build=() => @schema.Schema::schema_node((None : CreateProjectReq?)))
-}
-
-///|
-pub impl @schema.Schema for CreateProjectReq with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  false
+  @schema.lazy_schema_ref("CreateProjectReq", (None : CreateProjectReq?))
 }
 
 ///|
@@ -98,8 +85,8 @@ pub impl @schema.Schema for SessionLoginResp with fn schema_id(_proxy) -> String
 pub impl @schema.Schema for SessionLoginResp with fn schema_node(_proxy) -> @schema.SchemaNode {
   @schema.SchemaNode::object(
     [
-      @schema.ObjectField::ObjectField("authenticated", @schema.schema_ref_of((None : Bool?))),
-      @schema.ObjectField::ObjectField("session_id", @schema.schema_ref_of((None : String?))),
+      @schema.field_of("authenticated", (None : Bool?)),
+      @schema.field_of("session_id", (None : String?)),
     ],
     schema_id?=@schema.Schema::schema_id((None : SessionLoginResp?)),
   )
@@ -107,11 +94,5 @@ pub impl @schema.Schema for SessionLoginResp with fn schema_node(_proxy) -> @sch
 
 ///|
 pub impl @schema.Schema for SessionLoginResp with fn schema_ref(_proxy) -> @schema.SchemaNode {
-  let id = @schema.Schema::schema_id((None : SessionLoginResp?)).unwrap_or("SessionLoginResp")
-  @schema.SchemaNode::schema_ref(id~, build=() => @schema.Schema::schema_node((None : SessionLoginResp?)))
-}
-
-///|
-pub impl @schema.Schema for SessionLoginResp with fn contains_dynamic_or_sensitive(_proxy) -> Bool {
-  false
+  @schema.lazy_schema_ref("SessionLoginResp", (None : SessionLoginResp?))
 }

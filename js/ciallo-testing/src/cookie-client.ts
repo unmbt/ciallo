@@ -177,7 +177,11 @@ export class CookieClient {
     return best?.value;
   }
 
-  setCookie(name: string, value: string, options: { path?: string; expiresAt?: number } = {}): void {
+  setCookie(
+    name: string,
+    value: string,
+    options: { path?: string; expiresAt?: number } = {},
+  ): void {
     const path = options.path ?? "/";
     this.jar.set(`${name}\0${path}`, {
       name,

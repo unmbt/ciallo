@@ -18,8 +18,11 @@ test("createD1Shim enforces 100 bind-parameter limit matching Cloudflare D1", as
     // 100 parameters must succeed
     const ph100 = Array.from({ length: 100 }, () => "?").join(", ");
     const p100 = Array.from({ length: 100 }, (_, i) => i + 1);
-    const res = await d1.prepare(`SELECT 1 WHERE 1 IN (${ph100})`).bind(...p100).first();
-    assert.deepEqual(res, { "1": 1 });
+    const res = await d1
+      .prepare(`SELECT 1 WHERE 1 IN (${ph100})`)
+      .bind(...p100)
+      .first();
+    assert.deepEqual(res, { 1: 1 });
   } finally {
     d1.close();
   }
@@ -28,7 +31,9 @@ test("createD1Shim enforces 100 bind-parameter limit matching Cloudflare D1", as
 test("createD1Shim supports raw({ columnNames: true }), booleans, blobs, and immutable bind()", async () => {
   const d1 = createD1Shim();
   try {
-    await d1.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, active INTEGER, payload BLOB);");
+    await d1.exec(
+      "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, active INTEGER, payload BLOB);",
+    );
 
     const baseStmt = d1.prepare("INSERT INTO items (name, active, payload) VALUES (?, ?, ?)");
     const r1 = await baseStmt.bind("alpha", true, new Uint8Array([1, 2, 3])).run();
@@ -145,18 +150,13 @@ test("createD1Shim preserves >53-bit BigInt, SQLCommenter queries, RETURNING met
     assert.equal(commented.results.length, 1);
     assert.equal(commented.results[0].snowflake, bigId);
 
-    const raw = await d1
-      .prepare("SELECT id, snowflake FROM events")
-      .raw({ columnNames: true });
+    const raw = await d1.prepare("SELECT id, snowflake FROM events").raw({ columnNames: true });
     assert.deepEqual(raw[0], ["id", "snowflake"]);
     assert.equal(raw[1][0], 1);
     assert.equal(raw[1][1], bigId);
 
     // Cross-instance statement must be rejected by batch()
-    await assert.rejects(
-      () => d1.batch([d2.prepare("SELECT 1")]),
-      /D1_BATCH_ERROR/,
-    );
+    await assert.rejects(() => d1.batch([d2.prepare("SELECT 1")]), /D1_BATCH_ERROR/);
   } finally {
     d1.close();
     d2.close();
