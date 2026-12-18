@@ -1,18 +1,35 @@
-import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import type {
   BuildConfig,
   CialloAppConfig,
   CialloConfig,
-  EdenGenConfig,
   GenConfig,
   PackageManager,
+  SchemaGenConfig,
+  SchemaGenFileConfig,
 } from "./config.js";
-import { detectPackageManager } from "./config.js";
+import {
+  detectPackageManager,
+  isSchemaFileConfig,
+  loadConfig,
+} from "./config.js";
+import {
+  globToRegExp,
+  normalizeSlashes,
+  splitGlobPrefix,
+  walkFilesSync,
+} from "./glob.js";
 import type { ToolInvocation } from "./resolve.js";
 import { resolveCialloGen, resolveQjsPack } from "./resolve.js";
-import type { RunnerFn } from "./runner.js";
-import { runCommand } from "./runner.js";
+import type { CaptureResult, RunnerFn } from "./runner.js";
+import { runCommand, runCommandCapture } from "./runner.js";
 
 export type BuildTarget = "native" | "js" | "cf";
 
@@ -29,11 +46,93 @@ export interface RunOptions {
   runner?: RunnerFn;
 }
 
-function normalizeEdenConfigs(
-  eden: EdenGenConfig | EdenGenConfig[] | undefined,
-): EdenGenConfig[] {
-  if (!eden) return [];
-  return Array.isArray(eden) ? eden : [eden];
+export function normalizeArray<T>(value: T | T[] | undefined): T[] {
+  if (value === undefined) return [];
+  return Array.isArray(value) ? value : [value];
+}
+
+export function isExcludedSchemaFile(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  return (
+    !lower.endsWith(".mbt") ||
+    lower.endsWith(".gen.mbt") ||
+    lower.endsWith(".orm_gen.mbt") ||
+    lower.endsWith(".wire_gen.mbt") ||
+    lower.endsWith("_test.mbt") ||
+    lower.endsWith("_wbtest.mbt")
+  );
+}
+
+/**
+ * Expands mixed explicit `{ input, output }` and discovery `{ dir?, glob?, outputSuffix? }`
+ * schema entries into a deduplicated, deterministic list of `{ input, output }` pairs.
+ * Discovery entries scan `*.mbt` files containing `#ciallo.schema`, excluding generated and test files.
+ * Explicit entries take precedence when both match the same file.
+ */
+export function expandSchemaConfigs(
+  schemas: readonly SchemaGenConfig[] | undefined,
+  cwd: string,
+): SchemaGenFileConfig[] {
+  if (!schemas || schemas.length === 0) return [];
+  const result: SchemaGenFileConfig[] = [];
+  const seen = new Set<string>();
+
+  const addEntry = (input: string, output: string): void => {
+    const abs = resolve(cwd, input);
+    const key = process.platform === "win32" ? abs.toLowerCase() : abs;
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push({ input, output });
+  };
+
+  // Explicit entries first so they take precedence over discovery rules
+  for (const entry of schemas) {
+    if (isSchemaFileConfig(entry)) {
+      addEntry(entry.input, entry.output);
+    }
+  }
+
+  // Discovery entries
+  for (const entry of schemas) {
+    if (isSchemaFileConfig(entry)) continue;
+    const suffix = entry.outputSuffix ?? ".schema.gen.mbt";
+    let searchRoot: string;
+    let matcher: RegExp;
+    if (entry.dir) {
+      searchRoot = resolve(cwd, entry.dir);
+      if (!existsSync(searchRoot)) {
+        throw new Error(`Schema scan directory not found: ${searchRoot}`);
+      }
+      matcher = globToRegExp(entry.glob ?? "**/*.mbt");
+    } else if (entry.glob) {
+      const { base, rest } = splitGlobPrefix(entry.glob);
+      searchRoot = resolve(cwd, base);
+      if (!existsSync(searchRoot)) continue;
+      matcher = globToRegExp(rest);
+    } else {
+      continue;
+    }
+
+    const files = walkFilesSync(searchRoot);
+    for (const rel of files) {
+      const fileName = rel.slice(rel.lastIndexOf("/") + 1);
+      if (isExcludedSchemaFile(fileName)) continue;
+      if (!matcher.test(rel)) continue;
+      const absFile = join(searchRoot, rel);
+      let content: string;
+      try {
+        content = readFileSync(absFile, "utf8");
+      } catch {
+        continue;
+      }
+      if (!content.includes("#ciallo.schema")) continue;
+      const relFromCwd = normalizeSlashes(relative(cwd, absFile));
+      const outPath = `${relFromCwd.slice(0, -4)}${suffix}`;
+      addEntry(relFromCwd, outPath);
+    }
+  }
+
+  return result;
 }
 
 function runSingleGen(
@@ -45,30 +144,34 @@ function runSingleGen(
 ): void {
   const check = options.check === true;
 
-  if (gen.migrations && genTool) {
-    const args = [
-      ...genTool.prefixArgs,
-      "migrate",
-      "embed",
-      "--dir",
-      resolve(genCwd, gen.migrations.dir),
-      "-o",
-      resolve(genCwd, gen.migrations.out),
-    ];
-    if (gen.migrations.fnName) {
-      args.push("--fn-name", gen.migrations.fnName);
+  const migrationsList = normalizeArray(gen.migrations);
+  if (migrationsList.length > 0 && genTool) {
+    for (const mig of migrationsList) {
+      const args = [
+        ...genTool.prefixArgs,
+        "migrate",
+        "embed",
+        "--dir",
+        resolve(genCwd, mig.dir),
+        "-o",
+        resolve(genCwd, mig.out),
+      ];
+      if (mig.fnName) {
+        args.push("--fn-name", mig.fnName);
+      }
+      if (mig.migrateAlias) {
+        args.push("--migrate-alias", mig.migrateAlias);
+      }
+      if (check) {
+        args.push("--check");
+      }
+      runner({ command: genTool.command, args, cwd: genCwd, env: options.env });
     }
-    if (gen.migrations.migrateAlias) {
-      args.push("--migrate-alias", gen.migrations.migrateAlias);
-    }
-    if (check) {
-      args.push("--check");
-    }
-    runner({ command: genTool.command, args, cwd: genCwd, env: options.env });
   }
 
-  if (gen.schemas && genTool) {
-    for (const schema of gen.schemas) {
+  const expandedSchemas = expandSchemaConfigs(gen.schemas, genCwd);
+  if (expandedSchemas.length > 0 && genTool) {
+    for (const schema of expandedSchemas) {
       const args = [
         ...genTool.prefixArgs,
         "schema",
@@ -83,7 +186,41 @@ function runSingleGen(
     }
   }
 
-  const edenList = normalizeEdenConfigs(gen.eden);
+  const ormList = normalizeArray(gen.orm);
+  if (ormList.length > 0 && genTool) {
+    for (const orm of ormList) {
+      const args = [
+        ...genTool.prefixArgs,
+        "orm",
+        resolve(genCwd, orm.input),
+        "-o",
+        resolve(genCwd, orm.output),
+      ];
+      if (check) {
+        args.push("--check");
+      }
+      runner({ command: genTool.command, args, cwd: genCwd, env: options.env });
+    }
+  }
+
+  const wireList = normalizeArray(gen.wire);
+  if (wireList.length > 0 && genTool) {
+    for (const wire of wireList) {
+      const args = [
+        ...genTool.prefixArgs,
+        "wire",
+        resolve(genCwd, wire.pkgDir),
+        "-o",
+        resolve(genCwd, wire.output),
+      ];
+      if (check) {
+        args.push("--check");
+      }
+      runner({ command: genTool.command, args, cwd: genCwd, env: options.env });
+    }
+  }
+
+  const edenList = normalizeArray(gen.eden);
   if (gen.openapiTestPkg) {
     const testTarget = gen.openapiTestTarget ?? "native";
     const trackedOpenApiFiles: Array<{ path: string; before: string | null }> =
@@ -180,7 +317,7 @@ function runSingleGen(
   }
 }
 
-function selectNamedApp(
+export function selectNamedApp(
   config: CialloConfig,
   appName: string,
 ): CialloAppConfig {
@@ -243,9 +380,11 @@ export function runGen(config: CialloConfig, options: RunOptions): void {
 
   const needsGenTool = tasks.some(
     ({ gen }) =>
-      Boolean(gen.migrations) ||
+      normalizeArray(gen.migrations).length > 0 ||
       Boolean(gen.schemas && gen.schemas.length > 0) ||
-      normalizeEdenConfigs(gen.eden).length > 0,
+      normalizeArray(gen.orm).length > 0 ||
+      normalizeArray(gen.wire).length > 0 ||
+      normalizeArray(gen.eden).length > 0,
   );
   const genTool = needsGenTool
     ? resolveCialloGen({
@@ -466,4 +605,267 @@ export function runBuild(
       task.pathPrefix,
     );
   }
+}
+
+/**
+ * Runs repository quality gates in order:
+ * 1. `ciallo gen --check` (when `gen` is configured for the target scope)
+ * 2. `moon fmt --check`
+ * 3. `moon check --deny-warn`
+ */
+export function runCheck(config: CialloConfig, options: RunOptions): void {
+  const runner = options.runner ?? runCommand;
+  const hasGen =
+    options.app !== undefined
+      ? Boolean(selectNamedApp(config, options.app).gen)
+      : Boolean(config.gen) ||
+        Boolean(
+          config.apps && Object.values(config.apps).some((a) => Boolean(a.gen)),
+        );
+
+  if (hasGen) {
+    runGen(config, { ...options, check: true, runner });
+  }
+  runner({
+    command: "moon",
+    args: ["fmt", "--check"],
+    cwd: options.cwd,
+    env: options.env,
+  });
+  runner({
+    command: "moon",
+    args: ["check", "--deny-warn"],
+    cwd: options.cwd,
+    env: options.env,
+  });
+}
+
+export type DoctorStatus = "ok" | "warn" | "fail";
+
+export interface DoctorCheckItem {
+  name: string;
+  status: DoctorStatus;
+  detail: string;
+}
+
+export interface DoctorReport {
+  ok: boolean;
+  checks: DoctorCheckItem[];
+}
+
+export interface DoctorOptions {
+  cwd: string;
+  configPath?: string;
+  cialloRoot?: string;
+  cialloGenWasm?: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  nodeVersion?: string;
+  silent?: boolean;
+  capture?: (spec: { command: string; args: string[]; cwd: string; env?: NodeJS.ProcessEnv }) => CaptureResult;
+}
+
+function isNodeVersionSupported(version: string): boolean {
+  const m = /^v?(\d+)\.(\d+)/.exec(version.trim());
+  if (!m) return false;
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  return major > 22 || (major === 22 && minor >= 5);
+}
+
+/**
+ * Probes local toolchain versions (`node`, `moon`, `pnpm`), `ciallo-gen` resolution,
+ * and `ciallo.config.json` validity.
+ */
+export function runDoctor(options: DoctorOptions): DoctorReport {
+  const capture = options.capture ?? runCommandCapture;
+  const checks: DoctorCheckItem[] = [];
+
+  const nodeVer = options.nodeVersion ?? process.version;
+  checks.push({
+    name: "node",
+    status: isNodeVersionSupported(nodeVer) ? "ok" : "fail",
+    detail: isNodeVersionSupported(nodeVer)
+      ? `${nodeVer} (requires >=22.5.0)`
+      : `${nodeVer} is unsupported; requires Node.js >=22.5.0`,
+  });
+
+  const moonRes = capture({
+    command: "moon",
+    args: ["version"],
+    cwd: options.cwd,
+    env: options.env,
+  });
+  checks.push({
+    name: "moon",
+    status: moonRes.status === 0 && !moonRes.error ? "ok" : "fail",
+    detail:
+      moonRes.status === 0 && !moonRes.error
+        ? (moonRes.stdout.trim() || "installed")
+        : (moonRes.error?.message ?? (moonRes.stderr.trim() || "not found in PATH")),
+  });
+
+  const pnpmRes = capture({
+    command: "pnpm",
+    args: ["--version"],
+    cwd: options.cwd,
+    env: options.env,
+  });
+  checks.push({
+    name: "pnpm",
+    status: pnpmRes.status === 0 && !pnpmRes.error ? "ok" : "warn",
+    detail:
+      pnpmRes.status === 0 && !pnpmRes.error
+        ? pnpmRes.stdout.trim()
+        : "not found (optional unless building a frontend workspace)",
+  });
+
+  const cfgPath = resolve(options.cwd, options.configPath ?? "ciallo.config.json");
+  let loadedCfg: CialloConfig | null = null;
+  if (!existsSync(cfgPath)) {
+    checks.push({
+      name: "config",
+      status: "warn",
+      detail: `not found at ${cfgPath} (run 'ciallo init' to scaffold)`,
+    });
+  } else {
+    try {
+      loadedCfg = loadConfig(options.cwd, options.configPath);
+      const appNames = loadedCfg.apps ? Object.keys(loadedCfg.apps) : [];
+      checks.push({
+        name: "config",
+        status: "ok",
+        detail:
+          appNames.length > 0
+            ? `${cfgPath} (apps: ${appNames.join(", ")})`
+            : cfgPath,
+      });
+    } catch (err) {
+      checks.push({
+        name: "config",
+        status: "fail",
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  try {
+    const genTool = resolveCialloGen({
+      cwd: options.cwd,
+      cialloRoot: options.cialloRoot ?? loadedCfg?.cialloRoot,
+      cialloGenWasm: options.cialloGenWasm,
+      cialloGenVersion: loadedCfg?.cialloGenVersion,
+      autoBuild: false,
+      env: options.env,
+      platform: options.platform,
+    });
+    checks.push({
+      name: "ciallo-gen",
+      status: "ok",
+      detail: `${genTool.source}: ${genTool.command} ${genTool.prefixArgs.join(" ")}`.trim(),
+    });
+  } catch (err) {
+    checks.push({
+      name: "ciallo-gen",
+      status: "fail",
+      detail: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  const ok = checks.every((c) => c.status !== "fail");
+  if (!options.silent) {
+    for (const c of checks) {
+      const tag = c.status === "ok" ? "[OK]  " : c.status === "warn" ? "[WARN]" : "[FAIL]";
+      console.log(`${tag} ${c.name}: ${c.detail}`);
+    }
+  }
+  return { ok, checks };
+}
+
+export interface InitOptions {
+  cwd: string;
+  force?: boolean;
+  silent?: boolean;
+}
+
+export interface InitResult {
+  created: string[];
+  skipped: string[];
+}
+
+const DEFAULT_CONFIG_TEMPLATE = `{
+  "build": {
+    "native": {
+      "pkg": "cmd/server",
+      "skipFrontend": true
+    }
+  },
+  "dev": {
+    "target": "native",
+    "debounceMs": 150,
+    "drainTimeoutMs": 3000,
+    "targetDir": "_build-dev"
+  }
+}
+`;
+
+const DEFAULT_MOON_PKG_TEMPLATE = `import {
+  "moonbitlang/core/async",
+  "unmbt/ciallo",
+  "unmbt/ciallo-native" @ciallo_native,
+}
+
+supported_targets = "-all+native"
+
+pkgtype(kind: "executable")
+
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/async" ],
+)
+`;
+
+const DEFAULT_MAIN_MBT_TEMPLATE = `///|
+async fn main {
+  @async.pause()
+  let app = @ciallo.App::App()
+  app.get("/healthz", async fn(_ctx) { @ciallo.Response::text("ok") }) |> ignore
+  @ciallo_native.serve(
+    app,
+    options=@ciallo_native.NativeServerOptions::NativeServerOptions(port=3000),
+    on_listen=port => {
+      println("Ciallo server listening on http://127.0.0.1:\\{port}")
+    },
+  )
+}
+`;
+
+/**
+ * Scaffolds a minimal `ciallo.config.json` and `cmd/server` entrypoint.
+ * Existing files are preserved unless `force: true` is passed.
+ */
+export function runInit(options: InitOptions): InitResult {
+  const files: Array<{ rel: string; content: string }> = [
+    { rel: "ciallo.config.json", content: DEFAULT_CONFIG_TEMPLATE },
+    { rel: "cmd/server/moon.pkg", content: DEFAULT_MOON_PKG_TEMPLATE },
+    { rel: "cmd/server/main.mbt", content: DEFAULT_MAIN_MBT_TEMPLATE },
+  ];
+  const created: string[] = [];
+  const skipped: string[] = [];
+
+  for (const file of files) {
+    const abs = resolve(options.cwd, file.rel);
+    if (existsSync(abs) && options.force !== true) {
+      skipped.push(file.rel);
+      continue;
+    }
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, file.content, "utf8");
+    created.push(file.rel);
+  }
+
+  if (!options.silent) {
+    for (const rel of created) console.log(`created ${rel}`);
+    for (const rel of skipped) console.log(`skipped ${rel} (already exists)`);
+  }
+  return { created, skipped };
 }

@@ -328,3 +328,54 @@ test "generate_eden_ts disambiguates reserved keys, guards stale CSRF cache writ
   assert_true(ts.contains("\"text/plain; charset=utf-8\""))
   assert_true(ts.contains("body: unknown"))
 }
+
+///|
+test "generate_eden_ts exposes client.raw, problem helpers, content-disposition parser, and reserves raw key" {
+  let spec : Json = {
+    "openapi": "3.1.0",
+    "info": { "title": "Raw API", "version": "1.0.0" },
+    "paths": {
+      "/raw": {
+        "get": {
+          "operationId": "raw",
+          "responses": { "204": { "description": "No Content" } },
+        },
+      },
+    },
+  }
+  let ts = @ciallo_gen.generate_eden_ts(spec, with_runtime=true)
+  assert_true(
+    ts.contains("export interface RawRequestInit extends RequestOptions"),
+  )
+  assert_true(
+    ts.contains(
+      "export function extractProblemDetails(input: unknown): ProblemDetails | null",
+    ),
+  )
+  assert_true(
+    ts.contains(
+      "export function extractProblemMessage(input: unknown, fallback = \"Request failed\"): string",
+    ),
+  )
+  assert_true(
+    ts.contains(
+      "export function parseContentDispositionFilename(headerValue: string | null | undefined): string | null",
+    ),
+  )
+  assert_true(
+    ts.contains(
+      "function raw(method: string, path: string, init?: RawRequestInit): Promise<Response>",
+    ),
+  )
+  assert_true(ts.contains("    setCachedCsrfToken,\n    raw,\n    ...ops,\n"))
+  assert_true(ts.contains("async rawOp("))
+  assert_true(ts.contains("duplex = \"half\""))
+  assert_true(ts.contains("url.includes(\"?\") ? \"&\" : \"?\""))
+
+  let lean = @ciallo_gen.generate_eden_ts(spec)
+  assert_false(lean.contains("RawRequestInit"))
+  assert_false(lean.contains("extractProblemDetails"))
+  assert_false(lean.contains("extractProblemMessage"))
+  assert_false(lean.contains("parseContentDispositionFilename"))
+  assert_true(lean.contains("async raw("))
+}

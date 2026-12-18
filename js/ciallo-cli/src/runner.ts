@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import type { ChildProcess, StdioOptions } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
@@ -149,4 +150,208 @@ export function runCommand(spec: CommandSpec): void {
   if (res.status !== 0) {
     throw new Error(`Command failed (exit ${res.status ?? "signal"}): ${pretty}`);
   }
+}
+
+export interface CaptureResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  error?: Error;
+}
+
+export function runCommandCapture(
+  spec: CommandSpec,
+  platform: NodeJS.Platform = process.platform,
+): CaptureResult {
+  const mergedEnv: NodeJS.ProcessEnv = spec.env
+    ? { ...process.env, ...spec.env }
+    : process.env;
+  const effectivePath = mergedEnv["PATH"] ?? mergedEnv["Path"];
+  const resolved = resolvePlatformCommand(spec.command, platform, effectivePath);
+
+  const res = resolved.useCmdShim
+    ? spawnSync(
+        mergedEnv["ComSpec"] ?? "cmd.exe",
+        ["/d", "/s", "/c", `"${buildWindowsCmdLine(resolved.command, spec.args)}"`],
+        {
+          cwd: spec.cwd,
+          stdio: "pipe",
+          encoding: "utf8",
+          shell: false,
+          windowsVerbatimArguments: true,
+          env: mergedEnv,
+        },
+      )
+    : spawnSync(resolved.command, spec.args, {
+        cwd: spec.cwd,
+        stdio: "pipe",
+        encoding: "utf8",
+        shell: false,
+        env: mergedEnv,
+      });
+
+  return {
+    status: res.status,
+    stdout: typeof res.stdout === "string" ? res.stdout : "",
+    stderr: typeof res.stderr === "string" ? res.stderr : "",
+    ...(res.error ? { error: res.error } : {}),
+  };
+}
+
+export interface ManagedCommandSpec extends CommandSpec {
+  stdio?: StdioOptions;
+  detached?: boolean;
+  platform?: NodeJS.Platform;
+}
+
+export interface ProcessExit {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  error?: Error;
+}
+
+export interface ManagedProcess {
+  readonly child: ChildProcess;
+  readonly pid: number | undefined;
+  readonly exited: Promise<ProcessExit>;
+  stop(drainTimeoutMs?: number): Promise<ProcessExit>;
+}
+
+/**
+ * Spawns an asynchronous managed child process with cross-platform process-tree
+ * termination and guaranteed `close` awaiting in `stop()` so listening sockets
+ * are released before a replacement server starts.
+ */
+export function spawnManaged(spec: ManagedCommandSpec): ManagedProcess {
+  const platform = spec.platform ?? process.platform;
+  const mergedEnv: NodeJS.ProcessEnv = spec.env
+    ? { ...process.env, ...spec.env }
+    : process.env;
+  const effectivePath = mergedEnv["PATH"] ?? mergedEnv["Path"];
+  const resolved = resolvePlatformCommand(spec.command, platform, effectivePath);
+  const stdio: StdioOptions = spec.stdio ?? "inherit";
+  const isPosixDetached = platform !== "win32" && spec.detached !== false;
+
+  const child = resolved.useCmdShim
+    ? spawn(
+        mergedEnv["ComSpec"] ?? "cmd.exe",
+        ["/d", "/s", "/c", `"${buildWindowsCmdLine(resolved.command, spec.args)}"`],
+        {
+          cwd: spec.cwd,
+          stdio,
+          shell: false,
+          windowsVerbatimArguments: true,
+          env: mergedEnv,
+          detached: false,
+        },
+      )
+    : spawn(resolved.command, spec.args, {
+        cwd: spec.cwd,
+        stdio,
+        shell: false,
+        env: mergedEnv,
+        detached: isPosixDetached,
+      });
+
+  let settled = false;
+  let resolveExit!: (exit: ProcessExit) => void;
+  const exited = new Promise<ProcessExit>((resolve) => {
+    resolveExit = resolve;
+  });
+
+  const finish = (exit: ProcessExit): void => {
+    if (settled) return;
+    settled = true;
+    resolveExit(exit);
+  };
+
+  child.once("close", (code, signal) => {
+    finish({ code, signal });
+  });
+  child.once("error", (error) => {
+    finish({ code: null, signal: null, error });
+  });
+
+  let stopPromise: Promise<ProcessExit> | null = null;
+  const stop = (drainTimeoutMs = 3000): Promise<ProcessExit> => {
+    if (settled) return exited;
+    if (stopPromise) return stopPromise;
+    stopPromise = (async () => {
+      const pid = child.pid;
+      if (pid === undefined) {
+        return exited;
+      }
+      const sendPosix = (sig: NodeJS.Signals): void => {
+        try {
+          if (isPosixDetached) {
+            process.kill(-pid, sig);
+          } else {
+            child.kill(sig);
+          }
+        } catch {
+          // Process may have already exited.
+        }
+      };
+      const killWindowsTree = (): void => {
+        try {
+          spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+            stdio: "ignore",
+            windowsHide: true,
+          });
+        } catch {
+          // Best-effort cleanup.
+        }
+      };
+
+      if (platform === "win32") {
+        if (resolved.useCmdShim) {
+          killWindowsTree();
+        } else {
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            killWindowsTree();
+          }
+        }
+      } else {
+        sendPosix("SIGTERM");
+      }
+
+      const timeout = Math.max(0, drainTimeoutMs);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      if (!settled && timeout > 0) {
+        timer = setTimeout(() => {
+          if (settled) return;
+          if (platform === "win32") {
+            killWindowsTree();
+          } else {
+            sendPosix("SIGKILL");
+          }
+        }, timeout);
+        timer.unref?.();
+      } else if (!settled && timeout === 0) {
+        if (platform === "win32") {
+          killWindowsTree();
+        } else {
+          sendPosix("SIGKILL");
+        }
+      }
+
+      try {
+        return await exited;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    })();
+    return stopPromise;
+  };
+
+  return {
+    child,
+    get pid() {
+      return child.pid;
+    },
+    exited,
+    stop,
+  };
 }

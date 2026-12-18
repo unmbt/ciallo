@@ -3,7 +3,7 @@
 > **版本归属**：归入 **`v0.5` 统一发版轨道**（`v0.5` 尚未发包，本计划作为 `v0.5` Round 4 合入，随 `v0.5.0` 一并发布，不单开 `v0.6`）  
 > **基线状态**：承接 `v0.5` Round 1–3（`ADR-001` ~ `ADR-025`，34 个公开 MoonBit 模块 + `js/` 伴生 pnpm 工作区；Round 3 `TASK-01` ~ `TASK-12` 已于 `0a90590` 验收完成）  
 > **驱动场景**：基于下游 `unmbt/ciallo-admin` 与企业级参照工程 `demo` 的架构、安全、规范与 DX 实证复盘，集中上收下游被迫手写的通用垫片，修复已暴露的封装/去重缺陷，并补齐 ORM、`ciallo-cli` 与 Eden TS 的体验短板。  
-> **当前状态**：`In Progress`（Wave 1、Wave 2 已完成验收，Wave 3–5 待推进；涉及公共 API 或跨模块契约变更须先同步 `docs/spec/` 与对应 ADR）
+> **当前状态**：`In Progress`（Wave 1、Wave 2、Wave 3 已完成验收，Wave 4–5 待推进；涉及公共 API 或跨模块契约变更须先同步 `docs/spec/` 与对应 ADR）
 
 ---
 
@@ -154,7 +154,7 @@
 
 ### Wave 3：CLI 多应用编排与 Eden TS 逃生舱
 
-#### - [ ] `TASK-09` [P1] `@unmbt/ciallo-cli`：`migrations` 数组化、`schemas` 自动发现与 `orm`/`wire` 接入
+#### - [x] `TASK-09` [P1] `@unmbt/ciallo-cli`：`migrations` 数组化、`schemas` 自动发现与 `orm`/`wire` 接入
 - **定位**：`js/ciallo-cli/src/{config.ts,commands.ts}`、`js/ciallo-cli/test/`
 - **现状痛点**：`gen.migrations` 仅支持单对象；`gen.schemas` 需逐文件登记；`ciallo-gen` 已支持 `orm` 与 `wire`，但 `ciallo-cli` 未开放配置。
 - **接口与设计**：
@@ -163,7 +163,7 @@
   3. 补接 `gen.orm` 与 `gen.wire`（含 `--check` 漂移校验）。
 - **验收标准**：`js/ciallo-cli` 单测覆盖单/多迁移、glob 扫描与 `--check` 失败诊断。
 
-#### - [ ] `TASK-10` [P1/P2] `ciallo-gen eden --target ts`：`client.raw` 与运行时拆分
+#### - [x] `TASK-10` [P1/P2] `ciallo-gen eden --target ts`：`client.raw` 与运行时拆分
 - **定位**：`packages/gen/eden_ts.mbt`、`packages/gen/eden_ts_runtime_test.mbt`、`js/`
 - **现状痛点**：生成的 `createClient` 未暴露底层原始请求方法，下游被迫重写 300+ 行 `createAdminRawClient`；单个 `admin.client.ts` 已达 4,579 行（内联全部运行时）。
 - **接口与设计**：
@@ -172,7 +172,7 @@
   3. **[P2]** 评估抽出零依赖 `@unmbt/ciallo-client` 伴生运行时包，并支持 `--split-by-tag` 按 Tag 分文件输出以降低 PR diff 噪音。
 - **验收标准**：`eden_ts_runtime_test.mbt` 覆盖 `client.raw` 的认证、超时、403 重放与错误钩子；生成 TS 通过 `tsc --strict --noEmit`。
 
-#### - [ ] `TASK-11` [P1/P2] `@unmbt/ciallo-cli`：补齐 `ciallo dev`（热重启）与 `check` / `doctor` / `init`
+#### - [x] `TASK-11` [P1/P2] `@unmbt/ciallo-cli`：补齐 `ciallo dev`（热重启）与 `check` / `doctor` / `init`
 - **定位**：`js/ciallo-cli/src/{cli.ts,config.ts,runner.ts,dev.ts,commands.ts}`、`js/ciallo-cli/test/`
 - **现状痛点**：`ciallo-cli` 仅有 `gen` 与 `build`，后端开发只能一次性 `moon run`，改代码需手动重启；`runner.ts` 当前仅有同步 `spawnSync`，缺少异步受控子进程管理；对照 `demo` 的 `mvn-dev-watch.js`，须规避其仅限单应用、依赖原生 `@parcel/watcher`、`cmd.exe` 包装导致 Windows 残留子进程占端口、Windows 运行中产物被锁无法覆盖，以及不中断过时编译与不联动 `codegen` 等问题。
 - **架构决策**：**不直接套壳 `moon build --watch`**（无法在构建前按变更类型插队跑 `ciallo-gen schema` / `migrate embed` 或处理 `.env` 重启）。由 `ciallo dev` 统一调度单次 `moon build --output-json --target-dir _build-dev`，既保留 `moon` 自身增量缓存，又通过 `artifact` JSON 精确获取可执行文件绝对路径，并保持 `@unmbt/ciallo-cli` **零运行时依赖**（Node `>=22.5.0`）。

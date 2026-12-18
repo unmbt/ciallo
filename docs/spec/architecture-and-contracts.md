@@ -2551,3 +2551,14 @@ declare pub async fn read_optional_text_file(path : StringView) -> String? raise
 // NativeServerOptions / JsServeOptions / to_fetch_handler / to_fetch_handler_with_ws 统一使用 proxy : TrustProxyOptions
 // @ciallo_js.serve(app, options~ : JsServeOptions = ..., env_mapper?, on_listen?) -> JsHttpServer
 ```
+
+### 3.17 `v0.5` Round 4 Wave 3 契约增补（[ADR-021 §5](../decisions/021-cli-orchestration-and-npm-release.md#5-修订补充v05-round-4-wave-3--task-09--task-11)）
+
+- **`unmbt/ciallo-gen`（`eden --target ts --with-runtime`，`generate_eden_ts` 签名不变）**：
+  - 导出 `RawRequestInit`（扩展 `RequestOptions`，含 `query?` / `body?` / `contentType?` / `credentials?`），并在 `createClient` 返回对象上暴露 `raw(method: string, path: string, init?: RawRequestInit): Promise<Response>`，100% 复用 `getAuthToken`、`filterQueryValue`、`timeoutMs`、`maxRetries`、`shouldRetry`（含 403 重放）、CSRF 注入、`onRequest`/`onResponse`/`onError` 与 `ReadableStream` 非重放保护；同时将 `raw` 纳入 `used_names` 保留键以防与 OpenAPI `operationId` 冲突（冲突时重命名为 `rawOp`）。
+  - 导出 `extractProblemDetails(input: unknown): ProblemDetails | null`、`extractProblemMessage(input: unknown, fallback?: string): string` 与 `parseContentDispositionFilename(headerValue: string | null | undefined): string | null`（兼容 RFC 5987 `filename*` 与传统 `filename`）。
+  - `with_runtime=false` 精简模式保持不变，不输出上述运行时符号。
+  - *P2 评估结论*：零依赖伴生包 `@unmbt/ciallo-client` 与 `--split-by-tag` 涉及独立的 npm 包发版协调及 `ciallo-gen eden -o` 从单文件向目录契约的扩展，延后至 `v0.5` 后续迭代单独决策，不阻塞本轮 Round 4。
+- **`@unmbt/ciallo-cli`（`js/ciallo-cli`，零运行时依赖，Node `>=22.5.0`）**：
+  - `GenConfig.migrations` 支持单对象或数组；`GenConfig.schemas` 支持 `{ dir?, glob?, outputSuffix? }` 自动发现 `#ciallo.schema` 源文件并与 `{ input, output }` 混用；补接 `gen.orm` 与 `gen.wire`（含 `--check`）。
+  - 新增 `ciallo dev [--app <name>] [--target native|js] [--no-gen] [--openapi] [--debounce <ms>] [--clear] [--config <path>]` 及 `DevConfig`（`target`/`watch`/`ignore`/`debounceMs`/`drainTimeoutMs`/`env`/`args`/`targetDir`），配套 `ciallo check`、`ciallo doctor`、`ciallo init`。
