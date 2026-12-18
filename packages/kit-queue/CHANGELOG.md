@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.5.0 - 2026-12-18
+
+### Minor Changes
+
+- [`aa6f4bc`](https://github.com/unmbt/ciallo/commit/aa6f4bc52b0535eef18e20067c3c01d5fce77a56) Thanks [@Wyatex](https://github.com/Wyatex)! - v0.5 Round 4 Wave 4 (ORM query DSL, unified `DistributedLock` contract & atomic `KvStore` CAS, and `CronRunner` lease renewal — ADR-027):
+  - `unmbt/ciallo-orm` (`orm/ast`, `orm/query`, `orm/plugin`, and root facade):
+    - Add lightweight zero-reflection `Expr` DSL builders (`col`, `val`, `Expr::{eq, ne, gt, ge, lt, le, like, ilike, in_, not_in, is_null, is_not_null, eq_expr, asc, desc}`, `and_opt`, `or_opt`) plus `escape_like_literal` and `like_contains` aligned with the dialect compiler's `ESCAPE` clauses (re-exported from `unmbt/ciallo-orm`).
+    - Add optional `now_ms? : Int64` to `QueryContext::QueryContext` (`now_micros` takes precedence when both are supplied), and document clearly on `raw_query` / `raw_exec` that they bypass `QueryHook`s (`SoftDeleteHook`, `TenantHook`, `AuditHook`, `BlockAttackHook`).
+    - Add `SqlLeaseLock` and `SqlLeaseLockLease` in `unmbt/ciallo-orm/plugin` implementing `@runtime.DistributedLock` across PostgreSQL, MySQL (5.7/8.0), and SQLite lease tables (with `create_table_sql` / `ensure_table`, optional `seed?`, and `raw_exec` hook bypass).
+  - `unmbt/ciallo` (`ciallo/runtime` and root facade):
+    - Add backwards-compatible default methods `KvStore::compare_and_swap` and `KvStore::expire_if_equals` (implemented atomically before `@async.pause()` in `MemoryKv`, with non-positive `ttl_sec` deleting on match).
+    - Define and re-export `DistributedLock`, `DistributedLockLease`, `KvDistributedLock`, `KvDistributedLockLease`, `acquire_distributed_lock`, and cancel-safe `with_distributed_lock` (releasing via a bounded non-shielded child task inside `defer @async.protect_from_cancel`).
+  - `unmbt/ciallo-redis-plugin`:
+    - Implement atomic `RedisKvStore::compare_and_swap` and `expire_if_equals` using cached `EVALSHA` Lua scripts (Redis 2.6.12+ compatible; `ttl_sec <= 0` delegates to `delete_if_equals`).
+    - Add `RedisDistributedLock`, `RedisDistributedLockLease`, and `distributed_lock_key` (registered alongside `lock_key` in `bundle_client`), keeping `unmbt/ciallo-redis` free of `unmbt/ciallo` dependencies.
+  - `unmbt/ciallo-queue`:
+    - Expose `CronExpr::parse_auto` dispatching 5-field and 6-field expressions by whitespace-delimited field count.
+    - Add optional `extend_fn?`, `CronLockGuard::extend_ttl`, and `CronLockGuard::from_lease(&@runtime.DistributedLockLease, ttl_ms~)`.
+    - Add optional `lock_renew_interval_ms?` to `CronRunner` for periodic background lease renewal that stops cleanly on completion, error, cancellation, or `extend_fn` returning `false`, and harden lock release inside `defer @async.protect_from_cancel` with a bounded non-shielded child task.
+- [`0a90590`](https://github.com/unmbt/ciallo/commit/0a90590999a00930870e20c00349757cfa5392ae) Thanks [@Wyatex](https://github.com/Wyatex)! - v0.5 Round 3 Wave 3–Wave 5 (ADR-023, ADR-024, ADR-025):
+  - `ciallo-security` (ADR-023): add stateful `&@runtime.KvStore`-backed `TokenSessionManager`/`TokenSessionBundle` (SHA-256 token key isolation, sliding TTL, `ConcurrentLoginPolicy`, `revoke_subject`, atomic `grant_safe_token`/`consume_safe_token`), fine-grained guards (`require_authenticated`, `require_permission*`, `require_safe_once` returning 403 `SAFE_AUTH_REQUIRED`), `CorsOptions` (`reject_disallowed_preflight`, `allow_localhost_any_port`), multi-key `AeadKeyRing` with AAD envelope rotation, and Unicode code-point-safe `mask_*` helpers.
+  - `ciallo-resilience` & `ciallo-config` (ADR-023): add `default_concurrency_bypass`, `concurrency_limit_guard` (503 + `X-Trace-Id` + CORS preservation), atomic `repeat_submit_guard`, and `parse_dotenv` / `ConfigLoader::with_dotenv`.
+  - `ciallo-redis` & `ciallo-redis-plugin` (ADR-024): default `RedisConfig.protocol_version` to RESP2 for Redis 3.0+ compatibility (with RESP3→RESP2 fallback), add `RedisLock`/`RedisLockLease` (`try_acquire`, `acquire`, `with_lock`, atomic Lua `extend_ttl`/`release`), align `RedisKvStore` with full `@runtime.KvStore` semantics, and inject `lock_key`.
+  - `ciallo-queue` (ADR-024): add 6-field `CronExpr::parse_with_seconds`, pure-calendar `next_run_ms`/`next_n_runs_ms` with `tz_offset_mins`, and resident `@runtime.Lifecycle` `CronRunner` with dynamic job management, concurrency/reentrancy guards, lock/audit hooks, and bounded graceful drain.
+  - `webstd`, `ciallo`, `ciallo-native`, `ciallo-js`, `ciallo-blob`, `ciallo-data`, `ciallo-compress` (ADR-025): add RFC 9110 `ByteRange`/`parse_byte_range` and `filter_hop_by_hop_headers`, `HttpSendOptions`/`HttpClient::send_with_options` with true bidirectional streaming across Native and JS (`ReadableStream` + `duplex: "half"`, `idle_read_timeout_ms`, `max_response_bytes`, `decompress`), `Context::etag_matches`/`stream_file_response` (200/206/304/416), `BlobStore` streaming extensions (`head`/`put_stream`/`get_stream`), pure MoonBit AWS SigV4 `S3BlobStore` and `BlobRegistry`, byte-weighted LRU+`SingleFlight` `WeightedCache[K, V]`, and zip-bomb-protected streaming `InflateStreamDecoder`.
+
+### Patch Changes
+
+- Updated dependencies [[`b878ab3`](https://github.com/unmbt/ciallo/commit/b878ab398175992b343a9a2a8f9f447dc133115e), [`aa6f4bc`](https://github.com/unmbt/ciallo/commit/aa6f4bc52b0535eef18e20067c3c01d5fce77a56), [`4ec41aa`](https://github.com/unmbt/ciallo/commit/4ec41aaa8c9f61b79d2cb6827b9aadb31d6fa1f5), [`0a90590`](https://github.com/unmbt/ciallo/commit/0a90590999a00930870e20c00349757cfa5392ae), [`255d259`](https://github.com/unmbt/ciallo/commit/255d2595b1051de1e5d3ca029ef4c37236963ceb), [`28774b5`](https://github.com/unmbt/ciallo/commit/28774b5696164633cfc22e3a0708da818dd561ca)]:
+  - unmbt/ciallo@0.5.0
+
 ## 0.4.0 - 2026-12-08
 
 ### Minor Changes

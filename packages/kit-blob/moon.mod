@@ -1,6 +1,6 @@
 name = "unmbt/ciallo-blob"
 
-version = "0.0.0"
+version = "0.1.0"
 
 readme = "README.mbt.md"
 
@@ -17,7 +17,7 @@ preferred_target = "native"
 supported_targets = "-all+native+js+wasm"
 
 import {
-  "unmbt/webstd@0.3.0",
-  "unmbt/ciallo@0.4.0",
-  "unmbt/ciallo-config@0.3.1",
+  "unmbt/webstd@0.4.0",
+  "unmbt/ciallo@0.5.0",
+  "unmbt/ciallo-config@0.4.0",
 }
