@@ -106,7 +106,7 @@ pub impl @schema.Schema for SlowPostsQuery with fn schema_id(_proxy) -> String? 
 pub impl @schema.Schema for SlowPostsQuery with fn schema_node(_proxy) -> @schema.SchemaNode {
   @schema.SchemaNode::object(
     [
-      @schema.ObjectField::ObjectField("delay", @schema.SchemaNode::integer(min=0L, max=3000L, meta=@schema.SchemaMeta::SchemaMeta()), required=false),
+      @schema.ObjectField::ObjectField("delay", @schema.SchemaNode::integer(min=0L, max=3000L, meta=@schema.SchemaMeta::SchemaMeta(format="int32")), required=false),
     ],
     schema_id?=@schema.Schema::schema_id((None : SlowPostsQuery?)),
   )

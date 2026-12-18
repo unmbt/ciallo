@@ -58,7 +58,45 @@ export type SessionStatusResp = {
   "authenticated": boolean;
 };
 
-async function* parseSseStream<T>(resp: Response): AsyncGenerator<T> {
+export interface CialloOperations {
+  listPosts: {
+    params: never;
+    query: never;
+    body: never;
+    response: PostListResp;
+  };
+  createPost: {
+    params: never;
+    query: never;
+    body: CreatePostReq;
+    response: CreatePostResp;
+  };
+  getSiteStats: {
+    params: never;
+    query: never;
+    body: never;
+    response: SiteStatsResp;
+  };
+  loginDemoSession: {
+    params: never;
+    query: never;
+    body: never;
+    response: SessionStatusResp;
+  };
+  logoutDemoSession: {
+    params: never;
+    query: never;
+    body: never;
+    response: SessionStatusResp;
+  };
+}
+
+export type OpParams<K extends keyof CialloOperations> = CialloOperations[K]["params"];
+export type OpQuery<K extends keyof CialloOperations> = CialloOperations[K]["query"];
+export type OpBody<K extends keyof CialloOperations> = CialloOperations[K]["body"];
+export type OpResponse<K extends keyof CialloOperations> = CialloOperations[K]["response"];
+
+export async function* parseSseStream<T>(resp: Response): AsyncGenerator<T> {
   if (!resp.body) return;
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
@@ -113,7 +151,7 @@ async function* parseSseStream<T>(resp: Response): AsyncGenerator<T> {
   }
 }
 
-async function* parseNdjsonStream<T>(resp: Response): AsyncGenerator<T> {
+export async function* parseNdjsonStream<T>(resp: Response): AsyncGenerator<T> {
   if (!resp.body) return;
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
@@ -219,3 +257,4 @@ export function createClient(options: ClientOptions) {
     },
   };
 }
+export type CialloClient = ReturnType<typeof createClient>;

@@ -55,7 +55,57 @@ export type StreamToken = {
   "text": string;
 };
 
-async function* parseSseStream<T>(resp: Response): AsyncGenerator<T> {
+export interface CialloOperations {
+  getHealth: {
+    params: never;
+    query: never;
+    body: never;
+    response: unknown;
+  };
+  createTodo: {
+    params: never;
+    query: never;
+    body: CreateTodoReq;
+    response: TodoOut;
+  };
+  patchTodo: {
+    params: { id: string };
+    query: never;
+    body: PatchTodoReq;
+    response: TodoOut;
+  };
+  deleteTodo: {
+    params: { id: string };
+    query: never;
+    body: never;
+    response: void;
+  };
+  streamTokens: {
+    params: never;
+    query: never;
+    body: never;
+    response: AsyncGenerator<StreamToken>;
+  };
+  getOpenapi: {
+    params: never;
+    query: never;
+    body: never;
+    response: unknown;
+  };
+  getDocs: {
+    params: never;
+    query: never;
+    body: never;
+    response: unknown;
+  };
+}
+
+export type OpParams<K extends keyof CialloOperations> = CialloOperations[K]["params"];
+export type OpQuery<K extends keyof CialloOperations> = CialloOperations[K]["query"];
+export type OpBody<K extends keyof CialloOperations> = CialloOperations[K]["body"];
+export type OpResponse<K extends keyof CialloOperations> = CialloOperations[K]["response"];
+
+export async function* parseSseStream<T>(resp: Response): AsyncGenerator<T> {
   if (!resp.body) return;
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
@@ -110,7 +160,7 @@ async function* parseSseStream<T>(resp: Response): AsyncGenerator<T> {
   }
 }
 
-async function* parseNdjsonStream<T>(resp: Response): AsyncGenerator<T> {
+export async function* parseNdjsonStream<T>(resp: Response): AsyncGenerator<T> {
   if (!resp.body) return;
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
@@ -223,3 +273,4 @@ export function createClient(options: ClientOptions) {
     },
   };
 }
+export type CialloClient = ReturnType<typeof createClient>;
