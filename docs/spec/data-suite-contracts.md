@@ -1221,3 +1221,53 @@ declare pub fn RedisLockLease::is_released(self : RedisLockLease) -> Bool
 // RedisKvStore 完整实现 @runtime.KvStore 全部 5 方法（含 ttl_sec <= 0 与 MemoryKv 对齐）
 declare pub let lock_key : @runtime.ContextKey[@redis_client.RedisLock]
 ```
+
+### 6.7 `v0.5` Round 4 Wave 4 数据套件契约增补（[ADR-027](../decisions/027-distributed-lock-contract-and-kv-cas.md)）
+
+```moonbit
+// --- unmbt/ciallo-orm/ast (四目标, 根包 unmbt/ciallo-orm 重导出自由函数) ---
+declare pub fn col(name : StringView, table? : String) -> Expr
+declare pub fn[V : @schema.ToSqlValue] val(value : V) -> Expr
+declare pub fn[V : @schema.ToSqlValue] Expr::eq(self : Expr, value : V) -> Expr
+declare pub fn[V : @schema.ToSqlValue] Expr::ne(self : Expr, value : V) -> Expr
+declare pub fn[V : @schema.ToSqlValue] Expr::gt(self : Expr, value : V) -> Expr
+declare pub fn[V : @schema.ToSqlValue] Expr::ge(self : Expr, value : V) -> Expr
+declare pub fn[V : @schema.ToSqlValue] Expr::lt(self : Expr, value : V) -> Expr
+declare pub fn[V : @schema.ToSqlValue] Expr::le(self : Expr, value : V) -> Expr
+declare pub fn Expr::like(self : Expr, pattern : StringView) -> Expr
+declare pub fn Expr::ilike(self : Expr, pattern : StringView) -> Expr
+declare pub fn[V : @schema.ToSqlValue] Expr::in_(self : Expr, values : Array[V]) -> Expr
+declare pub fn[V : @schema.ToSqlValue] Expr::not_in(self : Expr, values : Array[V]) -> Expr
+declare pub fn Expr::is_null(self : Expr) -> Expr
+declare pub fn Expr::is_not_null(self : Expr) -> Expr
+declare pub fn Expr::eq_expr(self : Expr, other : Expr) -> Expr
+declare pub fn Expr::asc(self : Expr) -> OrderBy
+declare pub fn Expr::desc(self : Expr) -> OrderBy
+declare pub fn and_opt(left : Expr?, right : Expr?) -> Expr?
+declare pub fn or_opt(left : Expr?, right : Expr?) -> Expr?
+declare pub fn escape_like_literal(input : StringView) -> String
+declare pub fn like_contains(keyword : String?) -> String?
+
+// --- unmbt/ciallo-orm/query ---
+// QueryContext::QueryContext 新增可选参数 now_ms? : Int64；同时传入 now_micros 与 now_ms 时 now_micros 优先（高精度）。
+// raw_query / raw_exec 明确标注不经过 QueryHook（SoftDelete / Tenant / Audit / BlockAttack）。
+
+// --- unmbt/ciallo-orm/plugin (ADR-027) ---
+pub struct SqlLeaseLock { ... }
+pub fn SqlLeaseLock::SqlLeaseLock(db : @query.Db, table~ : String = "ciallo_distributed_locks", key_prefix~ : String = "", clock~ : &@runtime.Clock = @runtime.SystemClock::SystemClock(), seed? : UInt64) -> SqlLeaseLock { ... }
+declare pub fn SqlLeaseLock::create_table_sql(self : SqlLeaseLock) -> String raise @runtime.RuntimeError
+declare pub async fn SqlLeaseLock::ensure_table(self : SqlLeaseLock) -> Unit raise @runtime.RuntimeError
+declare pub impl @runtime.DistributedLock for SqlLeaseLock
+pub struct SqlLeaseLockLease { ... }
+declare pub impl @runtime.DistributedLockLease for SqlLeaseLockLease
+
+// --- unmbt/ciallo-redis-plugin (ADR-027) ---
+// RedisKvStore 通过缓存 EVALSHA Lua 脚本原子实现 compare_and_swap / expire_if_equals（ttl_sec <= 0 复用 delete_if_equals）
+pub struct RedisDistributedLock { ... }
+pub fn RedisDistributedLock::RedisDistributedLock(client : @redis_client.RedisClient, key_prefix~ : String = "") -> RedisDistributedLock { ... }
+declare pub fn RedisDistributedLock::from_lock(lock : @redis_client.RedisLock) -> RedisDistributedLock
+declare pub impl @runtime.DistributedLock for RedisDistributedLock
+pub struct RedisDistributedLockLease { ... }
+declare pub impl @runtime.DistributedLockLease for RedisDistributedLockLease
+declare pub let distributed_lock_key : @runtime.ContextKey[&@runtime.DistributedLock]
+```

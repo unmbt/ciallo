@@ -30,3 +30,4 @@ ADR 文件记录影响多个模块或开发阶段的关键架构决策。修改�
 | [ADR-024](024-cron-runner-and-distributed-lock.md) | `v0.5` Round 3 Wave 4：分布式锁原语（`RedisLock` / `RedisKvStore`）与常驻 Cron 调度运行时（`CronRunner`） | Accepted |
 | [ADR-025](025-streaming-blob-and-http-proxy-runtime.md) | `v0.5` Round 3 Wave 5：流式对象存储（S3 / Range / `BlobRegistry`）与双端流式 HTTP 代理运行时（`HttpClient` / `WeightedCache` / `InflateStreamDecoder`） | Accepted |
 | [ADR-026](026-adapter-serve-options-and-trust-proxy.md) | `v0.5` Round 4 Wave 2：跨适配器 `TrustProxyOptions`、`serve` 签名收口、`App` 注册约定与跨端环境/文件读取 | Accepted |
+| [ADR-027](027-distributed-lock-contract-and-kv-cas.md) | `v0.5` Round 4 Wave 4：统一 `DistributedLock` 契约、`KvStore` 原子 CAS/续期与 `CronRunner` 租约续期 | Accepted |

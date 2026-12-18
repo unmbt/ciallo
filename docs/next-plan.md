@@ -3,7 +3,7 @@
 > **版本归属**：归入 **`v0.5` 统一发版轨道**（`v0.5` 尚未发包，本计划作为 `v0.5` Round 4 合入，随 `v0.5.0` 一并发布，不单开 `v0.6`）  
 > **基线状态**：承接 `v0.5` Round 1–3（`ADR-001` ~ `ADR-025`，34 个公开 MoonBit 模块 + `js/` 伴生 pnpm 工作区；Round 3 `TASK-01` ~ `TASK-12` 已于 `0a90590` 验收完成）  
 > **驱动场景**：基于下游 `unmbt/ciallo-admin` 与企业级参照工程 `demo` 的架构、安全、规范与 DX 实证复盘，集中上收下游被迫手写的通用垫片，修复已暴露的封装/去重缺陷，并补齐 ORM、`ciallo-cli` 与 Eden TS 的体验短板。  
-> **当前状态**：`In Progress`（Wave 1、Wave 2、Wave 3 已完成验收，Wave 4–5 待推进；涉及公共 API 或跨模块契约变更须先同步 `docs/spec/` 与对应 ADR）
+> **当前状态**：`In Progress`（Wave 1、Wave 2、Wave 3、Wave 4 已完成验收，Wave 5 待推进；涉及公共 API 或跨模块契约变更须先同步 `docs/spec/` 与对应 ADR）
 
 ---
 
@@ -53,7 +53,7 @@
 | **Wave 3** | `TASK-10` | **P1/P2** | `packages/gen/eden_ts.mbt`、`js/` | 同步 Spec | Eden TS 暴露 `client.raw(...)` + `extractProblemDetails` / `parseContentDispositionFilename`；P2 评估 `@unmbt/ciallo-client` 与按 Tag 分文件 |
 | **Wave 3** | `TASK-11` | **P1/P2** | `js/ciallo-cli` | 修订 ADR-021 | **[P1]** `ciallo dev`（零依赖 watch + 变更分级 + 影子 `.exe` 防锁 + 进程树清理 + 增量 `gen`）；**[P2]** `check` / `doctor` / `init` |
 | **Wave 4** | `TASK-12` | **P1** | `packages/orm/{ast,query}` | 同步 Data Spec | 轻量 `Expr` 构建 DSL、`escape_like_literal` / `like_contains`、`QueryContext.now_ms?` |
-| **Wave 4** | `TASK-13` | **P2** | `packages/ciallo/runtime`、`data-core`、`orm`、`redis` | **ADR-027**（按需） | 统一 `DistributedLock` 契约与 Redis/SQL/KV 实现；`KvStore` `compare_and_swap` / `expire_if_equals` |
+| **Wave 4** | `TASK-13` | **P2** | `packages/ciallo/runtime`、`orm/plugin`、`redis-plugin` | **ADR-027** | 统一 `DistributedLock` 契约与 Redis/SQL/KV 实现；`KvStore` `compare_and_swap` / `expire_if_equals` |
 | **Wave 4** | `TASK-14` | **P2** | `packages/kit-queue` | 同步 Spec | `CronExpr::parse_auto`（5/6 段）；`CronRunner` 可选内置租约自动续期 |
 | **Wave 5** | `TASK-15` | **P2** | 全 Workspace | 同步 `AGENTS.md`/`README.md` | 超大 `.mbt` 拆分、`schema_gen` 膨胀评估、仓库卫生与文档/示例计数对齐 |
 
@@ -216,7 +216,7 @@
 
 ### Wave 4：ORM 易用性、分布式锁抽象与调度增强
 
-#### - [ ] `TASK-12` [P1] `orm/ast` & `orm/query`：轻量查询 DSL、`LIKE` 转义与 `QueryContext.now_ms?`
+#### - [x] `TASK-12` [P1] `orm/ast` & `orm/query`：轻量查询 DSL、`LIKE` 转义与 `QueryContext.now_ms?`
 - **定位**：`packages/orm/ast/`、`packages/orm/query/`、`packages/orm/exports.mbt`
 - **现状痛点**：`Expr` 仅有 `and_`/`or_`/`not_`，构造条件极其冗长，导致下游出现 132 处裸 SQL；`QueryContext` 仅接受 `now_micros?`，下游每处乘 `1000L`。
 - **接口与设计**：
@@ -225,7 +225,7 @@
   3. `QueryContext` 支持可选 `now_ms? : Int64`（若与 `now_micros?` 同时传入明确优先级），并同步补 `Db` 快捷方法或文档，明确提示 `raw_query`/`raw_exec` **不经过** `QueryHook`（软删/审计/防全表写）。
 - **验收标准**：四目标 AST/方言单测覆盖全部构建器与 MySQL/PG/SQLite 渲染；`examples/` 或单测演示用 DSL 重写动态分页查询。
 
-#### - [ ] `TASK-13` [P2] 统一 `DistributedLock` 契约与 `KvStore` 原子续期
+#### - [x] `TASK-13` [P2] 统一 `DistributedLock` 契约与 `KvStore` 原子续期
 - **定位**：`packages/ciallo/runtime/`、`packages/data-core/`、`packages/orm/plugin/`、`packages/redis/client/`、`packages/redis-plugin/`（按需 `ADR-027`）
 - **现状痛点**：下游手写 `DistributedLock` 统一包装，且 `MemoryKv` 续期为非原子 `get` + `put` 存在竞态。
 - **接口与设计**：
@@ -234,7 +234,7 @@
   3. `KvStore` 补充 `compare_and_swap`（或 `put_if_equals` / `expire_if_equals`），消除 `KvDistributedLock` 续期竞态（`RedisKvStore` 走 Lua，`MemoryKv` 同步原子更新）。
 - **验收标准**：三套实现共用同一套契约测试（互斥、非持有者释放失败、续期成功/过期失败、取消安全释放）。
 
-#### - [ ] `TASK-14` [P2] `kit-queue`：`CronExpr::parse_auto` 与 `CronRunner` 租约续期
+#### - [x] `TASK-14` [P2] `kit-queue`：`CronExpr::parse_auto` 与 `CronRunner` 租约续期
 - **定位**：`packages/kit-queue/`
 - **接口与设计**：
   1. 新增 `CronExpr::parse_auto(StringView) -> CronExpr raise QueueError`：按空白字段数自动分派 5 段 `parse` 与 6 段 `parse_with_seconds`。

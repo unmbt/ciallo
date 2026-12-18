@@ -319,6 +319,25 @@ pub(open) trait KvStore {
   /// Atomic compare-and-delete (`GET == expected -> DEL`). Returns `true` iff the key existed with
   /// `expected` value and was removed by this call (prevents lock-release fencing races).
   async fn delete_if_equals(Self, key : StringView, expected : StringView) -> Bool raise RuntimeError = _
+  /// Atomic compare-and-swap (`GET == expected -> SET new_value [EX ttl_sec]`).
+  /// Returns `true` iff the key existed (not expired) with value `expected` and was updated.
+  /// If `ttl_sec` is `Some(sec)` with `sec <= 0`, the key is deleted and `true` is returned.
+  async fn compare_and_swap(
+    Self,
+    key : StringView,
+    expected : StringView,
+    new_value : StringView,
+    ttl_sec? : Int32,
+  ) -> Bool raise RuntimeError = _
+  /// Atomic conditional TTL update (`GET == expected -> EXPIRE ttl_sec`).
+  /// Returns `true` iff the key existed (not expired) with value `expected` and its TTL was updated.
+  /// If `ttl_sec <= 0`, the key is deleted and `true` is returned.
+  async fn expire_if_equals(
+    Self,
+    key : StringView,
+    expected : StringView,
+    ttl_sec : Int32,
+  ) -> Bool raise RuntimeError = _
 }
 
 ///|
@@ -341,6 +360,22 @@ impl KvStore with fn delete_if_equals(self, key, expected) -> Bool raise Runtime
     }
     _ => false
   }
+}
+
+///|
+impl KvStore with fn compare_and_swap(self, key, expected, new_value, ttl_sec?) -> Bool raise RuntimeError {
+  match self.get(key) {
+    Some(cur) if cur == expected.to_owned() => {
+      self.put(key, new_value, ttl_sec?)
+      true
+    }
+    _ => false
+  }
+}
+
+///|
+impl KvStore with fn expire_if_equals(self, key, expected, ttl_sec) -> Bool raise RuntimeError {
+  self.compare_and_swap(key, expected, expected, ttl_sec~)
 }
 
 ///|
@@ -853,6 +888,88 @@ pub impl KvStore for MemoryKv with fn delete_if_equals(self, key, expected) -> B
   }
   @async.pause()
   deleted
+}
+
+///|
+pub impl KvStore for MemoryKv with fn compare_and_swap(
+  self,
+  key,
+  expected,
+  new_value,
+  ttl_sec?,
+) -> Bool raise RuntimeError {
+  // Compare and swap synchronously BEFORE @async.pause() so concurrent coroutines are strictly atomic
+  let now_ms = self.clock.now_ms()
+  let k = key.to_owned()
+  let expected_str = expected.to_owned()
+  let updated = match self.data.get(k) {
+    Some((val, exp_opt, _)) =>
+      match exp_opt {
+        Some(exp) if now_ms >= exp => {
+          self.data.remove(k)
+          false
+        }
+        _ =>
+          if val == expected_str {
+            match ttl_sec {
+              Some(sec) if sec <= 0 => self.data.remove(k)
+              _ => {
+                let expires_at = ttl_sec.map(sec => {
+                  now_ms + sec.to_int64() * 1000L
+                })
+                let gen = self.next_lru_gen()
+                self.data[k] = (new_value.to_owned(), expires_at, gen)
+                self.record_lru(k, gen, now_ms)
+              }
+            }
+            true
+          } else {
+            false
+          }
+      }
+    None => false
+  }
+  @async.pause()
+  updated
+}
+
+///|
+pub impl KvStore for MemoryKv with fn expire_if_equals(
+  self,
+  key,
+  expected,
+  ttl_sec,
+) -> Bool raise RuntimeError {
+  // Compare and update TTL synchronously BEFORE @async.pause() so concurrent coroutines are strictly atomic
+  let now_ms = self.clock.now_ms()
+  let k = key.to_owned()
+  let expected_str = expected.to_owned()
+  let updated = match self.data.get(k) {
+    Some((val, exp_opt, _)) =>
+      match exp_opt {
+        Some(exp) if now_ms >= exp => {
+          self.data.remove(k)
+          false
+        }
+        _ =>
+          if val == expected_str {
+            if ttl_sec <= 0 {
+              self.data.remove(k)
+            } else {
+              let expires_at = Some(now_ms + ttl_sec.to_int64() * 1000L)
+              let gen = self.next_lru_gen()
+              self.data[k] = (val, expires_at, gen)
+              self.record_lru(k, gen, now_ms)
+            }
+            true
+          } else {
+            false
+          }
+      }
+    None => false
+  }
+  @async.pause()
+  updated
 }
 
 ///|

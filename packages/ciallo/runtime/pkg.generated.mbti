@@ -8,9 +8,13 @@ import {
 }
 
 // Values
+pub async fn acquire_distributed_lock(&DistributedLock, key~ : StringView, ttl_ms~ : Int64, wait_timeout_ms~ : Int32, poll_interval_ms? : Int32) -> &DistributedLockLease? raise RuntimeError
+
 pub fn parse_traceparent(StringView) -> TraceContext?
 
 pub fn set_wasm_clock_provider(() -> Int64) -> Unit
+
+pub async fn[T] with_distributed_lock(&DistributedLock, key~ : StringView, ttl_ms~ : Int64, release_timeout_ms? : Int32, async (&DistributedLockLease) -> T) -> T?
 
 pub let ws_upgrade_slot_key : ContextKey[WsUpgradeSlot]
 
@@ -96,6 +100,23 @@ pub(all) struct HttpSendOptions {
 }
 pub fn HttpSendOptions::HttpSendOptions(follow_redirects? : Bool, stream_response? : Bool, total_timeout_ms? : Int32, idle_read_timeout_ms? : Int32, max_response_bytes? : Int64, decompress? : Bool) -> Self
 
+pub struct KvDistributedLock {
+  // private fields
+}
+pub fn KvDistributedLock::KvDistributedLock(&KvStore, key_prefix? : String, clock? : &Clock, seed? : UInt64) -> Self
+pub async fn KvDistributedLock::try_acquire(Self, key~ : StringView, ttl_ms~ : Int64) -> &DistributedLockLease? raise RuntimeError
+pub impl DistributedLock for KvDistributedLock
+
+pub struct KvDistributedLockLease {
+  // private fields
+}
+pub async fn KvDistributedLockLease::extend_ttl(Self, ttl_ms~ : Int64) -> Bool raise RuntimeError
+pub fn KvDistributedLockLease::is_released(Self) -> Bool
+pub fn KvDistributedLockLease::key(Self) -> String
+pub fn KvDistributedLockLease::owner_token(Self) -> String
+pub async fn KvDistributedLockLease::release(Self) -> Bool raise RuntimeError
+pub impl DistributedLockLease for KvDistributedLockLease
+
 pub struct MemoryKv {
   // private fields
 }
@@ -142,6 +163,18 @@ pub(open) trait Clock {
   fn now_ms(Self) -> Int64 = _
 }
 
+pub(open) trait DistributedLock {
+  async fn try_acquire(Self, key~ : StringView, ttl_ms~ : Int64) -> &DistributedLockLease? raise RuntimeError
+}
+
+pub(open) trait DistributedLockLease {
+  fn key(Self) -> String
+  fn owner_token(Self) -> String
+  fn is_released(Self) -> Bool
+  async fn extend_ttl(Self, ttl_ms~ : Int64) -> Bool raise RuntimeError
+  async fn release(Self) -> Bool raise RuntimeError
+}
+
 pub(open) trait HealthCheck {
   fn check_name(Self) -> String
   async fn check(Self) -> HealthStatus
@@ -159,6 +192,8 @@ pub(open) trait KvStore {
   async fn delete(Self, StringView) -> Unit raise RuntimeError
   async fn put_if_absent(Self, StringView, StringView, ttl_sec? : Int32) -> Bool raise RuntimeError = _
   async fn delete_if_equals(Self, StringView, StringView) -> Bool raise RuntimeError = _
+  async fn compare_and_swap(Self, StringView, StringView, StringView, ttl_sec? : Int32) -> Bool raise RuntimeError = _
+  async fn expire_if_equals(Self, StringView, StringView, Int32) -> Bool raise RuntimeError = _
 }
 
 pub(open) trait Lifecycle {

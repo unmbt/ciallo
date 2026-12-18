@@ -12,11 +12,15 @@ import {
 // Values
 pub fn and_all(Array[@ast.Expr?]) -> @ast.Expr?
 
+pub fn and_opt(@ast.Expr?, @ast.Expr?) -> @ast.Expr?
+
 pub fn[Table] avg_f64(@ast.Col[Table, Int64]) -> @ast.Projection[Double?]
 
 pub fn build_on_conflict(Array[String], update_cols? : Array[String], target_where? : @ast.Expr) -> @ast.OnConflict
 
 pub fn[T] chunk_by_bind_limit(Array[T], max_bind_params~ : Int32, reserve? : Int32) -> Array[Array[T]]
+
+pub fn col(StringView, table? : String) -> @ast.Expr
 
 pub fn[Table, Val] col_proj(@ast.Col[Table, Val], alias_? : String) -> @ast.Projection[Val]
 
@@ -42,6 +46,10 @@ pub fn effective_insert_batch_size(@dialect.DialectKind, Int32, requested? : Int
 
 pub fn encode_composite_cursor(Array[@unmbt/ciallo-orm/schema.SqlValue]) -> String
 
+pub fn escape_like_literal(StringView) -> String
+
+pub fn escape_like_pattern(String) -> String
+
 pub fn exists(@ast.SelectAst) -> @ast.Expr
 
 pub fn expand_named_sql(@dialect.DialectKind, String, Array[(String, @unmbt/ciallo-orm/schema.SqlValue)]) -> @dialect.CompiledSql raise @codec.DataError
@@ -54,6 +62,8 @@ pub fn in_subquery(@ast.Expr, @ast.SelectAst) -> @ast.Expr
 #callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor] insert_many_exec(E, table~ : String, columns~ : Array[String], rows~ : Array[Array[@unmbt/ciallo-orm/schema.SqlValue]], batch_size? : Int32, tenant_col? : String, on_conflict? : @ast.OnConflict, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
 
+pub fn like_contains(String?) -> String?
+
 pub fn[T : @unmbt/ciallo-orm/schema.ToSqlValue] named_in_chunks(Array[T], max_bind_params~ : Int32, reserve? : Int32, prefix? : String, start_index? : Int32) -> Array[(String, Array[(String, @unmbt/ciallo-orm/schema.SqlValue)])]
 
 pub fn[T : @unmbt/ciallo-orm/schema.ToSqlValue] named_in_params(prefix? : String, Array[T], start_index? : Int32) -> (String, Array[(String, @unmbt/ciallo-orm/schema.SqlValue)])
@@ -63,6 +73,8 @@ pub fn not_exists(@ast.SelectAst) -> @ast.Expr
 pub fn not_in_subquery(@ast.Expr, @ast.SelectAst) -> @ast.Expr
 
 pub fn or_all(Array[@ast.Expr?]) -> @ast.Expr?
+
+pub fn or_opt(@ast.Expr?, @ast.Expr?) -> @ast.Expr?
 
 #callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor, C, P : @unmbt/ciallo-orm/schema.FromRow, K : Eq + Hash + @unmbt/ciallo-orm/schema.ToSqlValue] preload_belongs_to(E, Array[C], child_fk~ : (C) -> K, parent_table~ : String, pk_col~ : String, parent_key~ : (P) -> K, soft_delete_col? : String, tenant_col? : String, loc~ : SourceLoc) -> Array[(C, P?)] raise @codec.DataError
@@ -89,6 +101,8 @@ pub fn sql_placeholders(Int32, dialect? : @dialect.DialectKind, start_index? : I
 pub fn[Table] sum_i64(@ast.Col[Table, Int64]) -> @ast.Projection[Int64?]
 
 pub fn[T : @unmbt/ciallo-orm/schema.ToSqlValue] to_sql_values(Array[T]) -> Array[@unmbt/ciallo-orm/schema.SqlValue]
+
+pub fn[V : @unmbt/ciallo-orm/schema.ToSqlValue] val(V) -> @ast.Expr
 
 pub fn window_expr(func~ : @ast.WindowFunc, partition_by? : Array[@ast.Expr], order_by? : Array[@ast.OrderBy]) -> @ast.Expr
 

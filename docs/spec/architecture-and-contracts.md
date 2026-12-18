@@ -2562,3 +2562,40 @@ declare pub async fn read_optional_text_file(path : StringView) -> String? raise
 - **`@unmbt/ciallo-cli`（`js/ciallo-cli`，零运行时依赖，Node `>=22.5.0`）**：
   - `GenConfig.migrations` 支持单对象或数组；`GenConfig.schemas` 支持 `{ dir?, glob?, outputSuffix? }` 自动发现 `#ciallo.schema` 源文件并与 `{ input, output }` 混用；补接 `gen.orm` 与 `gen.wire`（含 `--check`）。
   - 新增 `ciallo dev [--app <name>] [--target native|js] [--no-gen] [--openapi] [--debounce <ms>] [--clear] [--config <path>]` 及 `DevConfig`（`target`/`watch`/`ignore`/`debounceMs`/`drainTimeoutMs`/`env`/`args`/`targetDir`），配套 `ciallo check`、`ciallo doctor`、`ciallo init`。
+
+### 3.18 `v0.5` Round 4 Wave 4 契约增补（[ADR-027](../decisions/027-distributed-lock-contract-and-kv-cas.md)）
+
+```moonbit
+// --- unmbt/ciallo/runtime (packages/ciallo/runtime, 根包重导出, -all+native+js+wasm) ---
+// KvStore 新增默认方法：
+//   async fn compare_and_swap(Self, key : StringView, expected : StringView, new_value : StringView, ttl_sec? : Int32) -> Bool raise RuntimeError = _
+//   async fn expire_if_equals(Self, key : StringView, expected : StringView, ttl_sec : Int32) -> Bool raise RuntimeError = _
+
+pub(open) trait DistributedLockLease {
+  fn key(Self) -> String
+  fn owner_token(Self) -> String
+  fn is_released(Self) -> Bool
+  async fn extend_ttl(Self, ttl_ms~ : Int64) -> Bool raise RuntimeError
+  async fn release(Self) -> Bool raise RuntimeError
+}
+
+pub(open) trait DistributedLock {
+  async fn try_acquire(Self, key~ : StringView, ttl_ms~ : Int64) -> &DistributedLockLease? raise RuntimeError
+}
+
+pub struct KvDistributedLock { ... }
+pub fn KvDistributedLock::KvDistributedLock(kv : &KvStore, key_prefix~ : String = "", clock~ : &Clock = SystemClock::SystemClock(), seed? : UInt64) -> KvDistributedLock { ... }
+declare pub impl DistributedLock for KvDistributedLock
+pub struct KvDistributedLockLease { ... }
+declare pub impl DistributedLockLease for KvDistributedLockLease
+
+declare pub async fn acquire_distributed_lock(lock : &DistributedLock, key~ : StringView, ttl_ms~ : Int64, wait_timeout_ms~ : Int32, poll_interval_ms? : Int32) -> &DistributedLockLease? raise RuntimeError
+declare pub async fn[T] with_distributed_lock(lock : &DistributedLock, key~ : StringView, ttl_ms~ : Int64, release_timeout_ms~ : Int32 = 5_000, f : async (&DistributedLockLease) -> T) -> T?
+
+// --- unmbt/ciallo-queue (packages/kit-queue, -all+native+js+wasm) ---
+declare pub fn CronExpr::parse_auto(expr : StringView) -> CronExpr raise QueueError
+// CronLockGuard::CronLockGuard(release : async () -> Unit, extend_fn? : async () -> Bool) -> CronLockGuard
+declare pub fn CronLockGuard::from_lease(lease : &@runtime.DistributedLockLease, ttl_ms~ : Int64) -> CronLockGuard
+declare pub async fn CronLockGuard::extend_ttl(self : CronLockGuard) -> Bool
+// CronRunner::CronRunner 新增可选参数 lock_renew_interval_ms? : Int32
+```

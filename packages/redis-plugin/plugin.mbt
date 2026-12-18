@@ -155,6 +155,116 @@ pub impl @runtime.KvStore for RedisKvStore with fn delete_if_equals(
 }
 
 ///|
+let redis_cas_lua : String =
+  #|if redis.call('GET', KEYS[1]) == ARGV[1] then
+  #|  redis.call('SET', KEYS[1], ARGV[2])
+  #|  return 1
+  #|else
+  #|  return 0
+  #|end
+
+///|
+let redis_cas_sha1 : String = @redis_client.sha1_str_hex(redis_cas_lua)
+
+///|
+let redis_cas_ex_lua : String =
+  #|if redis.call('GET', KEYS[1]) == ARGV[1] then
+  #|  redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+  #|  return 1
+  #|else
+  #|  return 0
+  #|end
+
+///|
+let redis_cas_ex_sha1 : String = @redis_client.sha1_str_hex(redis_cas_ex_lua)
+
+///|
+let redis_expire_if_equals_lua : String =
+  #|if redis.call('GET', KEYS[1]) == ARGV[1] then
+  #|  return redis.call('EXPIRE', KEYS[1], ARGV[2])
+  #|else
+  #|  return 0
+  #|end
+
+///|
+let redis_expire_if_equals_sha1 : String = @redis_client.sha1_str_hex(
+  redis_expire_if_equals_lua,
+)
+
+///|
+/// Atomic Redis compare-and-swap via cached `EVALSHA` Lua (`GET == ARGV[1] -> SET [EX]`).
+/// When `ttl_sec` is `Some(sec)` with `sec <= 0`, delegates to `delete_if_equals`.
+pub impl @runtime.KvStore for RedisKvStore with fn compare_and_swap(
+  self,
+  key,
+  expected,
+  new_value,
+  ttl_sec?,
+) -> Bool raise @runtime.RuntimeError {
+  match ttl_sec {
+    Some(sec) if sec <= 0 =>
+      @runtime.KvStore::delete_if_equals(self, key, expected)
+    Some(sec) => {
+      let scoped = self.scoped_key(key)
+      let resp = self.client.evalsha_cached(
+        redis_cas_ex_lua,
+        redis_cas_ex_sha1,
+        keys=[scoped],
+        args=[expected.to_owned(), new_value.to_owned(), sec.to_string()],
+      ) catch {
+        err => raise map_redis_to_runtime_err(err)
+      }
+      match resp {
+        @resp.RespValue::Integer(n) => n > 0L
+        _ => false
+      }
+    }
+    None => {
+      let scoped = self.scoped_key(key)
+      let resp = self.client.evalsha_cached(
+        redis_cas_lua,
+        redis_cas_sha1,
+        keys=[scoped],
+        args=[expected.to_owned(), new_value.to_owned()],
+      ) catch {
+        err => raise map_redis_to_runtime_err(err)
+      }
+      match resp {
+        @resp.RespValue::Integer(n) => n > 0L
+        _ => false
+      }
+    }
+  }
+}
+
+///|
+/// Atomic Redis conditional TTL update via cached `EVALSHA` Lua (`GET == ARGV[1] -> EXPIRE`).
+/// When `ttl_sec <= 0`, delegates to `delete_if_equals`.
+pub impl @runtime.KvStore for RedisKvStore with fn expire_if_equals(
+  self,
+  key,
+  expected,
+  ttl_sec,
+) -> Bool raise @runtime.RuntimeError {
+  if ttl_sec <= 0 {
+    return @runtime.KvStore::delete_if_equals(self, key, expected)
+  }
+  let scoped = self.scoped_key(key)
+  let resp = self.client.evalsha_cached(
+    redis_expire_if_equals_lua,
+    redis_expire_if_equals_sha1,
+    keys=[scoped],
+    args=[expected.to_owned(), ttl_sec.to_string()],
+  ) catch {
+    err => raise map_redis_to_runtime_err(err)
+  }
+  match resp {
+    @resp.RespValue::Integer(n) => n > 0L
+    _ => false
+  }
+}
+
+///|
 /// Adapts a `RedisClient` into an `EVALSHA`-cached Lua evaluator returning `Array[Int64]`,
 /// directly compatible with `@resilience.RedisRateLimiter::RedisRateLimiter(eval_lua=redis_eval_lua(client))`.
 /// Caches SHA-1 digests per script source (bounded to 256 entries) and falls back to `EVAL` only on `NOSCRIPT`.
@@ -295,6 +405,12 @@ impl @core.CapabilityBundle for RedisBundle with fn install(self, app) -> Unit r
   ignore(app.provide(redis_key, self.client))
   ignore(app.provide(kv_key, kv as &@runtime.KvStore))
   ignore(app.provide(lock_key, lock))
+  ignore(
+    app.provide(
+      distributed_lock_key,
+      RedisDistributedLock::from_lock(lock) as &@runtime.DistributedLock,
+    ),
+  )
   ignore(
     app.register_health_check(
       RedisHealthCheck::RedisHealthCheck(self.client, name=self.name)

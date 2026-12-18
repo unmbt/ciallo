@@ -35,6 +35,25 @@ pub struct SqlHealthCheck {
 pub fn SqlHealthCheck::SqlHealthCheck(@query.Db, name? : String) -> Self
 pub impl @runtime.HealthCheck for SqlHealthCheck
 
+pub struct SqlLeaseLock {
+  // private fields
+}
+pub fn SqlLeaseLock::SqlLeaseLock(@query.Db, table? : String, key_prefix? : String, clock? : &@runtime.Clock, seed? : UInt64) -> Self
+pub fn SqlLeaseLock::create_table_sql(Self) -> String raise @runtime.RuntimeError
+pub async fn SqlLeaseLock::ensure_table(Self) -> Unit raise @runtime.RuntimeError
+pub async fn SqlLeaseLock::try_acquire(Self, key~ : StringView, ttl_ms~ : Int64) -> &@runtime.DistributedLockLease? raise @runtime.RuntimeError
+pub impl @runtime.DistributedLock for SqlLeaseLock
+
+pub struct SqlLeaseLockLease {
+  // private fields
+}
+pub async fn SqlLeaseLockLease::extend_ttl(Self, ttl_ms~ : Int64) -> Bool raise @runtime.RuntimeError
+pub fn SqlLeaseLockLease::is_released(Self) -> Bool
+pub fn SqlLeaseLockLease::key(Self) -> String
+pub fn SqlLeaseLockLease::owner_token(Self) -> String
+pub async fn SqlLeaseLockLease::release(Self) -> Bool raise @runtime.RuntimeError
+pub impl @runtime.DistributedLockLease for SqlLeaseLockLease
+
 // Type aliases
 
 // Traits

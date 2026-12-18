@@ -3,6 +3,7 @@ import {
   "unmbt/webstd/http",
   "unmbt/ciallo/runtime",
   "unmbt/ciallo/core",
+  "unmbt/ciallo-id" @id,
   "unmbt/ciallo-data/codec",
   "unmbt/ciallo-orm/dialect",
   "unmbt/ciallo-orm/schema" @orm_schema,

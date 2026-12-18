@@ -13,6 +13,8 @@ import {
 }
 
 // Values
+pub async fn acquire_distributed_lock(&@runtime.DistributedLock, key~ : StringView, ttl_ms~ : Int64, wait_timeout_ms~ : Int32, poll_interval_ms? : Int32) -> &@runtime.DistributedLockLease? raise @runtime.RuntimeError
+
 pub fn build_document(@openapi.OpenApiInfo, Array[@openapi.OperationSpec]) -> @openapi.OpenApiDocument raise @openapi.OpenApiError
 
 pub fn coerce_query_params(Map[String, Array[String]], @schema.SchemaNode) -> @json.Json raise @schema.ValidationError
@@ -38,6 +40,8 @@ pub fn[T : @schema.Schema] schema_ref_of(T?) -> @schema.SchemaNode
 pub fn status_reason(Int32) -> String
 
 pub fn validate_json(@json.Json, @schema.SchemaNode) -> Array[@schema.ValidationIssue]
+
+pub async fn[T] with_distributed_lock(&@runtime.DistributedLock, key~ : StringView, ttl_ms~ : Int64, release_timeout_ms? : Int32, async (&@runtime.DistributedLockLease) -> T) -> T?
 
 pub let ws_upgrade_slot_key : @runtime.ContextKey[@runtime.WsUpgradeSlot]
 
@@ -93,6 +97,10 @@ pub using @http {type Headers}
 pub using @runtime {type HealthStatus}
 
 pub using @core {type HttpError}
+
+pub using @runtime {type KvDistributedLock}
+
+pub using @runtime {type KvDistributedLockLease}
 
 pub using @core {type LifecyclePhase}
 
@@ -223,6 +231,10 @@ pub using @runtime {type WsUpgradeSlot}
 pub using @core {trait CapabilityBundle}
 
 pub using @runtime {trait Clock}
+
+pub using @runtime {trait DistributedLock}
+
+pub using @runtime {trait DistributedLockLease}
 
 pub using @schema {trait FromParam}
 

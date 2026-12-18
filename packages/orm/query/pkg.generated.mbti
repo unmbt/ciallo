@@ -192,7 +192,7 @@ pub(all) struct QueryContext {
   skip_soft_delete : Bool
   skip_tenant : Bool
 }
-pub fn QueryContext::QueryContext(traceparent? : String, tenant_id? : String, actor_id? : String, route? : String, now_micros? : Int64, skip_soft_delete? : Bool, skip_tenant? : Bool) -> Self
+pub fn QueryContext::QueryContext(traceparent? : String, tenant_id? : String, actor_id? : String, route? : String, now_micros? : Int64, now_ms? : Int64, skip_soft_delete? : Bool, skip_tenant? : Bool) -> Self
 
 pub struct SelectBuilder1[A] {
   // private fields

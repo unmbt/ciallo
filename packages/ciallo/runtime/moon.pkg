@@ -1,6 +1,7 @@
 import {
   "moonbitlang/core/async",
   "unmbt/webstd/http",
+  "unmbt/ciallo-id" @id,
 }
 
 supported_targets = "-all+native+js+wasm"

@@ -318,6 +318,13 @@ pub fn CronExpr::parse_with_seconds(
 }
 
 ///|
+/// Automatically parses either a 5-field (`min hour dom month dow`) or 6-field
+/// (`sec min hour dom month dow`) cron expression based on whitespace-delimited field count.
+pub fn CronExpr::parse_auto(expr : StringView) -> CronExpr raise QueueError {
+  parse_cron_5_or_6(expr)
+}
+
+///|
 fn parse_cron_5_or_6(expr : StringView) -> CronExpr raise QueueError {
   let parts = split_cron_tokens(expr)
   if parts.length() == 5 {

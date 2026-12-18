@@ -12,21 +12,34 @@ pub(all) struct QueryContext {
 }
 
 ///|
+/// Constructs a `QueryContext`.
+/// Both `now_micros` and `now_ms` may supply a deterministic timestamp for hooks
+/// (`SoftDeleteHook`, `AuditHook`); when both are passed, `now_micros` takes
+/// precedence (higher precision). Otherwise `now_ms` is converted via `now_ms * 1000L`.
 pub fn QueryContext::QueryContext(
   traceparent? : String,
   tenant_id? : String,
   actor_id? : String,
   route? : String,
   now_micros? : Int64,
+  now_ms? : Int64,
   skip_soft_delete~ : Bool = false,
   skip_tenant~ : Bool = false,
 ) -> QueryContext {
+  let resolved_now_micros = match now_micros {
+    Some(us) => Some(us)
+    None =>
+      match now_ms {
+        Some(ms) => Some(ms * 1000L)
+        None => None
+      }
+  }
   {
     traceparent,
     tenant_id,
     actor_id,
     route,
-    now_micros,
+    now_micros: resolved_now_micros,
     skip_soft_delete,
     skip_tenant,
   }
@@ -2336,7 +2349,12 @@ pub fn expand_named_sql(
 }
 
 ///|
-/// 轨道 C：sqlc 风格参数化原生 SQL 查询（支持 :name 命名参数安全展开）
+/// 轨道 C：sqlc 风格参数化原生 SQL 查询（支持 :name 命名参数安全展开）。
+///
+/// **WARNING**：`raw_query` 直接执行原生 SQL，**不会经过 `QueryHook`**（包括
+/// `SoftDeleteHook`、`TenantHook`、`AuditHook` 与 `BlockAttackHook`）。
+/// 如需自动应用软删除、多租户隔离、审计字段或防全表写保护，请优先使用
+/// `Db::find_all` / `find_one` / `find_page` 配合 `orm/ast` 查询 DSL。
 #callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor, T : @schema.FromRow] raw_query(
   exec : E,
@@ -2354,7 +2372,12 @@ pub async fn[E : @driver.SqlExecutor, T : @schema.FromRow] raw_query(
 }
 
 ///|
-/// 轨道 C：参数化原生 SQL 变更执行
+/// 轨道 C：参数化原生 SQL 变更执行。
+///
+/// **WARNING**：`raw_exec` 直接执行原生 SQL，**不会经过 `QueryHook`**（包括
+/// `SoftDeleteHook`、`TenantHook`、`AuditHook` 与 `BlockAttackHook`）。
+/// 如需自动应用软删除、多租户隔离、审计字段或防全表写保护，请优先使用
+/// `Db::insert` / `update` / `delete` 配合 `orm/ast` 查询 DSL。
 #callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor] raw_exec(
   exec : E,

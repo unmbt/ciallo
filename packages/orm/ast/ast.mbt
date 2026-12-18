@@ -368,14 +368,7 @@ pub fn[TableA, TableB, Val] Col::eq_col(
 ///|
 /// 转义 SQL LIKE 通配符（`\`, `%`, `_`），配合 `ESCAPE '\'` 防止用户输入通配符注入
 pub fn escape_like_pattern(input : String) -> String {
-  let sb = StringBuilder()
-  for ch in input {
-    if ch == '\\' || ch == '%' || ch == '_' {
-      sb.write_char('\\')
-    }
-    sb.write_char(ch)
-  }
-  sb.to_string()
+  escape_like_literal(input)
 }
 
 ///|

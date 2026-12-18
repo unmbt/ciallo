@@ -84,6 +84,52 @@ fn PluginMockTransport::exec_lua(
       }
       _ => @resp.RespValue::Integer(0L)
     }
+  } else if src.contains("'EX'") && parts.length() >= 7 {
+    let key = parts[3]
+    let expected = parts[4]
+    let new_val = parts[5]
+    let ttl_sec = @string.parse_int64(parts[6]) catch { _ => 0L }
+    if ttl_sec <= 0L {
+      return @resp.RespValue::SimpleError("ERR invalid expire time")
+    }
+    match self.get_live(key) {
+      Some(entry) if entry.value == expected => {
+        self.kv[key] = {
+          value: new_val,
+          expires_at_ms: Some(self.now_ms() + ttl_sec * 1000L),
+        }
+        @resp.RespValue::Integer(1L)
+      }
+      _ => @resp.RespValue::Integer(0L)
+    }
+  } else if src.contains("'SET'") && parts.length() >= 6 {
+    let key = parts[3]
+    let expected = parts[4]
+    let new_val = parts[5]
+    match self.get_live(key) {
+      Some(entry) if entry.value == expected => {
+        self.kv[key] = { value: new_val, expires_at_ms: None, }
+        @resp.RespValue::Integer(1L)
+      }
+      _ => @resp.RespValue::Integer(0L)
+    }
+  } else if src.contains("'EXPIRE'") && parts.length() >= 6 {
+    let key = parts[3]
+    let expected = parts[4]
+    let ttl_sec = @string.parse_int64(parts[5]) catch { _ => 0L }
+    if ttl_sec <= 0L {
+      return @resp.RespValue::SimpleError("ERR invalid expire time")
+    }
+    match self.get_live(key) {
+      Some(entry) if entry.value == expected => {
+        self.kv[key] = {
+          value: entry.value,
+          expires_at_ms: Some(self.now_ms() + ttl_sec * 1000L),
+        }
+        @resp.RespValue::Integer(1L)
+      }
+      _ => @resp.RespValue::Integer(0L)
+    }
   } else if src.contains("DEL") && parts.length() >= 5 {
     let key = parts[3]
     let expected = parts[4]

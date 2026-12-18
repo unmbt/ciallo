@@ -47,22 +47,47 @@ pub(all) struct CronJobFinishEvent {
 }
 
 ///|
-/// Opaque release handle returned by `on_acquire_lock` (e.g. wrapping `RedisLockLease::release`
-/// or a DB lease release callback). Released inside `defer @async.protect_from_cancel(...)`.
+/// Opaque release handle returned by `on_acquire_lock` (e.g. wrapping `RedisLockLease::release`,
+/// `@runtime.DistributedLockLease`, or a DB lease callback). Released inside
+/// `defer @async.protect_from_cancel(...)` via a bounded non-shielded child task.
 pub struct CronLockGuard {
   priv release_fn : async () -> Unit
+  priv extend_fn : (async () -> Bool)?
 }
 
 ///|
 pub fn CronLockGuard::CronLockGuard(
   release : async () -> Unit,
+  extend_fn? : async () -> Bool,
 ) -> CronLockGuard {
-  { release_fn: release, }
+  { release_fn: release, extend_fn, }
+}
+
+///|
+/// Wraps a `@runtime.DistributedLockLease` into a `CronLockGuard` wired for
+/// automatic periodic renewal with `ttl_ms`.
+pub fn CronLockGuard::from_lease(
+  lease : &@runtime.DistributedLockLease,
+  ttl_ms~ : Int64,
+) -> CronLockGuard {
+  {
+    release_fn: () => ignore(lease.release()),
+    extend_fn: Some(() => lease.extend_ttl(ttl_ms~)),
+  }
 }
 
 ///|
 pub async fn CronLockGuard::release(self : CronLockGuard) -> Unit {
   (self.release_fn)()
+}
+
+///|
+/// Invokes the optional `extend_fn` to renew the lease. Returns `true` when no `extend_fn` was provided.
+pub async fn CronLockGuard::extend_ttl(self : CronLockGuard) -> Bool {
+  match self.extend_fn {
+    Some(f) => f()
+    None => true
+  }
 }
 
 ///|
@@ -140,6 +165,7 @@ pub struct CronRunner {
   priv clock : &@runtime.Clock
   priv max_concurrent_jobs : Int32
   priv shutdown_drain_ms : Int32
+  priv lock_renew_interval_ms : Int32?
   priv on_acquire_lock : (async (CronJobContext) -> CronLockGuard?)?
   priv on_job_start : (async (CronJobContext) -> Unit)?
   priv on_job_finish : (async (CronJobFinishEvent) -> Unit)?
@@ -162,6 +188,7 @@ pub fn CronRunner::CronRunner(
   clock~ : &@runtime.Clock = @runtime.SystemClock::SystemClock(),
   max_concurrent_jobs~ : Int32 = 16,
   shutdown_drain_ms~ : Int32 = 10_000,
+  lock_renew_interval_ms? : Int32,
   on_acquire_lock? : async (CronJobContext) -> CronLockGuard?,
   on_job_start? : async (CronJobContext) -> Unit,
   on_job_finish? : async (CronJobFinishEvent) -> Unit,
@@ -181,6 +208,7 @@ pub fn CronRunner::CronRunner(
     clock,
     max_concurrent_jobs: effective_concurrency,
     shutdown_drain_ms: effective_drain,
+    lock_renew_interval_ms,
     on_acquire_lock,
     on_job_start,
     on_job_finish,
@@ -549,10 +577,23 @@ async fn CronRunner::run_job_body(
     }
     None => None
   }
-  // Always release the distributed lock safely even on job failure or sticky cancellation.
+  // Always release the distributed lock safely even on job failure or sticky cancellation,
+  // spawning a non-shielded child task so the release timeout remains enforceable (ADR-012 / ADR-027).
   defer @async.protect_from_cancel(() => {
     match lock_guard {
-      Some(g) => g.release() catch { _ => () }
+      Some(g) =>
+        @async.with_task_group(cleanup_group => {
+          let t = cleanup_group.spawn(allow_failure=true, () => {
+            ignore(
+              @async.with_timeout_opt(5_000, () => g.release() catch { _ => () }),
+            ) catch {
+              _ => ()
+            }
+          })
+          ignore(t.wait())
+        }) catch {
+          _ => ()
+        }
       None => ()
     }
   })
@@ -570,10 +611,55 @@ async fn CronRunner::run_job_body(
     Some(cb) => cb(ctx) catch { _ => () }
     None => ()
   }
-  let status : CronJobStatus = try handler(ctx) catch {
-    err => CronJobStatus::Failed(err.to_string())
-  } noraise {
-    _ => CronJobStatus::Succeeded
+  let status : CronJobStatus = match (lock_guard, self.lock_renew_interval_ms) {
+    (Some({ extend_fn: Some(renew_fn), .. }), Some(interval_ms)) if interval_ms >
+      0 => {
+      let done : Ref[Bool] = { val: false, }
+      let done_cond = @async.Cond::Cond()
+      let outcome : Ref[CronJobStatus] = {
+        val: CronJobStatus::Failed("cancelled"),
+      }
+      @async.with_task_group(exec_group => {
+        let renew_task = exec_group.spawn(allow_failure=true, () => {
+          while !done.val {
+            ignore(
+              @async.with_timeout_opt(interval_ms, () => {
+                while !done.val {
+                  done_cond.wait()
+                }
+              }),
+            ) catch {
+              _ => ()
+            }
+            if done.val {
+              break
+            }
+            let keep_going = renew_fn() catch { _ => false }
+            if !keep_going {
+              break
+            }
+          }
+        })
+        let stop_renew = () => {
+          done.val = true
+          done_cond.broadcast()
+          renew_task.cancel()
+        }
+        defer stop_renew()
+        outcome.val = try handler(ctx) catch {
+          err => CronJobStatus::Failed(err.to_string())
+        } noraise {
+          _ => CronJobStatus::Succeeded
+        }
+      })
+      outcome.val
+    }
+    _ =>
+      try handler(ctx) catch {
+        err => CronJobStatus::Failed(err.to_string())
+      } noraise {
+        _ => CronJobStatus::Succeeded
+      }
   }
   let finished_at_ms = self.clock.now_ms()
   let elapsed_ms = if finished_at_ms >= started_at_ms {

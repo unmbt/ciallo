@@ -10,6 +10,8 @@ import {
 // Values
 pub fn bundle_client(@client.RedisClient, name? : String, seed? : String, namespace_prefix? : String) -> &@core.CapabilityBundle
 
+pub let distributed_lock_key : @runtime.ContextKey[&@runtime.DistributedLock]
+
 pub let kv_key : @runtime.ContextKey[&@runtime.KvStore]
 
 pub let lock_key : @runtime.ContextKey[@client.RedisLock]
@@ -23,6 +25,24 @@ pub fn upstash_transport(url~ : String, token~ : String, http_client~ : &@runtim
 // Errors
 
 // Types and methods
+pub struct RedisDistributedLock {
+  // private fields
+}
+pub fn RedisDistributedLock::RedisDistributedLock(@client.RedisClient, key_prefix? : String) -> Self
+pub fn RedisDistributedLock::from_lock(@client.RedisLock) -> Self
+pub async fn RedisDistributedLock::try_acquire(Self, key~ : StringView, ttl_ms~ : Int64) -> &@runtime.DistributedLockLease? raise @runtime.RuntimeError
+pub impl @runtime.DistributedLock for RedisDistributedLock
+
+pub struct RedisDistributedLockLease {
+  // private fields
+}
+pub async fn RedisDistributedLockLease::extend_ttl(Self, ttl_ms~ : Int64) -> Bool raise @runtime.RuntimeError
+pub fn RedisDistributedLockLease::is_released(Self) -> Bool
+pub fn RedisDistributedLockLease::key(Self) -> String
+pub fn RedisDistributedLockLease::owner_token(Self) -> String
+pub async fn RedisDistributedLockLease::release(Self) -> Bool raise @runtime.RuntimeError
+pub impl @runtime.DistributedLockLease for RedisDistributedLockLease
+
 pub struct RedisHealthCheck {
   // private fields
 }

@@ -9,7 +9,11 @@ import {
 // Values
 pub fn and_all(Array[Expr?]) -> Expr?
 
+pub fn and_opt(Expr?, Expr?) -> Expr?
+
 pub fn[Table] avg_f64(Col[Table, Int64]) -> Projection[Double?]
+
+pub fn col(StringView, table? : String) -> Expr
 
 pub fn[Table, Val] col_proj(Col[Table, Val], alias_? : String) -> Projection[Val]
 
@@ -17,11 +21,15 @@ pub fn[Table, Val] count(Col[Table, Val]) -> Projection[Int64]
 
 pub fn count_all() -> Projection[Int64]
 
+pub fn escape_like_literal(StringView) -> String
+
 pub fn escape_like_pattern(String) -> String
 
 pub fn exists(SelectAst) -> Expr
 
 pub fn in_subquery(Expr, SelectAst) -> Expr
+
+pub fn like_contains(String?) -> String?
 
 pub fn not_exists(SelectAst) -> Expr
 
@@ -29,9 +37,13 @@ pub fn not_in_subquery(Expr, SelectAst) -> Expr
 
 pub fn or_all(Array[Expr?]) -> Expr?
 
+pub fn or_opt(Expr?, Expr?) -> Expr?
+
 pub fn scalar_subquery(SelectAst) -> Expr
 
 pub fn[Table] sum_i64(Col[Table, Int64]) -> Projection[Int64?]
+
+pub fn[V : @schema.ToSqlValue] val(V) -> Expr
 
 pub fn window_expr(func~ : WindowFunc, partition_by? : Array[Expr], order_by? : Array[OrderBy]) -> Expr
 
@@ -137,7 +149,22 @@ pub(all) enum Expr {
   Window(func~ : WindowFunc, partition_by~ : Array[Expr], order_by~ : Array[OrderBy])
 }
 pub fn Expr::and_(Self, Self) -> Self
+pub fn Expr::asc(Self) -> OrderBy
+pub fn Expr::desc(Self) -> OrderBy
+pub fn[V : @schema.ToSqlValue] Expr::eq(Self, V) -> Self
+pub fn Expr::eq_expr(Self, Self) -> Self
+pub fn[V : @schema.ToSqlValue] Expr::ge(Self, V) -> Self
+pub fn[V : @schema.ToSqlValue] Expr::gt(Self, V) -> Self
+pub fn Expr::ilike(Self, StringView) -> Self
+pub fn[V : @schema.ToSqlValue] Expr::in_(Self, Array[V]) -> Self
+pub fn Expr::is_not_null(Self) -> Self
+pub fn Expr::is_null(Self) -> Self
+pub fn[V : @schema.ToSqlValue] Expr::le(Self, V) -> Self
+pub fn Expr::like(Self, StringView) -> Self
+pub fn[V : @schema.ToSqlValue] Expr::lt(Self, V) -> Self
+pub fn[V : @schema.ToSqlValue] Expr::ne(Self, V) -> Self
 pub fn Expr::not_(Self) -> Self
+pub fn[V : @schema.ToSqlValue] Expr::not_in(Self, Array[V]) -> Self
 pub fn Expr::or_(Self, Self) -> Self
 
 #derive(Eq, @debug.Debug)
