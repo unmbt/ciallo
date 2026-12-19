@@ -30,6 +30,8 @@
 鉴于 `v0.5.0` 尚未发布，直接移除冗余平铺参数，不保留废弃双轨（对齐 ADR-013）：
 
 - `NativeServerOptions` 与 `JsServeOptions` 将 5 个 `trust_proxy*` 字段收敛为 `proxy : TrustProxyOptions`（构造器默认 `TrustProxyOptions::TrustProxyOptions()`）；
+- `v0.5` Round 5 进一步补齐 `JsServeOptions` 跨端对齐字段：`public_origin : String?`、`idle_timeout_seconds : Int32`（默认 `255`，映射 Bun `idleTimeout`）与 `max_ws_message_bytes : Int64`（默认 `16 MiB`，对齐 Native），并由 `JsHttpServer` 持久化启动时的 `shutdown_timeout_ms` 供 `srv.close()` 默认沿用；
+- `install_signal_handlers` 默认值保留有意平台差异：`NativeServerOptions` 默认 `true`（阻塞式主进程 `serve()` 依赖信号取消退出），`JsServeOptions` 默认 `false`（非阻塞式 `serve()` 返回 `JsHttpServer` 句柄，由宿主控制 `.close()` 或按需传 `install_signal_handlers=true`，避免在单测/嵌入式宿主中污染全局 `process` 信号监听）；
 - `@ciallo_js.serve` 收口为：
   ```moonbit
   pub async fn serve(
@@ -40,7 +42,7 @@
   ) -> JsHttpServer
   ```
   与 `@ciallo_native.serve(app, options~, env~, on_listen?) -> Unit` 保持一致的参数组织。两者返回值有意保留平台差异：Native 适配器阻塞至取消/信号排空返回 `Unit`；JS 适配器返回 `JsHttpServer` 句柄以支持宿主主动 `.port()` 查询与 `.close()` 停机（配合 `install_signal_handlers=true` 自动接管 `SIGINT`/`SIGTERM`）。
-- `@ciallo_js.to_fetch_handler` 与 `to_fetch_handler_with_ws` 将 5 个代理平铺参数收敛为 `proxy~ : TrustProxyOptions = TrustProxyOptions::TrustProxyOptions()`。
+- `@ciallo_js.to_fetch_handler` 与 `to_fetch_handler_with_ws` 将 5 个代理平铺参数收敛为 `proxy~ : TrustProxyOptions = TrustProxyOptions::TrustProxyOptions()`，并支持可选 `public_origin? : String`。
 
 ### 2.3 `App` 注册约定与 `App::configure`
 

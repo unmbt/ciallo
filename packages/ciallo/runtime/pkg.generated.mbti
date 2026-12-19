@@ -89,7 +89,6 @@ pub(all) struct HealthStatus {
 }
 pub fn HealthStatus::to_json(Self) -> @json.Json
 
-#derive(Eq, @debug.Debug)
 pub(all) struct HttpSendOptions {
   follow_redirects : Bool
   stream_response : Bool
@@ -97,8 +96,9 @@ pub(all) struct HttpSendOptions {
   idle_read_timeout_ms : Int32?
   max_response_bytes : Int64?
   decompress : Bool
+  on_redirect : ((Int32, String, String) -> RedirectDecision)?
 }
-pub fn HttpSendOptions::HttpSendOptions(follow_redirects? : Bool, stream_response? : Bool, total_timeout_ms? : Int32, idle_read_timeout_ms? : Int32, max_response_bytes? : Int64, decompress? : Bool) -> Self
+pub fn HttpSendOptions::HttpSendOptions(follow_redirects? : Bool, stream_response? : Bool, total_timeout_ms? : Int32, idle_read_timeout_ms? : Int32, max_response_bytes? : Int64, decompress? : Bool, on_redirect? : (Int32, String, String) -> RedirectDecision) -> Self
 
 pub struct KvDistributedLock {
   // private fields
@@ -128,6 +128,14 @@ pub struct MockHttpClient {
 }
 pub fn MockHttpClient::MockHttpClient(async (@http.Request) -> @http.Response raise RuntimeError) -> Self
 pub impl HttpClient for MockHttpClient
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
+pub(all) enum RedirectDecision {
+  Follow
+  Stop
+  Reject(String)
+}
 
 pub struct SystemClock {
 }
@@ -194,10 +202,12 @@ pub(open) trait KvStore {
   async fn delete_if_equals(Self, StringView, StringView) -> Bool raise RuntimeError = _
   async fn compare_and_swap(Self, StringView, StringView, StringView, ttl_sec? : Int32) -> Bool raise RuntimeError = _
   async fn expire_if_equals(Self, StringView, StringView, Int32) -> Bool raise RuntimeError = _
+  fn supports_atomic_cas(Self) -> Bool = _
 }
 
 pub(open) trait Lifecycle {
   fn lifecycle_name(Self) -> String
+  fn depends_on(Self) -> Array[String] = _
   async fn on_start(Self) -> Unit
   async fn on_stop(Self) -> Unit
   async fn run_background(Self) -> Unit = _

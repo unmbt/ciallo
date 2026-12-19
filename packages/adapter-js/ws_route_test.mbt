@@ -202,3 +202,67 @@ async test "Node/Bun WS upgrade preserves 101 & rejection headers/Set-Cookie and
   let close_res = js_raw_ws_probe(srv.port(), "/secure?auth=ok", true).wait()
   assert_eq(close_res, "CLOSE:1007")
 }
+
+///|
+extern "js" fn js_open_idle_ws(url : String) -> @js_async.Promise[Unit] =
+  #| (url) => new Promise((resolve, reject) => {
+  #|   const ws = new WebSocket(url);
+  #|   const timer = setTimeout(() => {
+  #|     try { ws.close(); } catch (_) {}
+  #|     reject(new Error("open idle ws timeout"));
+  #|   }, 3000);
+  #|   ws.addEventListener("open", () => {
+  #|     clearTimeout(timer);
+  #|     resolve();
+  #|   });
+  #|   ws.addEventListener("error", (err) => {
+  #|     clearTimeout(timer);
+  #|     reject(err);
+  #|   });
+  #| })
+
+///|
+extern "js" fn js_now_ms() -> Double =
+  #| () => Date.now()
+
+///|
+async test "R5 TASK-04: JsHttpServer closes promptly with idle WS open and honors public_origin" {
+  let app = @core.App::App()
+    .get("/origin", ctx => @http.Response::text(ctx.request().url.to_string()))
+    .ws("/idle", (_ctx, peer) => {
+      while true {
+        match (peer.recv() catch { _ => None }) {
+          Some(_) => ()
+          None => break
+        }
+      }
+    })
+  let srv = @ciallo_js.serve(
+    app,
+    options=@ciallo_js.JsServeOptions::JsServeOptions(
+      host="127.0.0.1",
+      port=0,
+      public_origin="https://api.example.com",
+      shutdown_timeout_ms=4000,
+    ),
+  )
+
+  // Verify public_origin overrides incoming URL origin
+  let client = @ciallo_js.fetch_http_client(timeout_ms=5000)
+  let resp = @runtime.HttpClient::send(
+    client,
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="http://127.0.0.1:\{srv.port()}/origin?a=1",
+    ),
+  )
+  assert_eq(resp.status, 200)
+  assert_eq(resp.body.read_all_text(), "https://api.example.com/origin?a=1")
+
+  // Open an idle WS connection and verify srv.close() finishes rapidly instead of stalling 4000ms
+  js_open_idle_ws("ws://127.0.0.1:\{srv.port()}/idle").wait()
+  let t0 = js_now_ms()
+  srv.close()
+  let elapsed = js_now_ms() - t0
+  assert_true(elapsed < 2000.0)
+}

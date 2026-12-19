@@ -329,6 +329,7 @@ async fn read_js_reader_chunk_with_timeout(
 pub struct FetchHttpClient {
   priv timeout_ms : Int32
   priv follow_redirects : Bool
+  priv max_redirects : Int32
 }
 
 ///|
@@ -336,8 +337,56 @@ pub struct FetchHttpClient {
 pub fn fetch_http_client(
   timeout_ms~ : Int32 = 30_000,
   follow_redirects~ : Bool = true,
+  max_redirects~ : Int32 = 10,
 ) -> FetchHttpClient {
-  { timeout_ms, follow_redirects, }
+  { timeout_ms, follow_redirects, max_redirects, }
+}
+
+///|
+extern "js" fn js_resolve_http_redirect_url(
+  current_url : String,
+  location : String,
+) -> String =
+  #| (currentUrl, location) => {
+  #|   try {
+  #|     const u = new URL(location, currentUrl);
+  #|     if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+  #|     return u.href;
+  #|   } catch (_) {
+  #|     return "";
+  #|   }
+  #| }
+
+///|
+extern "js" fn js_url_origin(url : String) -> String =
+  #| (url) => {
+  #|   try { return new URL(url).origin; } catch (_) { return ""; }
+  #| }
+
+///|
+fn is_js_redirect_status(code : Int32) -> Bool {
+  code == 301 || code == 302 || code == 303 || code == 307 || code == 308
+}
+
+///|
+fn flatten_js_headers(
+  headers : @http.Headers,
+  decompress : Bool,
+) -> FixedArray[String] {
+  let pairs : Array[String] = []
+  let mut has_accept_encoding = false
+  for pair in headers.entries() {
+    if pair.0.to_lower() == "accept-encoding" {
+      has_accept_encoding = true
+    }
+    pairs.push(pair.0)
+    pairs.push(pair.1)
+  }
+  if !decompress && !has_accept_encoding {
+    pairs.push("accept-encoding")
+    pairs.push("identity")
+  }
+  FixedArray::from_array(pairs)
 }
 
 ///|
@@ -346,20 +395,10 @@ async fn FetchHttpClient::send_impl(
   req : @http.Request,
   options : @runtime.HttpSendOptions,
 ) -> @http.Response raise @runtime.RuntimeError {
-  let pairs : Array[String] = []
-  let mut has_accept_encoding = false
-  for pair in req.headers.entries() {
-    if pair.0.to_lower() == "accept-encoding" {
-      has_accept_encoding = true
-    }
-    pairs.push(pair.0)
-    pairs.push(pair.1)
+  if options.follow_redirects && options.on_redirect is Some(hook) {
+    return self.send_with_redirect_hook(req, options, hook)
   }
-  if !options.decompress && !has_accept_encoding {
-    pairs.push("accept-encoding")
-    pairs.push("identity")
-  }
-  let headers_flat = FixedArray::from_array(pairs)
+  let headers_flat = flatten_js_headers(req.headers, options.decompress)
   let effective_timeout_ms = match options.total_timeout_ms {
     Some(t) => t
     None => self.timeout_ms
@@ -616,6 +655,129 @@ async fn FetchHttpClient::send_impl(
     @http.Body::Bytes(out_bytes)
   }
   @http.Response::Response(status~, headers=resp_headers, body~)
+}
+
+///|
+async fn FetchHttpClient::send_with_redirect_hook(
+  self : FetchHttpClient,
+  req : @http.Request,
+  options : @runtime.HttpSendOptions,
+  hook : (Int32, String, String) -> @runtime.RedirectDecision,
+) -> @http.Response raise @runtime.RuntimeError {
+  let max_redirects = self.max_redirects
+  let mut cur_meth = req.meth
+  let mut cur_url = req.url.to_string()
+  let mut cur_headers = req.headers.clone()
+  let mut cur_body = req.body
+  let mut redirects_done = 0
+  let effective_total_ms = match options.total_timeout_ms {
+    Some(t) => t
+    None => self.timeout_ms
+  }
+  let overall_deadline_ms : Int64? = if effective_total_ms > 0 {
+    Some(@async.now() + effective_total_ms.to_int64())
+  } else {
+    None
+  }
+  for ;; {
+    let hop_total_timeout : Int32? = match overall_deadline_ms {
+      Some(dl) => {
+        let rem = dl - @async.now()
+        if rem <= 0L {
+          raise @runtime.RuntimeError::Timeout(
+            "fetch redirect chain to \{cur_url} exceeded total_timeout_ms",
+          )
+        }
+        Some(if rem > 2_147_483_647L { 2_147_483_647 } else { rem.to_int() })
+      }
+      None => options.total_timeout_ms
+    }
+    let manual_opts : @runtime.HttpSendOptions = {
+      ..options,
+      follow_redirects: false,
+      total_timeout_ms: hop_total_timeout,
+      on_redirect: None,
+    }
+    let cur_parsed = @url.Url::parse(cur_url) catch {
+      err =>
+        raise @runtime.RuntimeError::IoFailure(
+          "invalid redirect target URL '\{cur_url}': \{Repr(err)}",
+        )
+    }
+    let hop_req : @http.Request = {
+      meth: cur_meth,
+      url: cur_parsed,
+      headers: cur_headers,
+      body: cur_body,
+    }
+    let resp = self.send_impl(hop_req, manual_opts)
+    let switches_to_get = resp.status == 303 ||
+      (
+        (resp.status == 301 || resp.status == 302) &&
+        cur_meth == @http.Method::Post
+      )
+    let can_follow_body = match cur_body {
+      @http.Body::Stream(_) => switches_to_get
+      _ => true
+    }
+    if is_js_redirect_status(resp.status) &&
+      redirects_done < max_redirects &&
+      can_follow_body {
+      match resp.headers.get("location") {
+        Some(loc) if !loc.is_empty() => {
+          let next_url = js_resolve_http_redirect_url(
+            cur_url,
+            loc.trim().to_owned(),
+          )
+          if next_url.is_empty() {
+            match resp.body {
+              @http.Body::Stream(s) => (s.cancel)("invalid_redirect_url")
+              _ => ()
+            }
+            raise @runtime.RuntimeError::IoFailure(
+              "HTTP redirect rejected at hop \{redirects_done + 1}: invalid or non-http(s) Location '\{loc}'",
+            )
+          }
+          match hook(redirects_done + 1, cur_url, next_url) {
+            @runtime.RedirectDecision::Follow => {
+              match resp.body {
+                @http.Body::Stream(s) => (s.cancel)("redirect_followed")
+                _ => ()
+              }
+              if js_url_origin(cur_url) != js_url_origin(next_url) {
+                cur_headers.remove("authorization")
+                cur_headers.remove("cookie")
+              }
+              if switches_to_get {
+                cur_meth = @http.Method::Get
+                cur_body = @http.Body::Empty
+                cur_headers.remove("content-type")
+                cur_headers.remove("content-length")
+                cur_headers.remove("transfer-encoding")
+              }
+              cur_url = next_url
+              cur_headers = cur_headers.clone()
+              redirects_done += 1
+              continue
+            }
+            @runtime.RedirectDecision::Stop => return resp
+            @runtime.RedirectDecision::Reject(reason) => {
+              match resp.body {
+                @http.Body::Stream(s) => (s.cancel)("redirect_rejected")
+                _ => ()
+              }
+              raise @runtime.RuntimeError::IoFailure(
+                "HTTP redirect rejected at hop \{redirects_done + 1} to \{next_url}: \{reason}",
+              )
+            }
+            @runtime.RedirectDecision::.. => return resp
+          }
+        }
+        _ => ()
+      }
+    }
+    return resp
+  }
 }
 
 ///|

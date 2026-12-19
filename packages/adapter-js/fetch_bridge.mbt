@@ -178,6 +178,10 @@ extern "js" fn js_make_pull_stream(
   #| }
 
 ///|
+extern "js" fn js_warn_dropped_cookie(name : String, reason : String) -> Unit =
+  #| (name, reason) => { try { console.warn(`[ciallo-js] dropped invalid Set-Cookie '${name}': ${reason}`); } catch (_) {} }
+
+///|
 fn flatten_response_headers(resp : @http.Response) -> FixedArray[String] {
   let pairs : Array[String] = []
   for pair in resp.headers.entries() {
@@ -185,10 +189,13 @@ fn flatten_response_headers(resp : @http.Response) -> FixedArray[String] {
     pairs.push(pair.1)
   }
   for c in resp.cookies {
-    let line = c.to_set_cookie_header()
-    if !line.is_empty() {
-      pairs.push("set-cookie")
-      pairs.push(line)
+    try c.to_set_cookie_header_checked() catch {
+      err => js_warn_dropped_cookie(c.name, "\{Repr(err)}")
+    } noraise {
+      line => {
+        pairs.push("set-cookie")
+        pairs.push(line)
+      }
     }
   }
   FixedArray::from_array(pairs)
@@ -584,12 +591,47 @@ fn extract_js_client_ip(
 }
 
 ///|
+fn apply_js_public_origin(
+  req : @http.Request,
+  public_origin : String?,
+) -> @http.Request {
+  match public_origin {
+    None => req
+    Some(raw) => {
+      let trimmed = raw.trim().to_owned()
+      if trimmed.is_empty() {
+        return req
+      }
+      let mut base = trimmed
+      while base.length() > 1 && base.has_suffix("/") {
+        base = base[:base.length() - 1].to_owned()
+      }
+      let path_part = if req.url.path.has_prefix("/") {
+        req.url.path
+      } else {
+        "/\{req.url.path}"
+      }
+      let full = if req.url.raw_query.is_empty() {
+        "\{base}\{path_part}"
+      } else {
+        "\{base}\{path_part}?\{req.url.raw_query}"
+      }
+      let parsed = @url.Url::parse(full) catch { _ => return req }
+      { ..req, url: parsed, }
+    }
+  }
+}
+
+///|
 pub fn to_fetch_handler(
   app : @core.App,
   env_mapper? : (JsEnv) -> @runtime.Env,
   proxy~ : TrustProxyOptions = TrustProxyOptions::TrustProxyOptions(),
+  public_origin? : String,
 ) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse] {
-  ignore(app.freeze())
+  ignore(app.freeze()) catch {
+    _ => ()
+  }
   (js_req, js_env, js_ctx) => {
     let abort_signal : @js_async.AbortSignal? = if js_req_has_signal(js_req) {
       Some(js_req_signal(js_req))
@@ -640,14 +682,22 @@ pub fn to_fetch_handler(
         proxy.trusted_hops,
         proxy.real_ip_header,
       )
-      let web_req = apply_js_trusted_proxy_url(
-        web_req,
-        socket_ip,
-        proxy.enabled,
-        proxy.strategy,
-        proxy.trusted_cidrs,
-        proxy.trusted_hops,
-      )
+      let has_public_origin = match public_origin {
+        Some(raw) => !raw.trim().is_empty()
+        None => false
+      }
+      let web_req = if has_public_origin {
+        apply_js_public_origin(web_req, public_origin)
+      } else {
+        apply_js_trusted_proxy_url(
+          web_req,
+          socket_ip,
+          proxy.enabled,
+          proxy.strategy,
+          proxy.trusted_cidrs,
+          proxy.trusted_hops,
+        )
+      }
       let ws_slot = @runtime.WsUpgradeSlot::WsUpgradeSlot()
       let env_with_ws = base_env.with_binding(
         @runtime.ws_upgrade_slot_key, ws_slot,

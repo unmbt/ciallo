@@ -17,6 +17,8 @@ pub fn decrypt_session_cookie(StringView, keys~ : Array[@ciallo-config.Secret[By
 
 pub fn derive_session_key(BytesView) -> @ciallo-config.Secret[Bytes]
 
+pub fn derive_session_key_checked(BytesView, min_bytes? : Int32, label? : String) -> @ciallo-config.Secret[Bytes] raise SecurityError
+
 pub fn ed25519_public_key_from_seed(BytesView) -> Bytes raise SecurityError
 
 pub fn ed25519_sign(seed~ : BytesView, message~ : BytesView) -> Bytes raise SecurityError
@@ -109,6 +111,8 @@ pub let token_session_manager_key : @runtime.ContextKey[TokenSessionManager]
 
 pub fn truncate_codepoints(StringView, Int32, suffix? : StringView) -> String
 
+pub fn validate_secret_strength(BytesView, min_bytes? : Int32, label? : String) -> Unit raise SecurityError
+
 pub fn verify_jwt_hs256(StringView, secret~ : BytesView, now_secs? : Int64, issuer? : String, audience? : String, leeway_secs? : Int64) -> JwtClaims raise SecurityError
 
 pub fn verify_jwt_with_jwk(StringView, jwk~ : Jwk, now_secs? : Int64, issuer? : String, audience? : String, leeway_secs? : Int64) -> JwtClaims raise SecurityError
@@ -161,6 +165,8 @@ pub struct Argon2idHasher {
 pub fn Argon2idHasher::Argon2idHasher(memory_kib? : Int32, iterations? : Int32, parallelism? : Int32, tag_len? : Int32, max_memory_kib? : Int32, max_iterations? : Int32, max_parallelism? : Int32) -> Self
 pub fn Argon2idHasher::hash_password(Self, StringView, salt~ : BytesView) -> String raise SecurityError
 pub fn Argon2idHasher::hash_password_auto(Self, StringView) -> String raise SecurityError
+pub fn Argon2idHasher::owasp() -> Self
+pub fn Argon2idHasher::testing() -> Self
 pub fn Argon2idHasher::verify_password(Self, StringView, StringView) -> Bool raise SecurityError
 pub impl PasswordHasher for Argon2idHasher
 
@@ -316,8 +322,11 @@ pub struct Pbkdf2Hasher {
   dk_len : Int32
 }
 pub fn Pbkdf2Hasher::Pbkdf2Hasher(iterations? : Int32, dk_len? : Int32) -> Self
+pub fn Pbkdf2Hasher::edge_worker() -> Self
 pub fn Pbkdf2Hasher::hash_password(Self, StringView, salt~ : BytesView) -> String raise SecurityError
 pub fn Pbkdf2Hasher::hash_password_auto(Self, StringView) -> String raise SecurityError
+pub fn Pbkdf2Hasher::owasp() -> Self
+pub fn Pbkdf2Hasher::testing() -> Self
 pub fn Pbkdf2Hasher::verify_password(Self, StringView, StringView) -> Bool raise SecurityError
 pub impl PasswordHasher for Pbkdf2Hasher
 

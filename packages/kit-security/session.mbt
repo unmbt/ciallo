@@ -1,16 +1,74 @@
 ///|
+/// Validates that a cryptographic secret meets minimum production strength requirements:
+/// non-empty, length >= `min_bytes` (default 32), not all-zero / single-repeated byte,
+/// and sufficient distinct-byte variety (>= 8 distinct bytes when `min_bytes >= 16`).
+pub fn validate_secret_strength(
+  raw : BytesView,
+  min_bytes~ : Int32 = 32,
+  label~ : String = "secret",
+) -> Unit raise SecurityError {
+  if raw.length() == 0 {
+    raise SecurityError::CryptoFailure("\{label} must not be empty")
+  }
+  if raw.length() < min_bytes {
+    raise SecurityError::CryptoFailure(
+      "\{label} must be at least \{min_bytes} bytes (got \{raw.length()})",
+    )
+  }
+  let seen : FixedArray[Bool] = FixedArray::make(256, false)
+  let mut distinct = 0
+  let mut all_zero = true
+  for i in 0..<raw.length() {
+    let b = raw[i].to_int()
+    if b != 0 {
+      all_zero = false
+    }
+    if !seen[b] {
+      seen[b] = true
+      distinct += 1
+    }
+  }
+  if all_zero {
+    raise SecurityError::CryptoFailure("\{label} must not be all-zero bytes")
+  }
+  let min_distinct = if min_bytes >= 16 {
+    8
+  } else if min_bytes >= 4 {
+    2
+  } else {
+    1
+  }
+  if distinct < min_distinct {
+    raise SecurityError::CryptoFailure(
+      "\{label} has insufficient entropy (only \{distinct} distinct byte values; need at least \{min_distinct})",
+    )
+  }
+}
+
+///|
 /// Normalizes an arbitrary-length secret byte slice into a 32-byte `Secret[Bytes]`
 /// suitable for `SessionOptions.keys` (passes through 32-byte keys unchanged; hashes
 /// any other length with SHA-256).
 /// Security note: callers MUST validate that the configured secret is non-empty and
 /// high-entropy before calling `derive_session_key` (passing empty `b""` derives the
-/// well-known constant `SHA256("")`).
+/// well-known constant `SHA256("")`). Prefer `derive_session_key_checked` in production.
 pub fn derive_session_key(raw : BytesView) -> @config.Secret[Bytes] {
   if raw.length() == 32 {
     @config.Secret::Secret(raw.to_owned())
   } else {
     @config.Secret::Secret(@crypto.sha256(raw))
   }
+}
+
+///|
+/// Validates secret strength via `validate_secret_strength` and derives a 32-byte `Secret[Bytes]`.
+pub fn derive_session_key_checked(
+  raw : BytesView,
+  min_bytes~ : Int32 = 32,
+  label~ : String = "session_secret",
+) -> @config.Secret[Bytes] raise SecurityError {
+  validate_secret_strength(raw, min_bytes~, label~)
+  derive_session_key(raw)
 }
 
 ///|

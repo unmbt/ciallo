@@ -50,6 +50,7 @@ priv struct MountEntry {
 ///|
 priv struct CompiledMount {
   prefix : String
+  child : App
   plan : CompiledRoutePlan
 }
 

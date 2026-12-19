@@ -351,11 +351,11 @@ fn build_full_url(
 }
 
 ///|
-fn webstd_cookie_to_std(cookie : @http.Cookie) -> @std_http.Cookie? {
-  // Strictly reject any cookie containing CR/LF/NUL/; header-injection characters
-  if cookie.to_set_cookie_header().is_empty() {
-    return None
-  }
+fn webstd_cookie_to_std_checked(
+  cookie : @http.Cookie,
+) -> @std_http.Cookie raise @http.CookieError {
+  // Strictly reject any cookie containing CR/LF/NUL/; header-injection characters or invalid prefixes
+  ignore(cookie.to_set_cookie_header_checked())
   let extensions : Array[String] = []
   match cookie.same_site {
     Some(@http.SameSite::Lax) => extensions.push("SameSite=Lax")
@@ -370,18 +370,16 @@ fn webstd_cookie_to_std(cookie : @http.Cookie) -> @std_http.Cookie? {
     Some(d) if !d.is_empty() => Some(d)
     _ => None
   }
-  Some(
-    @std_http.Cookie::Cookie(
-      cookie.name,
-      cookie.value,
-      path?=cookie.path,
-      expires_raw?=cookie.expires,
-      max_age?=cookie.max_age,
-      domain?=normalized_domain,
-      secure=cookie.secure,
-      http_only=cookie.http_only,
-      extensions~,
-    ),
+  @std_http.Cookie::Cookie(
+    cookie.name,
+    cookie.value,
+    path?=cookie.path,
+    expires_raw?=cookie.expires,
+    max_age?=cookie.max_age,
+    domain?=normalized_domain,
+    secure=cookie.secure,
+    http_only=cookie.http_only,
+    extensions~,
   )
 }
 
@@ -910,9 +908,17 @@ async fn handle_single_request(
       if k == "set-cookie" {
         match @http.Cookie::parse_set_cookie(v) {
           Some(parsed_c) =>
-            match webstd_cookie_to_std(parsed_c) {
-              Some(sc) => std_cookies.push(sc)
-              None => ()
+            try webstd_cookie_to_std_checked(parsed_c) catch {
+              err =>
+                @stdio.stderr.write(
+                  @utf8.encode(
+                    "[ciallo-native] dropped invalid Set-Cookie '\{parsed_c.name}': \{Repr(err)}\n",
+                  ),
+                ) catch {
+                  _ => ()
+                }
+            } noraise {
+              sc => std_cookies.push(sc)
             }
           None => ()
         }
@@ -928,9 +934,17 @@ async fn handle_single_request(
     })
     // 1:1 zero-reparse structured Cookie bridge
     for c in resp.cookies {
-      match webstd_cookie_to_std(c) {
-        Some(sc) => std_cookies.push(sc)
-        None => ()
+      try webstd_cookie_to_std_checked(c) catch {
+        err =>
+          @stdio.stderr.write(
+            @utf8.encode(
+              "[ciallo-native] dropped invalid Set-Cookie '\{c.name}': \{Repr(err)}\n",
+            ),
+          ) catch {
+            _ => ()
+          }
+      } noraise {
+        sc => std_cookies.push(sc)
       }
     }
 
@@ -1207,7 +1221,6 @@ pub async fn serve_with_ws(
   on_listen? : (Int32) -> Unit,
 ) -> Unit {
   ignore(app.freeze())
-  app.start_lifecycles()
   if options.install_signal_handlers {
     @signal.set_global_cancellation_signals([
       @signal.Signal::SIGINT,
@@ -1219,6 +1232,25 @@ pub async fn serve_with_ws(
     bind_addr,
     reuse_addr=options.reuse_addr,
   )
+  let mut shutdown_defer_registered = false
+  errdefer (if !shutdown_defer_registered { server.close() })
+  app.start_lifecycles()
+  errdefer (if !shutdown_defer_registered {
+    @async.protect_from_cancel(() => {
+      @async.with_task_group(stop_group => {
+        let t = stop_group.spawn(allow_failure=true, () => {
+          ignore(
+            @async.with_timeout_opt(options.shutdown_timeout_ms, () => {
+              app.stop_lifecycles()
+            }),
+          )
+        })
+        ignore(t.wait())
+      }) catch {
+        _ => ()
+      }
+    })
+  })
   let actual_addr = server.local_addr()
   let listen_addr_str = actual_addr.to_string()
   match on_listen {
@@ -1238,6 +1270,7 @@ pub async fn serve_with_ws(
 
   // Top-level shutdown defer: wake idle connections in <1ms via task cancellation, then spawn NON-SHIELDED child coroutines
   // for independent bounded drain and bounded reverse stop_lifecycles (breaking protect_from_cancel shield!)
+  shutdown_defer_registered = true
   defer @async.protect_from_cancel(() => {
     state.shutting_down = true
     state.shutdown_cond.broadcast()
@@ -1276,7 +1309,19 @@ pub async fn serve_with_ws(
 
   @async.with_task_group(conn_group => {
     // Launch lifecycle background loops (e.g. OTLP periodic flusher) bound to server lifetime
-    app.spawn_lifecycle_tasks(conn_group)
+    let default_bg_err : ((String, Error) -> Unit)? = if app.has_background_error_handlers() {
+      None
+    } else {
+      Some((lname, err) => {
+        let msg = "[ciallo-native] background lifecycle '\{lname}' failed: \{err}\n"
+        conn_group.spawn_bg(no_wait=true, allow_failure=true, () => {
+          @stdio.stderr.write(@utf8.encode(msg)) catch {
+            _ => ()
+          }
+        })
+      })
+    }
+    app.spawn_lifecycle_tasks(conn_group, on_error?=default_bg_err)
     // Single server-wide shutdown reaper (replaces per-request watcher coroutines):
     // waits for shutdown, grants `shutdown_timeout_ms` for graceful drain, then cancels
     // any remaining in-flight connections via `state.connections`.

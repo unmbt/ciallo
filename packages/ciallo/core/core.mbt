@@ -15,6 +15,7 @@ pub(all) suberror AppBuildError {
   DuplicateOperationId(operation_id~ : String, routes~ : (String, String))
   DuplicateFallback(loc~ : SourceLoc?)
   InvalidGuardConfig(reason~ : String, loc~ : SourceLoc?)
+  LifecycleCycle(cycle~ : Array[String], loc~ : SourceLoc?)
   AlreadyFrozen(loc~ : SourceLoc?)
 }
 
@@ -55,6 +56,8 @@ pub impl Eq for AppBuildError with fn equal(self, other) -> Bool {
       InvalidGuardConfig(reason=r1, loc=l1),
       InvalidGuardConfig(reason=r2, loc=l2),
     ) => r1 == r2 && opt_loc_eq(l1, l2)
+    (LifecycleCycle(cycle=c1, loc=l1), LifecycleCycle(cycle=c2, loc=l2)) =>
+      c1 == c2 && opt_loc_eq(l1, l2)
     (AlreadyFrozen(loc=l1), AlreadyFrozen(loc=l2)) => opt_loc_eq(l1, l2)
     _ => false
   }

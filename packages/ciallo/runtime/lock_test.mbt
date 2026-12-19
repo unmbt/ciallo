@@ -232,3 +232,46 @@ async test "TASK-13: acquire_distributed_lock waits until released or times out"
     ignore(second.unwrap().release())
   })
 }
+
+///|
+priv struct NonAtomicTestKv {
+  data : Map[String, String]
+}
+
+///|
+impl @runtime.KvStore for NonAtomicTestKv with fn get(self, key) -> String? raise @runtime.RuntimeError {
+  self.data.get(key.to_owned())
+}
+
+///|
+impl @runtime.KvStore for NonAtomicTestKv with fn put(
+  self,
+  key,
+  value,
+  ttl_sec?,
+) -> Unit raise @runtime.RuntimeError {
+  ignore(ttl_sec)
+  self.data[key.to_owned()] = value.to_owned()
+}
+
+///|
+impl @runtime.KvStore for NonAtomicTestKv with fn delete(self, key) -> Unit raise @runtime.RuntimeError {
+  self.data.remove(key.to_owned())
+}
+
+///|
+async test "R5 TASK-03: KvDistributedLock fails closed on KvStore without atomic CAS" {
+  let kv : NonAtomicTestKv = { data: Map([]), }
+  assert_false((kv as &@runtime.KvStore).supports_atomic_cas())
+  let lock = @runtime.KvDistributedLock::KvDistributedLock(
+    kv as &@runtime.KvStore,
+  )
+  let rejected = try {
+    ignore(lock.try_acquire(key="job:1", ttl_ms=5_000L))
+    false
+  } catch {
+    @runtime.RuntimeError::Unavailable(_) => true
+    _ => false
+  }
+  assert_true(rejected)
+}

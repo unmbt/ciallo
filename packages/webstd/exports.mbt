@@ -18,6 +18,7 @@ pub using @http {
   type HeaderError,
   type Headers,
   type SameSite,
+  type CookieError,
   type CookieOptions,
   type Cookie,
   parse_cookies,

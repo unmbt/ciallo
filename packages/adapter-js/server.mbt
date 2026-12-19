@@ -36,22 +36,64 @@ extern "js" fn js_install_signal_handlers(
   #| }
 
 ///|
+extern "js" fn js_console_error(msg : String) -> Unit =
+  #| (msg) => { try { console.error(msg); } catch (_) {} }
+
+///|
 extern "js" fn js_start_http_server(
   host : String,
   port : Int32,
+  idle_timeout_seconds : Int32,
+  max_ws_message_bytes : Double,
   handler : (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[
     JsResponse,
   ],
 ) -> @js_async.Promise[JsServerHandle] =
-  #| async (host, port, handler) => {
+  #| async (host, port, idleTimeoutSec, maxWsBytes, handler) => {
   #|   const getEnv = () => (globalThis.process && globalThis.process.env) || {};
   #|   const inFlight = new Set();
+  #|   const activeWs = new Set();
   #|   const trackPromise = (p) => {
   #|     const tracked = Promise.resolve(p).catch(() => {});
   #|     inFlight.add(tracked);
   #|     tracked.finally(() => { inFlight.delete(tracked); });
   #|     return tracked;
   #|   };
+  #|   const drainPromises = async (promises, timeoutMs) => {
+  #|     if (promises.length === 0) return;
+  #|     const waitAll = Promise.allSettled(promises);
+  #|     if (timeoutMs > 0) {
+  #|       let timer;
+  #|       await Promise.race([
+  #|         waitAll,
+  #|         new Promise((r) => { timer = setTimeout(r, timeoutMs); }),
+  #|       ]);
+  #|       if (timer !== undefined) clearTimeout(timer);
+  #|     } else {
+  #|       await waitAll;
+  #|     }
+  #|   };
+  #|   const closeActiveWs = async (timeoutMs) => {
+  #|     if (activeWs.size === 0) return;
+  #|     const snapshot = [...activeWs];
+  #|     const doneList = [];
+  #|     for (const entry of snapshot) {
+  #|       try { entry.close(); } catch (_) {}
+  #|       if (entry.done) doneList.push(entry.done);
+  #|     }
+  #|     await drainPromises(doneList, timeoutMs);
+  #|     for (const entry of snapshot) {
+  #|       if (typeof entry.destroy === "function") {
+  #|         try { entry.destroy(); } catch (_) {}
+  #|       }
+  #|     }
+  #|   };
+  #|   const makeDeadline = (timeoutMs) => {
+  #|     if (timeoutMs <= 0) return () => 0;
+  #|     const end = Date.now() + timeoutMs;
+  #|     return () => Math.max(1, end - Date.now());
+  #|   };
+  #|   const isPastDeadline = (timeoutMs, end) => timeoutMs > 0 && Date.now() >= end;
   #|   const drainInFlight = async (timeoutMs) => {
   #|     if (inFlight.size === 0) return;
   #|     const waitAll = (async () => {
@@ -75,13 +117,15 @@ extern "js" fn js_start_http_server(
   #|       trackPromise(p);
   #|     },
   #|   });
+  #|   const MAX_WS_PAYLOAD = maxWsBytes > 0 ? Math.floor(maxWsBytes) : (16 * 1024 * 1024);
+  #|   const BUN_IDLE_TIMEOUT = Math.max(0, Math.min(255, idleTimeoutSec | 0));
   #|
   #|   // 1. Bun runtime fast path (native Bun.serve + native ServerWebSocket upgrade)
   #|   if (typeof globalThis.Bun !== "undefined" && typeof globalThis.Bun.serve === "function") {
   #|     const srv = globalThis.Bun.serve({
   #|       hostname: host,
   #|       port,
-  #|       idleTimeout: 255,
+  #|       idleTimeout: BUN_IDLE_TIMEOUT,
   #|       async fetch(req, server) {
   #|         try {
   #|           const ip = server && typeof server.requestIP === "function" ? server.requestIP(req) : null;
@@ -114,12 +158,33 @@ extern "js" fn js_start_http_server(
   #|         return webResp;
   #|       },
   #|       websocket: {
+  #|         maxPayloadLength: MAX_WS_PAYLOAD,
   #|         open(ws) {
   #|           const q = [];
   #|           let listeners = null;
+  #|           let closed = false;
+  #|           const pushEv = (ev) => {
+  #|             if (listeners) {
+  #|               if (ev.t === "text") listeners.onText(ev.v);
+  #|               else if (ev.t === "bin") listeners.onBinary(ev.v);
+  #|               else listeners.onClose(ev.code, ev.reason);
+  #|             } else {
+  #|               q.push(ev);
+  #|             }
+  #|           };
+  #|           const emitClose = (code, reason) => {
+  #|             if (closed) return;
+  #|             closed = true;
+  #|             pushEv({ t: "close", code: code || 1000, reason: reason || "" });
+  #|           };
   #|           const adapter = {
-  #|             send(data) { ws.send(data); },
-  #|             close(code, reason) { try { ws.close(code, reason); } catch (_) {} },
+  #|             send(data) { if (!closed) ws.send(data); },
+  #|             __cialloPing(data) { try { if (!closed && typeof ws.ping === "function") ws.ping(data); } catch (_) {} },
+  #|             __cialloPong(data) { try { if (!closed && typeof ws.pong === "function") ws.pong(data); } catch (_) {} },
+  #|             close(code, reason) {
+  #|               try { ws.close(code, reason); } catch (_) {}
+  #|               emitClose(code || 1000, reason || "");
+  #|             },
   #|             __cialloAttach(onText, onBinary, onClose) {
   #|               listeners = { onText, onBinary, onClose };
   #|               while (q.length > 0) {
@@ -131,17 +196,21 @@ extern "js" fn js_start_http_server(
   #|             },
   #|           };
   #|           ws.data.__adapter = adapter;
-  #|           ws.data.__push = (ev) => {
-  #|             if (listeners) {
-  #|               if (ev.t === "text") listeners.onText(ev.v);
-  #|               else if (ev.t === "bin") listeners.onBinary(ev.v);
-  #|               else listeners.onClose(ev.code, ev.reason);
-  #|             } else {
-  #|               q.push(ev);
-  #|             }
+  #|           ws.data.__push = pushEv;
+  #|           ws.data.__emitClose = emitClose;
+  #|           const wsEntry = {
+  #|             close: () => {
+  #|               try { ws.close(1001, "server_shutdown"); } catch (_) {}
+  #|               emitClose(1001, "server_shutdown");
+  #|             },
+  #|             done: null,
   #|           };
+  #|           activeWs.add(wsEntry);
+  #|           ws.data.__wsEntry = wsEntry;
   #|           if (ws.data && typeof ws.data.onUpgrade === "function") {
-  #|             trackPromise(ws.data.onUpgrade(adapter));
+  #|             const p = Promise.resolve(ws.data.onUpgrade(adapter)).catch(() => {});
+  #|             wsEntry.done = p;
+  #|             p.finally(() => { activeWs.delete(wsEntry); });
   #|           }
   #|         },
   #|         message(ws, msg) {
@@ -151,8 +220,11 @@ extern "js" fn js_start_http_server(
   #|           else ws.data.__push({ t: "bin", v: new Uint8Array(msg) });
   #|         },
   #|         close(ws, code, reason) {
-  #|           if (ws.data && ws.data.__push) {
-  #|             ws.data.__push({ t: "close", code: code || 1000, reason: reason || "" });
+  #|           if (ws.data && ws.data.__wsEntry) {
+  #|             activeWs.delete(ws.data.__wsEntry);
+  #|           }
+  #|           if (ws.data && ws.data.__emitClose) {
+  #|             ws.data.__emitClose(code || 1000, reason || "");
   #|           }
   #|         },
   #|       },
@@ -160,8 +232,13 @@ extern "js" fn js_start_http_server(
   #|     return {
   #|       port: srv.port,
   #|       close: async (timeoutMs) => {
+  #|         const end = timeoutMs > 0 ? Date.now() + timeoutMs : 0;
+  #|         const rem = makeDeadline(timeoutMs);
   #|         try { srv.stop(false); } catch (_) {}
-  #|         await drainInFlight(timeoutMs);
+  #|         await closeActiveWs(rem());
+  #|         if (!isPastDeadline(timeoutMs, end)) {
+  #|           await drainInFlight(rem());
+  #|         }
   #|         try { await srv.stop(true); } catch (_) {}
   #|       },
   #|     };
@@ -202,7 +279,6 @@ extern "js" fn js_start_http_server(
   #|     out.set(payloadBuf, header.length);
   #|     return out;
   #|   };
-  #|   const MAX_WS_PAYLOAD = 16 * 1024 * 1024;
   #|   const attachNodeWsSocket = (socket, head, onUpgrade) => {
   #|     let listeners = null;
   #|     const pendingEvents = [];
@@ -405,11 +481,19 @@ extern "js" fn js_start_http_server(
   #|         }
   #|       }
   #|     };
-  #|     trackPromise(onUpgrade(adapter));
+  #|     const wsEntry = {
+  #|       close: () => { try { adapter.close(1001, "server_shutdown"); } catch (_) {} },
+  #|       destroy: () => { try { if (!socket.destroyed) socket.destroy(); } catch (_) {} },
+  #|       done: null,
+  #|     };
+  #|     activeWs.add(wsEntry);
+  #|     const wsDone = Promise.resolve(onUpgrade(adapter)).catch(() => {});
+  #|     wsEntry.done = wsDone;
+  #|     wsDone.finally(() => { activeWs.delete(wsEntry); });
   #|     if (head && head.length > 0) { appendBuf(head); drainFrames(); }
   #|     socket.on("data", (chunk) => { appendBuf(chunk); drainFrames(); });
-  #|     socket.on("close", () => emitClose(1000, ""));
-  #|     socket.on("error", () => emitClose(1006, "socket_error"));
+  #|     socket.on("close", () => { activeWs.delete(wsEntry); emitClose(1000, ""); });
+  #|     socket.on("error", () => { activeWs.delete(wsEntry); emitClose(1006, "socket_error"); });
   #|   };
   #|
   #|   const server = http.createServer((nodeReq, nodeRes) => {
@@ -642,10 +726,15 @@ extern "js" fn js_start_http_server(
   #|   return {
   #|     port: actualPort,
   #|     close: async (timeoutMs) => {
+  #|       const end = timeoutMs > 0 ? Date.now() + timeoutMs : 0;
+  #|       const rem = makeDeadline(timeoutMs);
   #|       const serverClosed = new Promise((resolve) => {
   #|         server.close(() => resolve());
   #|       });
-  #|       await drainInFlight(timeoutMs);
+  #|       await closeActiveWs(rem());
+  #|       if (!isPastDeadline(timeoutMs, end)) {
+  #|         await drainInFlight(rem());
+  #|       }
   #|       if (typeof server.closeAllConnections === "function") {
   #|         server.closeAllConnections();
   #|       }
@@ -660,6 +749,7 @@ pub struct JsHttpServer {
   priv handle : JsServerHandle
   priv app : @core.App
   priv bound_port : Int32
+  priv shutdown_timeout_ms : Int32
   priv mut closed : Bool
   priv mut unregister_signals : () -> Unit
   priv stop_bg : () -> Unit
@@ -677,14 +767,18 @@ pub fn JsHttpServer::port(self : JsHttpServer) -> Int32 {
 /// closes remaining sockets, and invokes `app.stop_lifecycles()` in reverse order.
 pub async fn JsHttpServer::close(
   self : JsHttpServer,
-  shutdown_timeout_ms~ : Int32 = 5000,
+  shutdown_timeout_ms? : Int32,
 ) -> Unit {
   if self.closed {
     return
   }
   self.closed = true
   (self.unregister_signals)()
-  js_server_close(self.handle, shutdown_timeout_ms).wait()
+  let effective_timeout = match shutdown_timeout_ms {
+    Some(ms) => ms
+    None => self.shutdown_timeout_ms
+  }
+  js_server_close(self.handle, effective_timeout).wait()
   (self.stop_bg)()
   self.bg_done.wait() catch {
     _ => ()
@@ -699,8 +793,11 @@ pub(all) struct JsServeOptions {
   host : String
   port : Int32
   proxy : TrustProxyOptions
+  public_origin : String?
   install_signal_handlers : Bool
   shutdown_timeout_ms : Int32
+  idle_timeout_seconds : Int32
+  max_ws_message_bytes : Int64
 }
 
 ///|
@@ -708,10 +805,22 @@ pub fn JsServeOptions::JsServeOptions(
   host~ : String = "127.0.0.1",
   port~ : Int32 = 8080,
   proxy~ : TrustProxyOptions = TrustProxyOptions::TrustProxyOptions(),
+  public_origin? : String,
   install_signal_handlers~ : Bool = false,
   shutdown_timeout_ms~ : Int32 = 5000,
+  idle_timeout_seconds~ : Int32 = 255,
+  max_ws_message_bytes~ : Int64 = 16_777_216L,
 ) -> JsServeOptions {
-  { host, port, proxy, install_signal_handlers, shutdown_timeout_ms, }
+  {
+    host,
+    port,
+    proxy,
+    public_origin,
+    install_signal_handlers,
+    shutdown_timeout_ms,
+    idle_timeout_seconds,
+    max_ws_message_bytes,
+  }
 }
 
 ///|
@@ -734,9 +843,18 @@ pub async fn serve(
       bg_cond.broadcast()
     }
   }
+  let default_bg_err : ((String, Error) -> Unit)? = if app.has_background_error_handlers() {
+    None
+  } else {
+    Some((lname, err) => {
+      js_console_error(
+        "[ciallo-js] background lifecycle '\{lname}' failed: \{err}",
+      )
+    })
+  }
   let bg_done = @js_async.Promise::from_async(() => {
     @async.with_task_group(bg_group => {
-      app.spawn_lifecycle_tasks(bg_group)
+      app.spawn_lifecycle_tasks(bg_group, on_error?=default_bg_err)
       while !bg_stopped.val {
         bg_cond.wait()
       }
@@ -753,13 +871,25 @@ pub async fn serve(
       app.stop_lifecycles()
     })
   }
-  let handler = to_fetch_handler(app, env_mapper?, proxy=options.proxy)
-  let handle = js_start_http_server(options.host, options.port, handler).wait()
+  let handler = to_fetch_handler(
+    app,
+    env_mapper?,
+    proxy=options.proxy,
+    public_origin?=options.public_origin,
+  )
+  let handle = js_start_http_server(
+    options.host,
+    options.port,
+    options.idle_timeout_seconds,
+    options.max_ws_message_bytes.to_double(),
+    handler,
+  ).wait()
   let actual_port = js_server_port(handle)
   let srv : JsHttpServer = {
     handle,
     app,
     bound_port: actual_port,
+    shutdown_timeout_ms: options.shutdown_timeout_ms,
     closed: false,
     unregister_signals: () => (),
     stop_bg,

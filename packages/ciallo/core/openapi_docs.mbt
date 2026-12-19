@@ -26,10 +26,10 @@ pub fn OpenApiDocsOptions::OpenApiDocsOptions(
 /// CapabilityBundle that mounts `GET <spec_path>` (OpenAPI 3.1 JSON) and `GET <docs_path>`
 /// (Scalar interactive UI), both hidden from the generated OpenAPI specification.
 ///
-/// The OpenAPI document is lazily generated and cached per `App` instance on the first request
-/// to `<spec_path>` from the frozen `App`, so `OpenApiDocsBundle` can be registered before or
-/// after business routes and `app.mount(...)` sub-apps without missing any operations or
-/// leaking cached documents across apps.
+/// The OpenAPI document is pre-built, validated, and cached on each `App` during `App::freeze()`
+/// (failing fast on duplicate `operationId` or invalid patterns without holding strong reference
+/// cycles in bundle closures), so `OpenApiDocsBundle` can be registered before or after business
+/// routes and `app.mount(...)` sub-apps without missing any operations or leaking cached documents.
 pub struct OpenApiDocsBundle {
   priv options : OpenApiDocsOptions
   priv name : String
@@ -117,8 +117,9 @@ pub impl CapabilityBundle for OpenApiDocsBundle with fn install(self, app) -> Un
   let spec_path = validate_static_docs_path("spec_path", self.options.spec_path)
   let docs_path = validate_static_docs_path("docs_path", self.options.docs_path)
   let info = self.options.info
-  let cached_specs : Array[(App, Bytes)] = []
-  let cached_html : Array[(String, Bytes)] = []
+  let spec_cache_key = "openapi_spec:\{alloc_hook_id()}:\{spec_path}"
+  let html_cache_prefix = "openapi_html:\{alloc_hook_id()}:"
+  app.register_openapi_spec(spec_cache_key, info)
   let effective_title = match self.options.title {
     Some(t) => t
     None => info.title
@@ -128,14 +129,7 @@ pub impl CapabilityBundle for OpenApiDocsBundle with fn install(self, app) -> Un
 
   ignore(
     app.get(spec_path, options=hidden_opts, ctx => {
-      let mut found : Bytes? = None
-      for pair in cached_specs {
-        if physical_equal(pair.0, ctx.app) {
-          found = Some(pair.1)
-          break
-        }
-      }
-      let body_bytes = match found {
+      let body_bytes = match ctx.app.get_cached_openapi_spec(spec_cache_key) {
         Some(cached) => cached
         None => {
           let doc = ctx.app.openapi_document(info) catch {
@@ -155,9 +149,7 @@ pub impl CapabilityBundle for OpenApiDocsBundle with fn install(self, app) -> Un
                 loc=None,
               )
           }
-          let encoded = @utf8.encode(doc.to_json().stringify())
-          cached_specs.push((ctx.app, encoded))
-          encoded
+          @utf8.encode(doc.to_json().stringify())
         }
       }
       let headers = @http.Headers::Headers()
@@ -182,16 +174,9 @@ pub impl CapabilityBundle for OpenApiDocsBundle with fn install(self, app) -> Un
       } else {
         join_prefix(full_prefix, spec_path)
       }
-      let mut found : Bytes? = None
-      for pair in cached_html {
-        if pair.0 == effective_spec_url {
-          found = Some(pair.1)
-          break
-        }
-      }
-      let html_bytes = match found {
-        Some(b) => b
-        None => {
+      let html_bytes = ctx.app.get_or_insert_openapi_html(
+        "\{html_cache_prefix}\{effective_spec_url}",
+        () => {
           let html = match script_url_opt {
             Some(script_url) =>
               @openapi.scalar_html(
@@ -205,11 +190,9 @@ pub impl CapabilityBundle for OpenApiDocsBundle with fn install(self, app) -> Un
                 spec_url=effective_spec_url,
               )
           }
-          let encoded = @utf8.encode(html)
-          cached_html.push((effective_spec_url, encoded))
-          encoded
-        }
-      }
+          @utf8.encode(html)
+        },
+      )
       let headers = @http.Headers::Headers()
       headers.set("content-type", "text/html; charset=utf-8")
       @http.Response::Response(

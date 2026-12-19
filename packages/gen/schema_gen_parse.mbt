@@ -614,6 +614,10 @@ fn parse_schema_defs(
         }
         let schema_id = custom_id.unwrap_or(td.tycon)
         let description = extract_doc_description(td.doc)
+        let is_pub = match td.type_vis {
+          @syntax.Visibility::Pub(..) => true
+          _ => false
+        }
         match td.components {
           @syntax.TypeDesc::Record(fields~, ..) => {
             let rename_all = find_ciallo_serde_rename_all(
@@ -695,6 +699,7 @@ fn parse_schema_defs(
             }
             defs.push({
               name: td.tycon,
+              is_pub,
               type_params,
               kind: RecordStruct(fields=parsed_fields, has_custom_serde~),
               schema_id,
@@ -726,6 +731,7 @@ fn parse_schema_defs(
                 }
                 defs.push({
                   name: td.tycon,
+                  is_pub,
                   type_params,
                   kind: NewtypeStruct(
                     inner,
@@ -941,6 +947,7 @@ fn parse_schema_defs(
               }
               defs.push({
                 name: td.tycon,
+                is_pub,
                 type_params,
                 kind: TaggedEnum(
                   tag_field~,
@@ -953,6 +960,7 @@ fn parse_schema_defs(
             } else {
               defs.push({
                 name: td.tycon,
+                is_pub,
                 type_params,
                 kind: UnitEnum(variants=unit_variants, has_custom_serde~),
                 schema_id,

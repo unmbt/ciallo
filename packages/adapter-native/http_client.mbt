@@ -52,30 +52,125 @@ fn has_connection_close(headers : @http.Headers) -> Bool {
 }
 
 ///|
+fn remove_dot_segments(path : String) -> String {
+  let segments : Array[String] = []
+  let mut trailing_slash = path.has_suffix("/")
+  for part in path.split("/") {
+    let seg = part.to_owned()
+    if seg == "" || seg == "." {
+      if seg == "." {
+        trailing_slash = true
+      }
+    } else if seg == ".." {
+      if !segments.is_empty() {
+        ignore(segments.pop())
+      }
+      trailing_slash = true
+    } else {
+      segments.push(seg)
+      trailing_slash = false
+    }
+  }
+  if segments.is_empty() {
+    "/"
+  } else {
+    let joined = "/" + segments.join("/")
+    if trailing_slash {
+      "\{joined}/"
+    } else {
+      joined
+    }
+  }
+}
+
+///|
 fn resolve_redirect_url(current_url : String, location : String) -> String {
   let loc = location.trim().to_owned()
   let lower_loc = loc.to_lower()
   if lower_loc.has_prefix("http://") || lower_loc.has_prefix("https://") {
     return loc
   }
-  match current_url.find("://") {
+  // Reject explicit non-http(s) schemes (e.g. file://, javascript:, data:)
+  match loc.find(":") {
+    Some(colon) if colon > 0 => {
+      let slash = loc.find("/")
+      let qmark = loc.find("?")
+      let hash = loc.find("#")
+      let before_delim = match (slash, qmark, hash) {
+        (Some(s), _, _) if s < colon => false
+        (_, Some(q), _) if q < colon => false
+        (_, _, Some(h)) if h < colon => false
+        _ => true
+      }
+      if before_delim {
+        return loc
+      }
+    }
+    _ => ()
+  }
+  let base_no_frag = match current_url.find("#") {
+    Some(idx) => current_url[:idx].to_owned()
+    None => current_url
+  }
+  match base_no_frag.find("://") {
     Some(scheme_end) => {
+      let scheme = base_no_frag[:scheme_end].to_owned()
       let after_scheme = scheme_end + 3
-      let origin = match current_url[after_scheme:].find("/") {
-        Some(rel) => current_url[:after_scheme + rel].to_owned()
-        None =>
-          match current_url[after_scheme:].find("?") {
-            Some(rel) => current_url[:after_scheme + rel].to_owned()
-            None => current_url
-          }
+      let rest = base_no_frag[after_scheme:]
+      let slash = rest.find("/")
+      let qmark = rest.find("?")
+      let auth_end_rel : Int32? = match (slash, qmark) {
+        (Some(s), Some(q)) => Some(if s < q { s } else { q })
+        (Some(s), None) => Some(s)
+        (None, Some(q)) => Some(q)
+        (None, None) => None
+      }
+      let origin = match auth_end_rel {
+        Some(rel) => base_no_frag[:after_scheme + rel].to_owned()
+        None => base_no_frag
+      }
+      let base_path_and_q = match auth_end_rel {
+        Some(rel) => base_no_frag[after_scheme + rel:].to_owned()
+        None => "/"
+      }
+      let base_path = match base_path_and_q.find("?") {
+        Some(q) => if q == 0 { "/" } else { base_path_and_q[:q].to_owned() }
+        None => if base_path_and_q.is_empty() { "/" } else { base_path_and_q }
       }
       if loc.has_prefix("//") {
-        let scheme = current_url[:scheme_end].to_owned()
         "\{scheme}:\{loc}"
+      } else if loc.has_prefix("#") {
+        "\{base_no_frag}\{loc}"
+      } else if loc.has_prefix("?") {
+        "\{origin}\{base_path}\{loc}"
       } else if loc.has_prefix("/") {
-        "\{origin}\{loc}"
+        let (p_part, suffix) = match (loc.find("?"), loc.find("#")) {
+          (Some(q), Some(h)) => {
+            let cut = if q < h { q } else { h }
+            (loc[:cut].to_owned(), loc[cut:].to_owned())
+          }
+          (Some(q), None) => (loc[:q].to_owned(), loc[q:].to_owned())
+          (None, Some(h)) => (loc[:h].to_owned(), loc[h:].to_owned())
+          (None, None) => (loc, "")
+        }
+        "\{origin}\{remove_dot_segments(p_part)}\{suffix}"
       } else {
-        "\{origin}/\{loc}"
+        // Relative path against base_path directory (RFC 3986 §5.2.3)
+        let dir = match base_path.rev_find("/") {
+          Some(idx) => base_path[:idx + 1].to_owned()
+          None => "/"
+        }
+        let (p_part, suffix) = match (loc.find("?"), loc.find("#")) {
+          (Some(q), Some(h)) => {
+            let cut = if q < h { q } else { h }
+            (loc[:cut].to_owned(), loc[cut:].to_owned())
+          }
+          (Some(q), None) => (loc[:q].to_owned(), loc[q:].to_owned())
+          (None, Some(h)) => (loc[:h].to_owned(), loc[h:].to_owned())
+          (None, None) => (loc, "")
+        }
+        let merged = remove_dot_segments("\{dir}\{p_part}")
+        "\{origin}\{merged}\{suffix}"
       }
     }
     None => loc
@@ -656,6 +751,7 @@ async fn NativeHttpClient::execute(
   idle_read_timeout_ms~ : Int32? = None,
   max_response_bytes~ : Int64 = self.max_response_bytes,
   decompress~ : Bool = true,
+  on_redirect? : (Int32, String, String) -> @runtime.RedirectDecision,
 ) -> @http.Response raise @runtime.RuntimeError {
   let mut cur_meth = req.meth
   let mut cur_url = req.url.to_string()
@@ -704,41 +800,57 @@ async fn NativeHttpClient::execute(
       can_follow_body {
       match resp_headers.get("location") {
         Some(loc) if !loc.is_empty() => {
-          let small_redirect_body = match resp_headers.get("content-length") {
-            Some(cl) =>
-              match (Some(@string.parse_int64(cl.trim())) catch { _ => None }) {
-                Some(n) => n >= 0L && n <= 65_536L
-                None => false
-              }
-            None => bodyless
-          }
-          if keep_alive && small_redirect_body {
-            let drained = try {
-              conn.skip_response_body()
-              true
-            } catch {
-              _ => false
-            }
-            if drained {
-              conn_owned = false
-              self.release_conn(origin_key, conn)
-            }
-          }
           let next_url = resolve_redirect_url(cur_url, loc)
-          if extract_origin(cur_url) != extract_origin(next_url) {
-            cur_headers.remove("authorization")
-            cur_headers.remove("cookie")
+          let should_follow = match on_redirect {
+            Some(hook) =>
+              match hook(redirects_done + 1, cur_url, next_url) {
+                @runtime.RedirectDecision::Follow => true
+                @runtime.RedirectDecision::Stop => false
+                @runtime.RedirectDecision::Reject(reason) =>
+                  raise @runtime.RuntimeError::IoFailure(
+                    "HTTP redirect rejected at hop \{redirects_done + 1} to \{next_url}: \{reason}",
+                  )
+                @runtime.RedirectDecision::.. => false
+              }
+            None => true
           }
-          if switches_to_get {
-            cur_meth = @http.Method::Get
-            cur_bytes = b""
-            cur_stream = None
-            cur_headers.remove("content-type")
+          if should_follow {
+            let small_redirect_body = match resp_headers.get("content-length") {
+              Some(cl) =>
+                match
+                  (Some(@string.parse_int64(cl.trim())) catch { _ => None }) {
+                  Some(n) => n >= 0L && n <= 65_536L
+                  None => false
+                }
+              None => bodyless
+            }
+            if keep_alive && small_redirect_body {
+              let drained = try {
+                conn.skip_response_body()
+                true
+              } catch {
+                _ => false
+              }
+              if drained {
+                conn_owned = false
+                self.release_conn(origin_key, conn)
+              }
+            }
+            if extract_origin(cur_url) != extract_origin(next_url) {
+              cur_headers.remove("authorization")
+              cur_headers.remove("cookie")
+            }
+            if switches_to_get {
+              cur_meth = @http.Method::Get
+              cur_bytes = b""
+              cur_stream = None
+              cur_headers.remove("content-type")
+            }
+            cur_url = next_url
+            cur_headers = cur_headers.clone()
+            redirects_done += 1
+            continue
           }
-          cur_url = next_url
-          cur_headers = cur_headers.clone()
-          redirects_done += 1
-          continue
         }
         _ => ()
       }
@@ -908,6 +1020,7 @@ async fn NativeHttpClient::send_with_limit(
         idle_read_timeout_ms=options.idle_read_timeout_ms,
         max_response_bytes=effective_max_bytes,
         decompress=options.decompress,
+        on_redirect?=options.on_redirect,
       )
     }) catch {
       @runtime.RuntimeError::Unavailable(_) as e => raise e

@@ -155,9 +155,9 @@ fn apply_sparse_field_mask_parsed(
   resp : @http.Response,
   response_schema : @schema.SchemaNode?,
   mask : @schema.FieldMask,
-) -> @http.Response {
+) -> (@http.Response, Bool) {
   if mask.is_empty() {
-    return resp
+    return (resp, false)
   }
   match response_schema {
     Some(schema) =>
@@ -166,13 +166,16 @@ fn apply_sparse_field_mask_parsed(
           match (Some(@json.parse(raw)) catch { _ => None }) {
             Some(parsed) => {
               let projected = @schema.project_json(parsed, schema, mask)
-              {
-                ..resp,
-                body: @http.Body::Text(projected.stringify()),
-                normalized: true,
-              }
+              (
+                {
+                  ..resp,
+                  body: @http.Body::Text(projected.stringify()),
+                  normalized: true,
+                },
+                true,
+              )
             }
-            None => resp
+            None => (resp, false)
           }
         @http.Body::Bytes(b) =>
           match (Some(@utf8.decode(b)) catch { _ => None }) {
@@ -180,19 +183,22 @@ fn apply_sparse_field_mask_parsed(
               match (Some(@json.parse(raw)) catch { _ => None }) {
                 Some(parsed) => {
                   let projected = @schema.project_json(parsed, schema, mask)
-                  {
-                    ..resp,
-                    body: @http.Body::Text(projected.stringify()),
-                    normalized: true,
-                  }
+                  (
+                    {
+                      ..resp,
+                      body: @http.Body::Text(projected.stringify()),
+                      normalized: true,
+                    },
+                    true,
+                  )
                 }
-                None => resp
+                None => (resp, false)
               }
-            None => resp
+            None => (resp, false)
           }
-        _ => resp
+        _ => (resp, false)
       }
-    None => resp
+    None => (resp, false)
   }
 }
 
@@ -276,6 +282,45 @@ async fn App::fetch_mounted(
 }
 
 ///|
+fn App::probe_route_match(
+  self : App,
+  meth : @http.Method,
+  path : String,
+) -> (Bool, Array[@http.Method]) {
+  let router = match self.compiled_router {
+    Some(r) => r
+    None => return (false, [])
+  }
+  let direct_match = try router.match_route(meth, path) catch {
+    _ => None
+  } noraise {
+    v => v
+  }
+  if direct_match is Some(_) {
+    return (true, [])
+  }
+  let allowed = router.allowed_methods(path)
+  for cm in self.compiled_mounts {
+    if path_matches_prefix(path, cm.prefix) {
+      let stripped = strip_mount_prefix(path, cm.prefix)
+      let (child_matched, child_allowed) = cm.child.probe_route_match(
+        meth, stripped,
+      )
+      if child_matched {
+        return (true, [])
+      }
+      for m in child_allowed {
+        if !allowed.contains(m) {
+          allowed.push(m)
+        }
+      }
+      break
+    }
+  }
+  (false, allowed)
+}
+
+///|
 async fn App::fetch_internal(
   self : App,
   req : @http.Request,
@@ -287,8 +332,14 @@ async fn App::fetch_internal(
   is_mounted_child~ : Bool,
   mount_prefix~ : String,
 ) -> (@http.Response, Bool, () -> Unit) {
+  let mut freeze_err : Error? = None
   if !self.frozen {
-    ignore(self.freeze())
+    ignore(self.freeze()) catch {
+      err =>
+        freeze_err = Some(
+          HttpError::InternalError("App freeze failed: \{Repr(err)}", loc=None),
+        )
+    }
   }
   let router = match self.compiled_router {
     Some(r) => r
@@ -341,7 +392,7 @@ async fn App::fetch_internal(
   let mut route_stage_mask : UInt32 = 0U
 
   let mut response_opt : @http.Response? = None
-  let mut failed_err : Error? = None
+  let mut failed_err : Error? = freeze_err
   let mut early_returned = false
 
   let cancel_if_stream = (b : @http.Body, reason : String) => {
@@ -352,7 +403,7 @@ async fn App::fetch_internal(
   }
 
   // --- Stage 1: Request (Root App global only, before routing) ---
-  if self.has_request_hooks || trace_active {
+  if failed_err is None && (self.has_request_hooks || trace_active) {
     let s1 = if trace_active { clock.now_micros() } else { 0L }
     if self.has_request_hooks {
       try {
@@ -430,47 +481,64 @@ async fn App::fetch_internal(
           }
           None => {
             let allowed = router.allowed_methods(req.url.path)
-            if !allowed.is_empty() {
-              if req.meth == @http.Method::Options {
-                trace_active = !trace_listeners.is_empty()
-                let h = @http.Headers::Headers()
-                h.set("allow", allowed.map(m => m.as_str()).join(", "))
-                response_opt = Some(
-                  @http.Response::empty(status=204, headers=h),
-                )
-                early_returned = true
-              } else {
-                trace_active = !trace_listeners.is_empty()
-                failed_err = Some(
-                  HttpError::MethodNotAllowed(allowed, loc=None),
-                )
-              }
-            } else {
-              let mut matched_mount : CompiledMount? = None
-              for cm in self.compiled_mounts {
-                if path_matches_prefix(req.url.path, cm.prefix) {
+            let mut matched_mount : CompiledMount? = None
+            for cm in self.compiled_mounts {
+              if path_matches_prefix(req.url.path, cm.prefix) {
+                if allowed.is_empty() {
                   matched_mount = Some(cm)
-                  break
+                } else {
+                  let stripped = strip_mount_prefix(req.url.path, cm.prefix)
+                  let (child_matched, child_allowed) = cm.child.probe_route_match(
+                    req.meth,
+                    stripped,
+                  )
+                  if child_matched {
+                    matched_mount = Some(cm)
+                  } else {
+                    for m in child_allowed {
+                      if !allowed.contains(m) {
+                        allowed.push(m)
+                      }
+                    }
+                  }
                 }
+                break
               }
-              match matched_mount {
-                Some(cm) => {
-                  let plan = cm.plan
-                  matched_plan = Some(plan)
-                  matched_pattern = Some("\{cm.prefix}/*")
-                  route_stage_mask = plan.stage_mask
-                  ctx.matched_plan = Some(plan)
-                  ctx.matched_route_pattern = Some("\{cm.prefix}/*")
-                  ctx.params = None
-                  map_hooks = plan.map_response_hooks
-                  after_resp_hooks = plan.after_response_hooks
-                  error_mappers = plan.error_mappers
-                  trace_listeners = plan.trace_listeners
-                  route_resp_schema = plan.options.response_schema
-                  route_resp_compiled = plan.response_compiled
-                  trace_active = (route_stage_mask & STAGE_TRACE) != 0U
-                }
-                None =>
+            }
+            match matched_mount {
+              Some(cm) => {
+                let plan = cm.plan
+                matched_plan = Some(plan)
+                matched_pattern = Some("\{cm.prefix}/*")
+                route_stage_mask = plan.stage_mask
+                ctx.matched_plan = Some(plan)
+                ctx.matched_route_pattern = Some("\{cm.prefix}/*")
+                ctx.params = None
+                map_hooks = plan.map_response_hooks
+                after_resp_hooks = plan.after_response_hooks
+                error_mappers = plan.error_mappers
+                trace_listeners = plan.trace_listeners
+                route_resp_schema = plan.options.response_schema
+                route_resp_compiled = plan.response_compiled
+                trace_active = (route_stage_mask & STAGE_TRACE) != 0U
+              }
+              None =>
+                if !allowed.is_empty() {
+                  if req.meth == @http.Method::Options {
+                    trace_active = !trace_listeners.is_empty()
+                    let h = @http.Headers::Headers()
+                    h.set("allow", allowed.map(m => m.as_str()).join(", "))
+                    response_opt = Some(
+                      @http.Response::empty(status=204, headers=h),
+                    )
+                    early_returned = true
+                  } else {
+                    trace_active = !trace_listeners.is_empty()
+                    failed_err = Some(
+                      HttpError::MethodNotAllowed(allowed, loc=None),
+                    )
+                  }
+                } else {
                   match self.compiled_fallback {
                     Some(plan) => {
                       matched_plan = Some(plan)
@@ -497,7 +565,7 @@ async fn App::fetch_internal(
                       )
                     }
                   }
-              }
+                }
             }
           }
         }
@@ -726,6 +794,7 @@ async fn App::fetch_internal(
     )
   }
   if failed_err is None {
+    let mut projected_in_stage7 = false
     if (route_stage_mask & STAGE_SPARSE_FIELDS) != 0U {
       match ctx.cold {
         Some({ parsed_field_mask: Some(parsed_mask), ast_projected_body, .. }) => {
@@ -735,15 +804,17 @@ async fn App::fetch_internal(
             _ => false
           }
           if !already_projected {
-            response = apply_sparse_field_mask_parsed(
+            let (next_resp, did_project) = apply_sparse_field_mask_parsed(
               response, route_resp_schema, parsed_mask,
             )
+            response = next_resp
+            projected_in_stage7 = did_project
           }
         }
         _ => ()
       }
     }
-    if (route_stage_mask & STAGE_RESP_SCHEMA) != 0U {
+    if (route_stage_mask & STAGE_RESP_SCHEMA) != 0U && !projected_in_stage7 {
       let ast_norm = match ctx.cold {
         Some(c) => c.ast_normalized_body
         None => None

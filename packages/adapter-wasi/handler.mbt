@@ -114,7 +114,11 @@ pub async fn handle_incoming_request(
   req : WasiIncomingRequest,
   env~ : @runtime.Env = @runtime.Env::Env(),
 ) -> WasiOutgoingResponse raise WasiErrorCode {
-  ignore(app.freeze())
+  ignore(
+    app.freeze() catch {
+      err => raise WasiErrorCode::InternalError("\{Repr(err)}")
+    },
+  )
   let web_req = wasi_request_to_webstd(req)
   let exec_ctx = @runtime.ExecutionContext::ExecutionContext()
   let resp = app.fetch(web_req, env~, exec_ctx~) catch {
@@ -142,7 +146,9 @@ pub fn WasiIncomingHandler::WasiIncomingHandler(
   app : @core.App,
   env~ : @runtime.Env = @runtime.Env::Env(),
 ) -> WasiIncomingHandler {
-  ignore(app.freeze())
+  ignore(app.freeze()) catch {
+    _ => ()
+  }
   { app, env, }
 }
 

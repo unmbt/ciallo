@@ -8,6 +8,7 @@ description: Use when deploying an unmbt/ciallo App (including MCP Streamable HT
 Pure `js` (`-all+js`) adapter with `FixedArray`/`Bytes` FFI (zero `[0020]` warnings), multi-value `Set-Cookie` append, `ReadableStream` backpressure streaming, `ctx.waitUntil` passthrough, and built-in Node.js / Bun HTTP + SSE server (`serve`).
 
 ## Node.js 18+ & Bun 1.x Entrypoint Pattern (Zero Glue JS)
+> **Node Version Boundary**: `unmbt/ciallo-js` runtime (`serve()` / `to_fetch_handler()`) supports **Node.js 18+** and **Bun 1.x** (plus Cloudflare Workers / Deno). Development CLI tooling (`@unmbt/ciallo-cli` in `js/` and `node:sqlite`) requires **Node.js >= 22.5.0**. Note: WebSocket raw `ping`/`pong` control frames are supported on Node.js and Bun; Cloudflare Workers' standard `WebSocket` API does not expose raw ping/pong frames (no-op).
 In your executable package `moon.pkg`:
 ```moonbit nocheck
 supported_targets = "-all+js"

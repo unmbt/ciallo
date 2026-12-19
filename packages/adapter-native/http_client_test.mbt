@@ -362,6 +362,16 @@ async test "native_http_client send_with_options: streaming upload/download, bou
       )
     })
     .get("/redir", _ctx => @http.Response::redirect("/download", status=302))
+    .get("/api/v1/items", _ctx => @http.Response::redirect("next", status=302))
+    .get("/api/v1/next", ctx => {
+      let page = ctx.query("page").unwrap_or("")
+      if page.is_empty() {
+        @http.Response::redirect("?page=2", status=302)
+      } else {
+        @http.Response::text("page:\{page}")
+      }
+    })
+    .get("/loop", _ctx => @http.Response::redirect("/loop", status=302))
 
   let ready_port : Ref[Int32] = { val: 0, }
   let ready_cond = @async.Cond::Cond()
@@ -507,6 +517,96 @@ async test "native_http_client send_with_options: streaming upload/download, bou
       @runtime.HttpSendOptions::HttpSendOptions(follow_redirects=false),
     )
     assert_eq(no_redir.status, 302)
+
+    // 7. R5 TASK-13: on_redirect Follow, Stop, and Reject
+    let seen_hops : Array[String] = []
+    let followed = @runtime.HttpClient::send_with_options(
+      client,
+      @http.Request::Request(meth=@http.Method::Get, url="\{base}/redir"),
+      @runtime.HttpSendOptions::HttpSendOptions(follow_redirects=true, on_redirect=(
+        hop,
+        _cur,
+        target,
+      ) => {
+        seen_hops.push("\{hop}:\{target}")
+        @runtime.RedirectDecision::Follow
+      }),
+    )
+    assert_eq(followed.status, 200)
+    assert_eq(seen_hops.length(), 1)
+
+    let stopped = @runtime.HttpClient::send_with_options(
+      client,
+      @http.Request::Request(meth=@http.Method::Get, url="\{base}/redir"),
+      @runtime.HttpSendOptions::HttpSendOptions(follow_redirects=true, on_redirect=(
+        _hop,
+        _cur,
+        _target,
+      ) => @runtime.RedirectDecision::Stop),
+    )
+    assert_eq(stopped.status, 302)
+
+    let rejected = try {
+      ignore(
+        @runtime.HttpClient::send_with_options(
+          client,
+          @http.Request::Request(meth=@http.Method::Get, url="\{base}/redir"),
+          @runtime.HttpSendOptions::HttpSendOptions(follow_redirects=true, on_redirect=(
+            _hop,
+            _cur,
+            _target,
+          ) => @runtime.RedirectDecision::Reject("blocked_ssrf_target")),
+        ),
+      )
+      false
+    } catch {
+      @runtime.RuntimeError::IoFailure(msg) =>
+        msg.contains("blocked_ssrf_target")
+      _ => false
+    }
+    assert_true(rejected)
+
+    // 8. Relative path (`next`) and query-only (`?page=2`) redirect resolution
+    let rel_hops : Array[String] = []
+    let rel_resp = @runtime.HttpClient::send_with_options(
+      client,
+      @http.Request::Request(meth=@http.Method::Get, url="\{base}/api/v1/items"),
+      @runtime.HttpSendOptions::HttpSendOptions(follow_redirects=true, on_redirect=(
+        hop,
+        _cur,
+        target,
+      ) => {
+        rel_hops.push("\{hop}:\{target}")
+        @runtime.RedirectDecision::Follow
+      }),
+    )
+    assert_eq(rel_resp.status, 200)
+    assert_eq(rel_resp.body.read_all_text(), "page:2")
+    assert_eq(rel_hops.length(), 2)
+    assert_true(rel_hops[0].has_suffix("/api/v1/next"))
+    assert_true(rel_hops[1].has_suffix("/api/v1/next?page=2"))
+
+    // 9. Exceeding max_redirects terminates at 302 without looping forever
+    let capped_client = @ciallo_native.native_http_client(
+      timeout_ms=5000,
+      max_redirects=2,
+    )
+    defer capped_client.close()
+    let loop_hops : Ref[Int32] = { val: 0, }
+    let loop_resp = @runtime.HttpClient::send_with_options(
+      capped_client,
+      @http.Request::Request(meth=@http.Method::Get, url="\{base}/loop"),
+      @runtime.HttpSendOptions::HttpSendOptions(follow_redirects=true, on_redirect=(
+        _hop,
+        _cur,
+        _target,
+      ) => {
+        loop_hops.val = loop_hops.val + 1
+        @runtime.RedirectDecision::Follow
+      }),
+    )
+    assert_eq(loop_resp.status, 302)
+    assert_eq(loop_hops.val, 2)
 
     server_task.cancel()
   })

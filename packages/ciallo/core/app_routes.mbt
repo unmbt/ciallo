@@ -167,6 +167,9 @@ pub fn App::mount(
       self.health_checks.push(hc)
     }
   }
+  for h in child.background_error_handlers {
+    self.background_error_handlers.push(h)
+  }
   self
 }
 

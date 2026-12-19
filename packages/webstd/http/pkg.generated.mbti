@@ -23,6 +23,14 @@ pub fn status_reason(Int32) -> String
 // Errors
 #non_exhaustive
 #derive(Eq, @debug.Debug)
+pub(all) suberror CookieError {
+  InvalidName(String)
+  InvalidPrefix(name~ : String, reason~ : String)
+  ForbiddenChars(field~ : String)
+}
+
+#non_exhaustive
+#derive(Eq, @debug.Debug)
 pub(all) suberror HeaderError {
   InvalidHeaderName(String)
   InvalidHeaderValue(String)
@@ -91,6 +99,8 @@ pub(all) struct Cookie {
 pub fn Cookie::Cookie(String, String, options? : CookieOptions) -> Self
 pub fn Cookie::parse_set_cookie(StringView) -> Self?
 pub fn Cookie::to_set_cookie_header(Self) -> String
+pub fn Cookie::to_set_cookie_header_checked(Self) -> String raise CookieError
+pub fn Cookie::validate(Self) -> Unit raise CookieError
 
 #derive(Eq, @debug.Debug)
 pub(all) struct CookieOptions {

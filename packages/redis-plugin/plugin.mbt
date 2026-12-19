@@ -55,6 +55,11 @@ fn map_redis_to_runtime_err(err : @codec.DataError) -> @runtime.RuntimeError {
 }
 
 ///|
+pub impl @runtime.KvStore for RedisKvStore with fn supports_atomic_cas(_self) -> Bool {
+  true
+}
+
+///|
 pub impl @runtime.KvStore for RedisKvStore with fn get(self, key) -> String? raise @runtime.RuntimeError {
   self.client.get(self.scoped_key(key)) catch {
     err => raise map_redis_to_runtime_err(err)

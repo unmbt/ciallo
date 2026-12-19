@@ -129,8 +129,38 @@ members = [
       "unmbt/ciallo",
       "unmbt/ciallo-native",
       "unmbt/ciallo-js",
-      "unmbt/ciallo-gen",
       "unmbt/ciallo-testing"
+    ],
+    [
+      "unmbt/ciallo-data",
+      "unmbt/ciallo-orm",
+      "unmbt/ciallo-migrate",
+      "unmbt/ciallo-driver-d1",
+      "unmbt/ciallo-driver-pg",
+      "unmbt/ciallo-driver-mysql",
+      "unmbt/ciallo-driver-sqlite",
+      "unmbt/ciallo-redis",
+      "unmbt/ciallo-redis-plugin"
+    ],
+    [
+      "unmbt/ciallo-config",
+      "unmbt/ciallo-problem",
+      "unmbt/ciallo-log",
+      "unmbt/ciallo-security",
+      "unmbt/ciallo-resilience",
+      "unmbt/ciallo-actuator",
+      "unmbt/ciallo-otel",
+      "unmbt/ciallo-queue",
+      "unmbt/ciallo-queue-redis",
+      "unmbt/ciallo-queue-outbox",
+      "unmbt/ciallo-static",
+      "unmbt/ciallo-blob",
+      "unmbt/ciallo-compress"
+    ],
+    [
+      "unmbt/ciallo-ssr",
+      "unmbt/ciallo-ssr-rabbita",
+      "unmbt/ciallo-ssr-qjs"
     ]
   ],
   "privatePackages": {
@@ -159,7 +189,7 @@ members = [
 }
 ```
 
-> **版本策略说明**：默认分支确认为 `master`。`unmbt/webstd` 不加入 `linked` 组，保持独立的社区底层标准版本线；`unmbt/ciallo`、官方适配器（`ciallo-native`/`ciallo-js`）以及配套构建/测试套件（`ciallo-gen`/`ciallo-testing`）加入 `linked` 组，确保契约升级与生成/测试工具同频演进、无改动模块不强行空发；`examples/*` 因声明 `private = true` 被 `privatePackages` 自动排除于发版之外（禁止对 `examples/*` 手工裸跑 `moon publish`）。
+> **版本策略说明**：默认分支确认为 `master`。`.changeset/config.json` 按 4 个无环分组联动发布（Web 核心与适配器/测试组、数据闭环组含 `driver-mysql`、企业级微包组含 `ciallo-blob`、SSR 组）；`unmbt/webstd`、`unmbt/ciallo-id`、`unmbt/ciallo-gen`、`unmbt/ciallo-mcp` 与 `unmbt/ciallo-wasi` 保持独立版本线以避免跨层耦合循环或无谓版本连带；`examples/*` 因声明 `private = true` 被 `privatePackages` 自动排除于发版之外（禁止对 `examples/*` 手工裸跑 `moon publish`）。
 
 ### 2.3 各模块 `moon.mod` 基线（三级依赖治理：Tier 0/1 零外部运行时依赖）
 
@@ -188,7 +218,8 @@ members = [
   supported_targets = "+native+js+wasm+wasm-gc"
 
   import {
-    "unmbt/webstd@0.1.0",
+    "unmbt/webstd@0.3.0",
+    "unmbt/ciallo-id@0.4.0",
   }
   ```
 * **`packages/adapter-native/moon.mod`（Native 服务器适配器 · Tier 1，纯 `native` 支持 `core/async/signal`）**：
@@ -1480,7 +1511,7 @@ pub fn App::App(
   clock? : &@runtime.Clock,
 ) -> App { ... }
 
-declare pub fn App::freeze(self : App) -> App
+declare pub fn App::freeze(self : App) -> App raise AppBuildError
 
 /// 阶段 1 Request 位于路由匹配之前，严格限定为根应用全局级（无 scope 参数，类型级消除子路由组误用）
 declare pub fn App::on_request(self : App, hook : EarlyHook) -> App raise AppBuildError

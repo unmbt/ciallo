@@ -254,6 +254,52 @@ pub async fn Context::json(self : Context, max_bytes? : Int64) -> Json {
 }
 
 ///|
+/// Parses an optional JSON request body. Returns `None` when the request body is empty
+/// (without requiring `Content-Type: application/json`), or validates Content-Type & parses JSON when non-empty.
+pub async fn Context::json_opt(self : Context, max_bytes? : Int64) -> Json? {
+  match self.body_state {
+    Buffered(data, Some(parsed)) => {
+      let limit = self.effective_max_body_bytes(max_bytes)
+      if data.length().to_int64() > limit {
+        raise HttpError::PayloadTooLarge(limit, loc=None)
+      }
+      return Some(parsed)
+    }
+    _ => ()
+  }
+  let raw_bytes = self.bytes(max_bytes?)
+  if raw_bytes.is_empty() {
+    return None
+  }
+  match self.req.headers.get("content-type") {
+    Some(ct) =>
+      if !is_json_content_type(ct) {
+        raise HttpError::UnsupportedMediaType(
+          "expected application/json Content-Type, got '\{ct}'",
+          loc=None,
+        )
+      }
+    None =>
+      raise HttpError::UnsupportedMediaType(
+        "missing Content-Type header (expected application/json)",
+        loc=None,
+      )
+  }
+  let raw_text = @utf8.decode(raw_bytes) catch {
+    _ =>
+      raise HttpError::BadRequest("request body is not valid UTF-8", loc=None)
+  }
+  if raw_text.trim().is_empty() {
+    return None
+  }
+  let parsed = @json.parse(raw_text) catch {
+    err => raise HttpError::BadRequest("malformed JSON body: \{err}", loc=None)
+  }
+  self.body_state = Buffered(raw_bytes, Some(parsed))
+  Some(parsed)
+}
+
+///|
 /// Opens an incremental streaming `MultipartReader` over the request body without
 /// buffering the entire upload into memory. Requires `Content-Type: multipart/form-data`.
 pub fn Context::multipart_reader(
@@ -511,4 +557,31 @@ pub async fn[T : FromJson + @schema.Schema] Context::json_as(
     }
   }
   self.decode_json(raw)
+}
+
+///|
+/// Parses and schema-validates an optional JSON request body into `T?`.
+/// Returns `None` when the request body is empty; raises `415`/`400`/`422` for invalid non-empty bodies.
+pub async fn[T : FromJson + @schema.Schema] Context::json_as_opt(
+  self : Context,
+  max_bytes? : Int64,
+) -> T? {
+  match self.cold {
+    Some({ cached_coerced_body: Some(cached), .. }) =>
+      return Some(self.decode_json(cached))
+    _ => ()
+  }
+  match self.json_opt(max_bytes?) {
+    None => None
+    Some(parsed) => {
+      let target_schema = @schema.Schema::schema_node((None : T?))
+      let compiled = @schema.CompiledSchema::compile_cached(target_schema)
+      let issues = compiled.validate(parsed)
+      if !issues.is_empty() {
+        raise HttpError::UnprocessableEntity(issues, loc=None)
+      }
+      self.cold_mut().cached_coerced_body = Some(parsed)
+      Some(self.decode_json(parsed))
+    }
+  }
 }

@@ -59,6 +59,14 @@ async fn write_or_check_result(
 }
 
 ///|
+async fn[T] cli_fail(msg : String) -> T {
+  @stdio.stderr.write(@utf8.encode("error: \{msg}\n")) catch {
+    _ => println("error: \{msg}")
+  }
+  @env.exit(1)
+}
+
+///|
 async fn write_or_check(
   out_path : String,
   generated : String,
@@ -66,7 +74,7 @@ async fn write_or_check(
 ) -> Unit {
   match write_or_check_result(out_path, generated, check_only) {
     Ok(_) => ()
-    Err(msg) => abort(msg)
+    Err(msg) => cli_fail(msg)
   }
 }
 
@@ -98,11 +106,15 @@ async fn run_migrate_embed(
 }
 
 ///|
-fn parse_dialect_arg(raw : String) -> @dialect.DialectKind {
-  match raw {
-    "sqlite" | "d1" => @dialect.DialectKind::Sqlite
-    "mysql" => @dialect.DialectKind::MySql
-    _ => @dialect.DialectKind::Postgres
+fn parse_dialect_arg(raw : String) -> Result[@dialect.DialectKind, String] {
+  match raw.trim().to_lower() {
+    "pg" | "postgres" | "postgresql" => Ok(@dialect.DialectKind::Postgres)
+    "sqlite" | "d1" => Ok(@dialect.DialectKind::Sqlite)
+    "mysql" => Ok(@dialect.DialectKind::MySql)
+    other =>
+      Err(
+        "ciallo-gen migrate diff: unknown --dialect '\{other}' (expected pg, postgres, postgresql, sqlite, d1, or mysql)",
+      )
   }
 }
 
@@ -156,13 +168,13 @@ async fn verify_offline_ledger(dir_path : String, state_path : String) -> Int32 
   }
   let raw_ledger = @fs.read_text(state_path) catch {
     _ =>
-      abort(
+      cli_fail(
         "ciallo-gen migrate verify-offline failed: cannot read ledger '\{state_path}'",
       )
   }
   let parsed = @json.parse(raw_ledger) catch {
     err =>
-      abort(
+      cli_fail(
         "ciallo-gen migrate verify-offline failed: invalid JSON in '\{state_path}': \{err}",
       )
   }
@@ -185,13 +197,13 @@ async fn verify_offline_ledger(dir_path : String, state_path : String) -> Int32 
                   Some(file) => {
                     let actual = file.checksum()
                     if actual != expected {
-                      abort(
+                      cli_fail(
                         "ciallo-gen migrate verify-offline failed: ChecksumDrift(version=\"\{ver}\", expected=\"\{expected}\", actual=\"\{actual}\")",
                       )
                     }
                   }
                   None =>
-                    abort(
+                    cli_fail(
                       "ciallo-gen migrate verify-offline failed: recorded migration version '\{ver}' missing from '\{dir_path}'",
                     )
                 }
@@ -202,7 +214,7 @@ async fn verify_offline_ledger(dir_path : String, state_path : String) -> Int32 
         _ => ()
       }
     _ =>
-      abort(
+      cli_fail(
         "ciallo-gen migrate verify-offline failed: expected JSON object in '\{state_path}'",
       )
   }
@@ -210,7 +222,17 @@ async fn verify_offline_ledger(dir_path : String, state_path : String) -> Int32 
 }
 
 ///|
-/// Reads either a single `.mbt` file or all `.mbt` files in a package directory.
+fn is_ignored_mbt_input(name : String) -> Bool {
+  name.has_suffix("_test.mbt") ||
+  name.has_suffix("_wbtest.mbt") ||
+  name.has_suffix(".gen.mbt") ||
+  name.has_suffix(".schema.gen.mbt") ||
+  name.has_suffix(".orm_gen.mbt") ||
+  name.has_suffix(".wire_gen.mbt")
+}
+
+///|
+/// Reads either a single `.mbt` file or all non-test, non-generated `.mbt` files in a package directory.
 async fn read_mbt_input_files(path : String) -> Array[(String, String)] {
   if path.has_suffix(".mbt") {
     return [(path, @fs.read_text(path))]
@@ -218,7 +240,7 @@ async fn read_mbt_input_files(path : String) -> Array[(String, String)] {
   let entries = @fs.readdir(path, sort=true)
   let files : Array[(String, String)] = []
   for name in entries {
-    if name.has_suffix(".mbt") {
+    if name.has_suffix(".mbt") && !is_ignored_mbt_input(name) {
       let full = "\{path}/\{name}"
       let content = @fs.read_text(full)
       files.push((name, content))
@@ -545,11 +567,16 @@ fn parse_migrate_cli(argv : Array[String]) -> Result[GenCliAction, String] {
               "ciallo-gen migrate diff requires --schema <models.mbt|pkgDir> and -o <up.sql>",
             )
           }
+          let dialect_str = ctx.string("dialect").unwrap_or("pg")
+          match parse_dialect_arg(dialect_str) {
+            Err(msg) => return Err(msg)
+            Ok(_) => ()
+          }
           Ok(
             GenCliAction::MigrateDiff(
               prev_path=ctx.string("prev").unwrap_or(""),
               schema_path~,
-              dialect_str=ctx.string("dialect").unwrap_or("pg"),
+              dialect_str~,
               out_path~,
               down_path=ctx.string("down").unwrap_or(""),
               snapshot_out=ctx.string("snapshotOut").unwrap_or(""),
@@ -744,7 +771,7 @@ async fn main {
   }
   let action = match parse_gen_cli(user_argv) {
     Ok(a) => a
-    Err(msg) => abort(msg)
+    Err(msg) => cli_fail(msg)
   }
   match action {
     PrintText(text) => println(text)
@@ -760,12 +787,12 @@ async fn main {
       let generated = if input_path.has_suffix(".mbt") {
         let src = @fs.read_text(input_path)
         @ciallo_gen.generate_schema_source(src, file_name=input_path) catch {
-          err => abort("ciallo-gen schema error: \{Repr(err)}")
+          err => cli_fail("ciallo-gen schema error: \{Repr(err)}")
         }
       } else {
         let files = read_mbt_input_files(input_path)
         @ciallo_gen.generate_schema_sources(files) catch {
-          err => abort("ciallo-gen schema error: \{Repr(err)}")
+          err => cli_fail("ciallo-gen schema error: \{Repr(err)}")
         }
       }
       write_or_check(out_path, generated, check_only)
@@ -775,11 +802,11 @@ async fn main {
       let parsed = @json.parse(raw)
       let generated = if target == "mbt" {
         @ciallo_gen.generate_eden_mbt(parsed) catch {
-          err => abort("ciallo-gen eden error: \{Repr(err)}")
+          err => cli_fail("ciallo-gen eden error: \{Repr(err)}")
         }
       } else {
         @ciallo_gen.generate_eden_ts(parsed, with_runtime~) catch {
-          err => abort("ciallo-gen eden error: \{Repr(err)}")
+          err => cli_fail("ciallo-gen eden error: \{Repr(err)}")
         }
       }
       write_or_check(out_path, generated, check_only)
@@ -794,28 +821,20 @@ async fn main {
       let generated = if input_path.has_suffix(".mbt") {
         let src = @fs.read_text(input_path)
         @ciallo_gen.generate_orm_source(src, file_name=input_path) catch {
-          err => abort("ciallo-gen orm error: \{Repr(err)}")
+          err => cli_fail("ciallo-gen orm error: \{Repr(err)}")
         }
       } else {
         let files = read_mbt_input_files(input_path)
         @ciallo_gen.generate_orm_sources(files) catch {
-          err => abort("ciallo-gen orm error: \{Repr(err)}")
+          err => cli_fail("ciallo-gen orm error: \{Repr(err)}")
         }
       }
       write_or_check(out_path, generated, check_only)
     }
     Wire(pkg_dir~, out_path~, check_only~) => {
-      let entries = @fs.readdir(pkg_dir, sort=true)
-      let files : Array[(String, String)] = []
-      for name in entries {
-        if name.has_suffix(".mbt") {
-          let full = "\{pkg_dir}/\{name}"
-          let content = @fs.read_text(full)
-          files.push((name, content))
-        }
-      }
+      let files = read_mbt_input_files(pkg_dir)
       let generated = @ciallo_gen.generate_wire_source(files) catch {
-        err => abort("ciallo-gen wire error: \{Repr(err)}")
+        err => cli_fail("ciallo-gen wire error: \{Repr(err)}")
       }
       write_or_check(out_path, generated, check_only)
     }
@@ -828,6 +847,10 @@ async fn main {
       snapshot_out~,
       check_only~,
     ) => {
+      let dialect = match parse_dialect_arg(dialect_str) {
+        Ok(d) => d
+        Err(msg) => cli_fail(msg)
+      }
       let prev_snap : @migrate.SchemaSnapshot = if prev_path.is_empty() {
         @migrate.SchemaSnapshot::empty()
       } else {
@@ -836,19 +859,15 @@ async fn main {
       let next_snap = if schema_path.has_suffix(".mbt") {
         let model_src = @fs.read_text(schema_path)
         @ciallo_gen.extract_orm_snapshot(model_src, file_name=schema_path) catch {
-          err => abort("ciallo-gen migrate diff error: \{Repr(err)}")
+          err => cli_fail("ciallo-gen migrate diff error: \{Repr(err)}")
         }
       } else {
         let files = read_mbt_input_files(schema_path)
         @ciallo_gen.extract_orm_snapshot_from_files(files) catch {
-          err => abort("ciallo-gen migrate diff error: \{Repr(err)}")
+          err => cli_fail("ciallo-gen migrate diff error: \{Repr(err)}")
         }
       }
-      let diff = @migrate.diff_schemas(
-        prev_snap,
-        next_snap,
-        dialect=parse_dialect_arg(dialect_str),
-      )
+      let diff = @migrate.diff_schemas(prev_snap, next_snap, dialect~)
       write_or_check(out_path, diff.up_sql, check_only)
       if !down_path.is_empty() {
         write_or_check(down_path, diff.down_sql, check_only)
@@ -867,7 +886,7 @@ async fn main {
           dir_path, out_path, fn_name, migrate_alias, check_only,
         ) {
         Ok(_) => ()
-        Err(msg) => abort(msg)
+        Err(msg) => cli_fail(msg)
       }
     MigrateVerifyOffline(dir_path~, state_path~) => {
       let count = verify_offline_ledger(dir_path, state_path)

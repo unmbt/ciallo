@@ -161,6 +161,38 @@ pub fn[Resp : ToJson + @schema.Schema] App::delete_typed(
 }
 
 ///|
+/// Registers a typed `DELETE` route accepting an optional JSON body (`Req?`), exporting
+/// `requestBody.required = false` to OpenAPI 3.1.
+pub fn[Req : FromJson + @schema.Schema, Resp : ToJson + @schema.Schema] App::delete_typed_with_opt_body(
+  self : App,
+  path : StringView,
+  status? : Int32,
+  options~ : RouteOptions = RouteOptions::RouteOptions(),
+  handler : async (Context, Req?) -> Resp,
+) -> App raise AppBuildError {
+  let (resp_enriched, eff_status) = enrich_resp_options(
+    (None : Resp?),
+    options,
+    status,
+  )
+  let enriched : RouteOptions = {
+    ..resp_enriched,
+    body_schema: None,
+    request_body: Some(
+      @openapi.RequestBodySpec::Json(
+        schema=@schema.Schema::schema_ref((None : Req?)),
+        required=false,
+      ),
+    ),
+  }
+  self.route(@http.Method::Delete, path, options=enriched, ctx => {
+    let req_opt : Req? = ctx.json_as_opt()
+    let dto = handler(ctx, req_opt)
+    build_typed_response(ctx, dto, eff_status)
+  })
+}
+
+///|
 fn[Req : FromJson + @schema.Schema] App::body_no_content_route(
   self : App,
   meth : @http.Method,
@@ -271,6 +303,35 @@ pub fn App::delete_no_content(
   handler : async (Context) -> Unit,
 ) -> App raise AppBuildError {
   self.unit_no_content_route(@http.Method::Delete, path, options, handler)
+}
+
+///|
+/// Registers a `DELETE` route returning `204 No Content` with an optional typed JSON body (`Req?`),
+/// exporting `requestBody.required = false` to OpenAPI 3.1.
+pub fn[Req : FromJson + @schema.Schema] App::delete_no_content_with_opt_body(
+  self : App,
+  path : StringView,
+  options~ : RouteOptions = RouteOptions::RouteOptions(),
+  handler : async (Context, Req?) -> Unit,
+) -> App raise AppBuildError {
+  let enriched : RouteOptions = {
+    ..options,
+    status: Some(204),
+    body_schema: None,
+    request_body: Some(
+      @openapi.RequestBodySpec::Json(
+        schema=@schema.Schema::schema_ref((None : Req?)),
+        required=false,
+      ),
+    ),
+    response_schema: None,
+    response_kind: Some(@openapi.ResponseKind::Empty),
+  }
+  self.route(@http.Method::Delete, path, options=enriched, ctx => {
+    let req_opt : Req? = ctx.json_as_opt()
+    handler(ctx, req_opt)
+    ctx.no_content()
+  })
 }
 
 ///|

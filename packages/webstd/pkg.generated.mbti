@@ -67,6 +67,8 @@ pub using @http {type ByteStream}
 
 pub using @http {type Cookie}
 
+pub using @http {type CookieError}
+
 pub using @http {type CookieOptions}
 
 pub using @crypto {type CryptoError}

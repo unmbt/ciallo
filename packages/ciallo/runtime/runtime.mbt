@@ -338,6 +338,15 @@ pub(open) trait KvStore {
     expected : StringView,
     ttl_sec : Int32,
   ) -> Bool raise RuntimeError = _
+  /// Returns `true` iff this `KvStore` implements `put_if_absent`, `delete_if_equals`,
+  /// `compare_and_swap`, and `expire_if_equals` with genuine atomic CAS semantics.
+  /// Defaults to `false` so external/non-atomic backends cannot silently run unsafe distributed locks.
+  fn supports_atomic_cas(Self) -> Bool = _
+}
+
+///|
+impl KvStore with fn supports_atomic_cas(_self) -> Bool {
+  false
 }
 
 ///|
@@ -379,9 +388,21 @@ impl KvStore with fn expire_if_equals(self, key, expected, ttl_sec) -> Bool rais
 }
 
 ///|
+/// Decision returned by an outbound `HttpClient` per-hop redirect callback (`HttpSendOptions.on_redirect`).
+#non_exhaustive
+#derive(Debug, Eq)
+pub(all) enum RedirectDecision {
+  /// Follow the redirect to the target URL.
+  Follow
+  /// Stop following redirects and return the 3xx response as-is.
+  Stop
+  /// Abort the request immediately with `RuntimeError::IoFailure(reason)`.
+  Reject(String)
+}
+
+///|
 /// Per-request outbound HTTP options controlling redirects, response streaming,
 /// timeouts, payload bounds, and content decompression.
-#derive(Debug, Eq)
 pub(all) struct HttpSendOptions {
   follow_redirects : Bool
   stream_response : Bool
@@ -389,6 +410,9 @@ pub(all) struct HttpSendOptions {
   idle_read_timeout_ms : Int32?
   max_response_bytes : Int64?
   decompress : Bool
+  /// Optional per-hop redirect interceptor `(hop_1_based, current_url, target_url) -> RedirectDecision`.
+  /// Invoked whenever `follow_redirects == true` and an HTTP 3xx `Location` redirect is received.
+  on_redirect : ((Int32, String, String) -> RedirectDecision)?
 }
 
 ///|
@@ -399,6 +423,7 @@ pub fn HttpSendOptions::HttpSendOptions(
   idle_read_timeout_ms? : Int32,
   max_response_bytes? : Int64,
   decompress~ : Bool = true,
+  on_redirect? : (Int32, String, String) -> RedirectDecision,
 ) -> HttpSendOptions {
   {
     follow_redirects,
@@ -407,6 +432,7 @@ pub fn HttpSendOptions::HttpSendOptions(
     idle_read_timeout_ms,
     max_response_bytes,
     decompress,
+    on_redirect,
   }
 }
 
@@ -456,9 +482,17 @@ impl Clock with fn now_ms(self : Self) -> Int64 {
 /// 统一拓扑启停生命周期契约（Native 收到 SIGTERM 按依赖逆序优雅释放；Workers 模式可被 Tree-shake）
 pub(open) trait Lifecycle {
   fn lifecycle_name(Self) -> String
+  /// Optional names of other `Lifecycle` components that must start before (and stop after) this one.
+  /// Defaults to `[]` (preserves registration order).
+  fn depends_on(Self) -> Array[String] = _
   async fn on_start(Self) -> Unit
   async fn on_stop(Self) -> Unit
   async fn run_background(Self) -> Unit = _
+}
+
+///|
+impl Lifecycle with fn depends_on(_self) -> Array[String] {
+  []
 }
 
 ///|
@@ -778,6 +812,11 @@ fn MemoryKv::evict_to_capacity(self : MemoryKv, now_ms : Int64) -> Unit {
       None => ()
     }
   }
+}
+
+///|
+pub impl KvStore for MemoryKv with fn supports_atomic_cas(_self) -> Bool {
+  true
 }
 
 ///|

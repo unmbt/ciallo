@@ -755,6 +755,19 @@ pub impl @core.CapabilityBundle for CsrfBundle with fn meta(_self) -> @core.Plug
 ///|
 pub impl @core.CapabilityBundle for CsrfBundle with fn install(self, app) -> Unit raise @core.AppBuildError {
   let opts = self.options
+  match opts.secret {
+    Some(sec) =>
+      validate_secret_strength(sec[:], min_bytes=32, label="CsrfOptions.secret") catch {
+        SecurityError::CryptoFailure(reason) =>
+          raise @core.AppBuildError::InvalidGuardConfig(reason~, loc=None)
+        err =>
+          raise @core.AppBuildError::InvalidGuardConfig(
+            reason="invalid CsrfOptions.secret: \{Repr(err)}",
+            loc=None,
+          )
+      }
+    None => ()
+  }
   let probe = @http.Cookie::Cookie(
     opts.cookie_name,
     "probe",

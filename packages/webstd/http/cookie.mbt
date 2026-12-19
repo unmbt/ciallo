@@ -86,19 +86,103 @@ fn is_valid_cookie_name(name : StringView) -> Bool {
 }
 
 ///|
+/// Structured error returned by `Cookie::validate` / `Cookie::to_set_cookie_header_checked`.
+#non_exhaustive
+#derive(Debug, Eq)
+pub(all) suberror CookieError {
+  InvalidName(String)
+  InvalidPrefix(name~ : String, reason~ : String)
+  ForbiddenChars(field~ : String)
+}
+
+///|
 fn is_valid_cookie_prefix(cookie : Cookie) -> Bool {
+  try {
+    validate_cookie_prefix(cookie)
+    true
+  } catch {
+    _ => false
+  }
+}
+
+///|
+fn validate_cookie_prefix(cookie : Cookie) -> Unit raise CookieError {
   let lower_name = ascii_lower(cookie.name[:])
   if lower_name.has_prefix("__host-") {
     let domain_empty = match cookie.domain {
       None => true
       Some(d) => d.is_empty()
     }
-    return cookie.secure && cookie.path == Some("/") && domain_empty
+    if !cookie.secure {
+      raise CookieError::InvalidPrefix(
+        name=cookie.name,
+        reason="__Host- cookies require Secure=true",
+      )
+    }
+    if cookie.path != Some("/") {
+      raise CookieError::InvalidPrefix(
+        name=cookie.name,
+        reason="__Host- cookies require Path=/",
+      )
+    }
+    if !domain_empty {
+      raise CookieError::InvalidPrefix(
+        name=cookie.name,
+        reason="__Host- cookies must not set Domain",
+      )
+    }
+    return
   }
-  if lower_name.has_prefix("__secure-") {
-    return cookie.secure
+  if lower_name.has_prefix("__secure-") && !cookie.secure {
+    raise CookieError::InvalidPrefix(
+      name=cookie.name,
+      reason="__Secure- cookies require Secure=true",
+    )
   }
-  true
+}
+
+///|
+/// Validates cookie name, RFC 6265bis `__Host-` / `__Secure-` prefix invariants, and
+/// absence of CR/LF/NUL/`;` header-injection characters.
+pub fn Cookie::validate(self : Cookie) -> Unit raise CookieError {
+  if !is_valid_cookie_name(self.name[:]) {
+    raise CookieError::InvalidName(self.name)
+  }
+  validate_cookie_prefix(self)
+  if has_forbidden_cookie_chars(self.value) {
+    raise CookieError::ForbiddenChars(field="value")
+  }
+  match self.path {
+    Some(p) =>
+      if has_forbidden_cookie_chars(p) {
+        raise CookieError::ForbiddenChars(field="path")
+      }
+    None => ()
+  }
+  match self.domain {
+    Some(d) =>
+      if has_forbidden_cookie_chars(d) {
+        raise CookieError::ForbiddenChars(field="domain")
+      }
+    None => ()
+  }
+  match self.expires {
+    Some(e) =>
+      if has_forbidden_cookie_chars(e) {
+        raise CookieError::ForbiddenChars(field="expires")
+      }
+    None => ()
+  }
+}
+
+///|
+/// Validates and serializes this cookie into a `Set-Cookie` header value, raising
+/// `CookieError` with the exact reason if invalid (unlike `to_set_cookie_header` which returns `""`).
+pub fn Cookie::to_set_cookie_header_checked(
+  self : Cookie,
+) -> String raise CookieError {
+  self.validate()
+  self.to_set_cookie_header()
 }
 
 ///|

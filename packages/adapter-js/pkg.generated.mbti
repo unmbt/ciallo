@@ -13,7 +13,7 @@ import {
 }
 
 // Values
-pub fn fetch_http_client(timeout_ms? : Int32, follow_redirects? : Bool) -> FetchHttpClient
+pub fn fetch_http_client(timeout_ms? : Int32, follow_redirects? : Bool, max_redirects? : Int32) -> FetchHttpClient
 
 pub async fn read_optional_text_file(StringView) -> String? raise @runtime.RuntimeError
 
@@ -21,9 +21,9 @@ pub fn read_process_env() -> Map[String, String]
 
 pub async fn serve(@core.App, options? : JsServeOptions, env_mapper? : (JsEnv) -> @runtime.Env, on_listen? : (Int32) -> Unit) -> JsHttpServer
 
-pub fn to_fetch_handler(@core.App, env_mapper? : (JsEnv) -> @runtime.Env, proxy? : @core.TrustProxyOptions) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse]
+pub fn to_fetch_handler(@core.App, env_mapper? : (JsEnv) -> @runtime.Env, proxy? : @core.TrustProxyOptions, public_origin? : String) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse]
 
-pub fn to_fetch_handler_with_ws(@core.App, ws_routes~ : Map[String, JsWsHandler], env_mapper? : (JsEnv) -> @runtime.Env, proxy? : @core.TrustProxyOptions) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse]
+pub fn to_fetch_handler_with_ws(@core.App, ws_routes~ : Map[String, JsWsHandler], env_mapper? : (JsEnv) -> @runtime.Env, proxy? : @core.TrustProxyOptions, public_origin? : String) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse]
 
 pub fn to_queue_handler(async (CfQueueEntry, @runtime.Env, @runtime.ExecutionContext) -> QueueAction, env_mapper? : (JsEnv) -> @runtime.Env) -> (JsQueueBatch, JsEnv, JsExecutionContext) -> @js_async.Promise[Unit]
 
@@ -99,10 +99,13 @@ pub(all) struct JsServeOptions {
   host : String
   port : Int32
   proxy : @core.TrustProxyOptions
+  public_origin : String?
   install_signal_handlers : Bool
   shutdown_timeout_ms : Int32
+  idle_timeout_seconds : Int32
+  max_ws_message_bytes : Int64
 }
-pub fn JsServeOptions::JsServeOptions(host? : String, port? : Int32, proxy? : @core.TrustProxyOptions, install_signal_handlers? : Bool, shutdown_timeout_ms? : Int32) -> Self
+pub fn JsServeOptions::JsServeOptions(host? : String, port? : Int32, proxy? : @core.TrustProxyOptions, public_origin? : String, install_signal_handlers? : Bool, shutdown_timeout_ms? : Int32, idle_timeout_seconds? : Int32, max_ws_message_bytes? : Int64) -> Self
 
 #external
 pub type JsWebSocket

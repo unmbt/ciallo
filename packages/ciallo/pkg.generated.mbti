@@ -74,6 +74,8 @@ pub using @runtime {type ContextKey}
 
 pub using @http {type Cookie}
 
+pub using @http {type CookieError}
+
 pub using @http {type CookieOptions}
 
 pub using @schema {type CursorPage}
@@ -97,6 +99,8 @@ pub using @http {type Headers}
 pub using @runtime {type HealthStatus}
 
 pub using @core {type HttpError}
+
+pub using @runtime {type HttpSendOptions}
 
 pub using @runtime {type KvDistributedLock}
 
@@ -145,6 +149,8 @@ pub using @core {type PluginMeta}
 pub using @core {type ProblemDetails}
 
 pub using @core {type ProxyHeaderStrategy}
+
+pub using @runtime {type RedirectDecision}
 
 pub using @http {type Request}
 

@@ -114,6 +114,11 @@ pub impl DistributedLockLease for KvDistributedLockLease with fn extend_ttl(
   self,
   ttl_ms~,
 ) -> Bool raise RuntimeError {
+  if !self.kv.supports_atomic_cas() {
+    raise RuntimeError::Unavailable(
+      "KvDistributedLock requires a KvStore with atomic CAS support (supports_atomic_cas() == true)",
+    )
+  }
   if ttl_ms <= 0L {
     raise RuntimeError::IoFailure("DistributedLock ttl_ms must be positive")
   }
@@ -126,6 +131,11 @@ pub impl DistributedLockLease for KvDistributedLockLease with fn extend_ttl(
 
 ///|
 pub impl DistributedLockLease for KvDistributedLockLease with fn release(self) -> Bool raise RuntimeError {
+  if !self.kv.supports_atomic_cas() {
+    raise RuntimeError::Unavailable(
+      "KvDistributedLock requires a KvStore with atomic CAS support (supports_atomic_cas() == true)",
+    )
+  }
   if self.released {
     return false
   }
@@ -140,6 +150,11 @@ pub impl DistributedLock for KvDistributedLock with fn try_acquire(
   key~,
   ttl_ms~,
 ) -> &DistributedLockLease? raise RuntimeError {
+  if !self.kv.supports_atomic_cas() {
+    raise RuntimeError::Unavailable(
+      "KvDistributedLock requires a KvStore with atomic CAS support (supports_atomic_cas() == true)",
+    )
+  }
   if ttl_ms <= 0L {
     raise RuntimeError::IoFailure("DistributedLock ttl_ms must be positive")
   }

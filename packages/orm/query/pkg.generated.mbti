@@ -68,8 +68,9 @@ pub struct AuditHook {
   created_by_col : String?
   updated_by_col : String?
   timestamp_unit : TimestampUnit
+  exclude_tables : Array[String]
 }
-pub fn AuditHook::AuditHook(created_at_col? : String, updated_at_col? : String, created_by_col? : String, updated_by_col? : String, timestamp_unit? : TimestampUnit) -> Self
+pub fn AuditHook::AuditHook(created_at_col? : String, updated_at_col? : String, created_by_col? : String, updated_by_col? : String, timestamp_unit? : TimestampUnit, exclude_tables? : Array[String]) -> Self
 pub impl QueryHook for AuditHook
 
 pub struct BlockAttackHook {
@@ -132,6 +133,8 @@ pub async fn Db::upsert(Self, table~ : String, columns~ : Array[String], rows~ :
 pub fn Db::with_context(Self, QueryContext) -> Self
 #callsite(autofill(loc))
 pub async fn[R] Db::with_rollback_db(Self, loc~ : SourceLoc, async (Self) -> R) -> R
+pub fn Db::without_audit(Self) -> Self
+pub fn Db::without_hooks(Self) -> Self
 pub impl @driver.SqlExecutor for Db
 
 pub struct DbTx {
@@ -174,6 +177,8 @@ pub async fn[T : @unmbt/ciallo-orm/schema.FromRow] DbTx::update_returning(Self, 
 #callsite(autofill(loc))
 pub async fn DbTx::upsert(Self, table~ : String, columns~ : Array[String], rows~ : Array[Array[@unmbt/ciallo-orm/schema.SqlValue]], conflict_cols~ : Array[String], update_cols? : Array[String], batch_size? : Int32, tenant_col? : String, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
 pub fn DbTx::with_context(Self, QueryContext) -> Self
+pub fn DbTx::without_audit(Self) -> Self
+pub fn DbTx::without_hooks(Self) -> Self
 pub impl @driver.SqlExecutor for DbTx
 
 #derive(Eq, @debug.Debug)
@@ -191,8 +196,9 @@ pub(all) struct QueryContext {
   now_micros : Int64?
   skip_soft_delete : Bool
   skip_tenant : Bool
+  skip_audit : Bool
 }
-pub fn QueryContext::QueryContext(traceparent? : String, tenant_id? : String, actor_id? : String, route? : String, now_micros? : Int64, now_ms? : Int64, skip_soft_delete? : Bool, skip_tenant? : Bool) -> Self
+pub fn QueryContext::QueryContext(traceparent? : String, tenant_id? : String, actor_id? : String, route? : String, now_micros? : Int64, now_ms? : Int64, skip_soft_delete? : Bool, skip_tenant? : Bool, skip_audit? : Bool) -> Self
 
 pub struct SelectBuilder1[A] {
   // private fields

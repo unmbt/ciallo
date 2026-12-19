@@ -287,8 +287,8 @@ pub struct Argon2idHasher {
 
 ///|
 pub fn Argon2idHasher::Argon2idHasher(
-  memory_kib~ : Int32 = 1024,
-  iterations~ : Int32 = 2,
+  memory_kib~ : Int32 = 4096,
+  iterations~ : Int32 = 3,
   parallelism~ : Int32 = 1,
   tag_len~ : Int32 = 32,
   max_memory_kib~ : Int32 = 262_144,
@@ -332,6 +332,18 @@ pub fn Argon2idHasher::Argon2idHasher(
       max_parallelism
     },
   }
+}
+
+///|
+/// OWASP minimum recommended Argon2id preset (19 MiB, 2 iterations, p=1) for Native/Node servers.
+pub fn Argon2idHasher::owasp() -> Argon2idHasher {
+  Argon2idHasher::Argon2idHasher(memory_kib=19_456, iterations=2, parallelism=1)
+}
+
+///|
+/// Fast low-memory Argon2id preset intended exclusively for unit tests.
+pub fn Argon2idHasher::testing() -> Argon2idHasher {
+  Argon2idHasher::Argon2idHasher(memory_kib=256, iterations=1, parallelism=1)
 }
 
 ///|
@@ -571,6 +583,8 @@ pub extend Argon2idHasher with PasswordHasher::{
 
 ///|
 /// PBKDF2-HMAC-SHA256 PasswordHasher outputting PHC `$pbkdf2-sha256$i=...$salt$hash`.
+/// Prefer `Argon2idHasher` on Native/Node servers; use `Pbkdf2Hasher` when constrained by
+/// edge-worker memory/CPU budgets (e.g. Cloudflare Workers).
 #derive(Debug, Eq)
 pub struct Pbkdf2Hasher {
   iterations : Int32
@@ -579,10 +593,28 @@ pub struct Pbkdf2Hasher {
 
 ///|
 pub fn Pbkdf2Hasher::Pbkdf2Hasher(
-  iterations~ : Int32 = 10000,
+  iterations~ : Int32 = 100_000,
   dk_len~ : Int32 = 32,
 ) -> Pbkdf2Hasher {
   { iterations, dk_len, }
+}
+
+///|
+/// OWASP-aligned PBKDF2-HMAC-SHA256 preset (600,000 iterations).
+pub fn Pbkdf2Hasher::owasp() -> Pbkdf2Hasher {
+  Pbkdf2Hasher::Pbkdf2Hasher(iterations=600_000)
+}
+
+///|
+/// Edge-worker PBKDF2-HMAC-SHA256 preset (100,000 iterations, compatible with Cloudflare Workers CPU limits).
+pub fn Pbkdf2Hasher::edge_worker() -> Pbkdf2Hasher {
+  Pbkdf2Hasher::Pbkdf2Hasher(iterations=100_000)
+}
+
+///|
+/// Fast PBKDF2-HMAC-SHA256 preset intended exclusively for unit tests.
+pub fn Pbkdf2Hasher::testing() -> Pbkdf2Hasher {
+  Pbkdf2Hasher::Pbkdf2Hasher(iterations=1_000)
 }
 
 ///|

@@ -7,7 +7,8 @@ description: Use when adding CORS, Helmet, CSRF, JWT (HS256/EdDSA/ES256/RS256 + 
 
 ## Key APIs
 - `sign_jwt_hs256` / `verify_jwt_hs256`, `JwksVerifier`, and `paseto_v4_encrypt` / `paseto_v4_decrypt`.
-- `Argon2idHasher` & `Pbkdf2Hasher` (`PasswordHasher` trait).
+- `Argon2idHasher` (default 4 MiB/3 iters; presets `owasp()` / `testing()`, recommended for Native/Node) & `Pbkdf2Hasher` (default 100k iters; presets `owasp()` / `edge_worker()` / `testing()`) (`PasswordHasher` trait).
+- `validate_secret_strength` & `derive_session_key_checked` (production secret length/entropy fail-fast guards; `CsrfBundle` enforces `validate_secret_strength` when `secret` is provided).
 - `TokenSessionManager`, `TokenSessionRecord`, `TokenSessionBundle` (`token_session_key`, `token_session_manager_key`), `ConcurrentLoginPolicy`.
 - `AeadKeyRing` (multi-`keyId` ChaCha20-Poly1305 `v1:<key_id>:<b64url_nonce>:<b64url_ct_tag>` envelopes with AAD & key rotation).
 - Unicode-safe masking: `mask_keep`, `mask_phone`, `mask_id_card`, `mask_email`, `mask_bank_card`, `mask_name`.

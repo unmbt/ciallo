@@ -9,6 +9,7 @@ pub(all) struct QueryContext {
   now_micros : Int64?
   skip_soft_delete : Bool
   skip_tenant : Bool
+  skip_audit : Bool
 }
 
 ///|
@@ -25,6 +26,7 @@ pub fn QueryContext::QueryContext(
   now_ms? : Int64,
   skip_soft_delete~ : Bool = false,
   skip_tenant~ : Bool = false,
+  skip_audit~ : Bool = false,
 ) -> QueryContext {
   let resolved_now_micros = match now_micros {
     Some(us) => Some(us)
@@ -42,6 +44,7 @@ pub fn QueryContext::QueryContext(
     now_micros: resolved_now_micros,
     skip_soft_delete,
     skip_tenant,
+    skip_audit,
   }
 }
 
@@ -109,6 +112,19 @@ pub fn Db::Db(
 ///|
 pub fn Db::with_context(self : Db, ctx : QueryContext) -> Db {
   { ..self, default_ctx: ctx, }
+}
+
+///|
+/// Returns a lightweight `Db` view with `skip_audit = true` on its default `QueryContext`
+/// so `AuditHook` skips injecting `created_at`/`updated_at`/`created_by`/`updated_by`.
+pub fn Db::without_audit(self : Db) -> Db {
+  { ..self, default_ctx: { ..self.default_ctx, skip_audit: true, }, }
+}
+
+///|
+/// Returns a lightweight `Db` view with all `QueryHook`s bypassed.
+pub fn Db::without_hooks(self : Db) -> Db {
+  { ..self, hooks: [], }
 }
 
 ///|

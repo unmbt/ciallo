@@ -304,6 +304,7 @@ pub struct AuditHook {
   created_by_col : String?
   updated_by_col : String?
   timestamp_unit : TimestampUnit
+  exclude_tables : Array[String]
 }
 
 ///|
@@ -313,6 +314,7 @@ pub fn AuditHook::AuditHook(
   created_by_col? : String,
   updated_by_col? : String,
   timestamp_unit~ : TimestampUnit = TimestampUnit::Micros,
+  exclude_tables~ : Array[String] = [],
 ) -> AuditHook {
   {
     created_at_col,
@@ -320,7 +322,22 @@ pub fn AuditHook::AuditHook(
     created_by_col,
     updated_by_col,
     timestamp_unit,
+    exclude_tables: exclude_tables.copy(),
   }
+}
+
+///|
+fn AuditHook::is_table_excluded(self : AuditHook, table : String) -> Bool {
+  if self.exclude_tables.is_empty() {
+    return false
+  }
+  let target = table.to_lower()
+  for t in self.exclude_tables {
+    if t.to_lower() == target {
+      return true
+    }
+  }
+  false
 }
 
 ///|
@@ -337,7 +354,9 @@ fn audit_now_value(ctx : QueryContext, unit : TimestampUnit) -> Int64 {
 
 ///|
 pub impl QueryHook for AuditHook with fn on_before_insert(self, ast, ctx) -> @ast.InsertAst raise @codec.DataError {
-  if ast.values.is_empty() {
+  if ctx.skip_audit ||
+    self.is_table_excluded(ast.table) ||
+    ast.values.is_empty() {
     return ast
   }
   let now_val = audit_now_value(ctx, self.timestamp_unit)
@@ -396,22 +415,24 @@ pub impl QueryHook for AuditHook with fn on_before_insert(self, ast, ctx) -> @as
 
 ///|
 pub impl QueryHook for AuditHook with fn on_before_update(self, ast, ctx) -> @ast.UpdateAst raise @codec.DataError {
-  let now_val = audit_now_value(ctx, self.timestamp_unit)
   let sets = ast.assignments.copy()
   let mut where_clause = ast.where_clause
-  match self.updated_at_col {
-    Some(c) =>
-      if !sets.iter().any(p => p.0 == c) {
-        sets.push((c, @ast.Expr::Param(@schema.SqlValue::Int64(now_val))))
-      }
-    None => ()
-  }
-  match (self.updated_by_col, ctx.actor_id) {
-    (Some(c), Some(actor)) if !actor.is_empty() =>
-      if !sets.iter().any(p => p.0 == c) {
-        sets.push((c, @ast.Expr::Param(@schema.SqlValue::Text(actor))))
-      }
-    _ => ()
+  if !ctx.skip_audit && !self.is_table_excluded(ast.table) {
+    let now_val = audit_now_value(ctx, self.timestamp_unit)
+    match self.updated_at_col {
+      Some(c) =>
+        if !sets.iter().any(p => p.0 == c) {
+          sets.push((c, @ast.Expr::Param(@schema.SqlValue::Int64(now_val))))
+        }
+      None => ()
+    }
+    match (self.updated_by_col, ctx.actor_id) {
+      (Some(c), Some(actor)) if !actor.is_empty() =>
+        if !sets.iter().any(p => p.0 == c) {
+          sets.push((c, @ast.Expr::Param(@schema.SqlValue::Text(actor))))
+        }
+      _ => ()
+    }
   }
   match (ast.version_col, ast.expected_version) {
     (Some(vcol), Some(expected)) => {

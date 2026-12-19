@@ -28,6 +28,7 @@ pub(all) suberror AppBuildError {
   DuplicateOperationId(operation_id~ : String, routes~ : (String, String))
   DuplicateFallback(loc~ : SourceLoc?)
   InvalidGuardConfig(reason~ : String, loc~ : SourceLoc?)
+  LifecycleCycle(cycle~ : Array[String], loc~ : SourceLoc?)
   AlreadyFrozen(loc~ : SourceLoc?)
 }
 pub impl Eq for AppBuildError
@@ -79,21 +80,25 @@ pub fn App::App(prefix? : String, options? : AppOptions, clock? : &@runtime.Cloc
 pub fn App::configure(Self, (Self) -> Unit raise AppBuildError) -> Self raise AppBuildError
 pub fn App::delete(Self, StringView, options? : RouteOptions, async (Context) -> @http.Response) -> Self raise AppBuildError
 pub fn App::delete_no_content(Self, StringView, options? : RouteOptions, async (Context) -> Unit) -> Self raise AppBuildError
+pub fn[Req : @json.FromJson + @schema.Schema] App::delete_no_content_with_opt_body(Self, StringView, options? : RouteOptions, async (Context, Req?) -> Unit) -> Self raise AppBuildError
 pub fn[Resp : @json.ToJson + @schema.Schema] App::delete_typed(Self, StringView, status? : Int32, options? : RouteOptions, async (Context) -> Resp) -> Self raise AppBuildError
+pub fn[Req : @json.FromJson + @schema.Schema, Resp : @json.ToJson + @schema.Schema] App::delete_typed_with_opt_body(Self, StringView, status? : Int32, options? : RouteOptions, async (Context, Req?) -> Resp) -> Self raise AppBuildError
 #callsite(autofill(loc))
 pub fn App::fallback(Self, allow_override? : Bool, async (Context) -> @http.Response, loc~ : SourceLoc) -> Self raise AppBuildError
 pub async fn App::fetch(Self, @http.Request, env? : @runtime.Env, exec_ctx? : @runtime.ExecutionContext) -> @http.Response
-pub fn App::freeze(Self) -> Self
+pub fn App::freeze(Self) -> Self raise AppBuildError
 pub fn App::get(Self, StringView, options? : RouteOptions, async (Context) -> @http.Response) -> Self raise AppBuildError
 pub fn[Item : @json.ToJson + @schema.Schema] App::get_ndjson_typed(Self, StringView, options? : RouteOptions, async (Context) -> (async () -> Item?)) -> Self raise AppBuildError
 pub fn[Frame : @json.ToJson + @schema.Schema] App::get_sse_typed(Self, StringView, options? : RouteOptions, async (Context) -> (async () -> @http.TypedSseEvent[Frame]?)) -> Self raise AppBuildError
 pub fn[Resp : @json.ToJson + @schema.Schema] App::get_typed(Self, StringView, status? : Int32, options? : RouteOptions, async (Context) -> Resp) -> Self raise AppBuildError
 pub fn App::guard_group(Self, prefix? : String, before_handle? : Array[async (Context) -> @http.Response?], params_schema? : @schema.SchemaNode, query_schema? : @schema.SchemaNode, bearer_auth? : Bool, tags? : Array[String], (Self) -> Unit raise AppBuildError) -> Self raise AppBuildError
+pub fn App::has_background_error_handlers(Self) -> Bool
 pub fn App::health_checks(Self) -> Array[&@runtime.HealthCheck]
 pub fn App::mount(Self, StringView, Self) -> Self raise AppBuildError
 pub fn App::on_after_handle(Self, scope? : Scope, async (Context, @http.Response) -> @http.Response) -> Self raise AppBuildError
 pub fn App::on_after_response(Self, scope? : Scope, async (Context, @http.Response) -> Unit) -> Self raise AppBuildError
 pub fn App::on_around(Self, scope? : Scope, async (Context, async (Context) -> @http.Response) -> @http.Response) -> Self raise AppBuildError
+pub fn App::on_background_error(Self, (String, Error) -> Unit) -> Self raise AppBuildError
 pub fn App::on_before_handle(Self, scope? : Scope, async (Context) -> @http.Response?) -> Self raise AppBuildError
 pub fn App::on_error(Self, scope? : Scope, async (Context, Error) -> @http.Response?) -> Self raise AppBuildError
 pub fn App::on_map_response(Self, scope? : Scope, async (Context, @http.Response) -> @http.Response) -> Self raise AppBuildError
@@ -118,7 +123,7 @@ pub fn[Req : @json.FromJson + @schema.Schema, Resp : @json.ToJson + @schema.Sche
 pub fn App::register_health_check(Self, &@runtime.HealthCheck) -> Self raise AppBuildError
 pub fn App::register_lifecycle(Self, &@runtime.Lifecycle) -> Self raise AppBuildError
 pub fn App::route(Self, @http.Method, StringView, options? : RouteOptions, async (Context) -> @http.Response) -> Self raise AppBuildError
-pub fn App::spawn_lifecycle_tasks(Self, @async.TaskGroup) -> Unit
+pub fn App::spawn_lifecycle_tasks(Self, @async.TaskGroup, on_error? : (String, Error) -> Unit) -> Unit
 pub async fn App::start_lifecycles(Self, group? : @async.TaskGroup) -> Unit
 pub async fn App::stop_lifecycles(Self) -> Unit
 pub fn App::use_bundle(Self, &CapabilityBundle) -> Self raise AppBuildError
@@ -159,6 +164,8 @@ pub fn[T] Context::get_state(Self, @runtime.ContextKey[T]) -> T?
 pub fn Context::header(Self, StringView) -> String?
 pub async fn Context::json(Self, max_bytes? : Int64) -> @json.Json
 pub async fn[T : @json.FromJson + @schema.Schema] Context::json_as(Self, max_bytes? : Int64) -> T
+pub async fn[T : @json.FromJson + @schema.Schema] Context::json_as_opt(Self, max_bytes? : Int64) -> T?
+pub async fn Context::json_opt(Self, max_bytes? : Int64) -> @json.Json?
 pub fn Context::json_response(Self, @json.Json, status? : Int32) -> @http.Response
 pub fn Context::multipart_reader(Self, limits? : @http.MultipartLimits) -> @http.MultipartReader raise HttpError
 pub fn Context::ndjson(Self, async () -> @json.Json?) -> @http.Response

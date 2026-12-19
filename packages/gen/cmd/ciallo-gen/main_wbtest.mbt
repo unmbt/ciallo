@@ -283,3 +283,32 @@ async test "ciallo-gen migrate embed end-to-end generation and --check drift det
     Ok(_) => abort("expected drift detected error after SQL edit")
   }
 }
+
+///|
+test "R5 TASK-10: parse_dialect_arg rejects unknown dialects and is_ignored_mbt_input skips tests/generated" {
+  assert_true(parse_dialect_arg("pg") is Ok(@dialect.DialectKind::Postgres))
+  assert_true(
+    parse_dialect_arg("postgres") is Ok(@dialect.DialectKind::Postgres),
+  )
+  assert_true(
+    parse_dialect_arg("postgresql") is Ok(@dialect.DialectKind::Postgres),
+  )
+  assert_true(parse_dialect_arg("sqlite") is Ok(@dialect.DialectKind::Sqlite))
+  assert_true(parse_dialect_arg("d1") is Ok(@dialect.DialectKind::Sqlite))
+  assert_true(parse_dialect_arg("mysql") is Ok(@dialect.DialectKind::MySql))
+  assert_true(parse_dialect_arg("msyql") is Err(_))
+  assert_true(
+    parse_gen_cli([
+      "migrate", "diff", "--schema", "models.mbt", "--dialect", "msyql", "-o", "up.sql",
+    ])
+    is Err(_),
+  )
+
+  assert_true(is_ignored_mbt_input("foo_test.mbt"))
+  assert_true(is_ignored_mbt_input("foo_wbtest.mbt"))
+  assert_true(is_ignored_mbt_input("dto.gen.mbt"))
+  assert_true(is_ignored_mbt_input("dto.schema.gen.mbt"))
+  assert_true(is_ignored_mbt_input("models.orm_gen.mbt"))
+  assert_true(is_ignored_mbt_input("di.wire_gen.mbt"))
+  assert_false(is_ignored_mbt_input("dto.mbt"))
+}

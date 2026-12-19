@@ -139,7 +139,9 @@ pub async fn handle_wasi_component_request(
   env~ : @runtime.Env = @runtime.Env::Env(),
   read_chunk_bytes~ : Int64 = 16384L,
 ) -> Unit {
-  ignore(app.freeze())
+  ignore(app.freeze()) catch {
+    _ => ()
+  }
   defer host.drop_incoming_request(incoming_req)
   let outparam_set = Ref(false)
   try {

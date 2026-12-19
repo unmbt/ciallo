@@ -29,7 +29,7 @@
 - `DistributedLock`：`async try_acquire(key~, ttl_ms~) -> &DistributedLockLease? raise RuntimeError`；
 - 通用辅助函数：`acquire_distributed_lock`（有界轮询退避）与 `with_distributed_lock`（`defer @async.protect_from_cancel` 内通过 `with_task_group` 派生**非屏蔽子协程**执行带超时的 `release()`，遵守 ADR-012）；
 - **三套官方实现**：
-  1. **`KvDistributedLock`**（`unmbt/ciallo/runtime`）：基于任意 `&KvStore`，使用 `unmbt/ciallo-id` `UuidV7Generator`（CSPRNG）生成高熵 `owner_token`；因 `KvStore` 以秒级 `ttl_sec : Int32` 为粒度，`ttl_ms` 向上取整为秒（`ceil(ttl_ms / 1000)`，非正值抛 `RuntimeError::IoFailure`）；
+  1. **`KvDistributedLock`**（`unmbt/ciallo/runtime`）：基于支持原子 CAS（`supports_atomic_cas() == true`）的 `&KvStore`，使用 `unmbt/ciallo-id` `UuidV7Generator`（CSPRNG）生成高熵 `owner_token`；若传入未声明原子 CAS 能力的 `&KvStore`（如默认 `false` 的外部非原子 KV），`try_acquire`/`extend_ttl`/`release` 强制 fail-closed 抛 `RuntimeError::Unavailable`；因 `KvStore` 以秒级 `ttl_sec : Int32` 为粒度，`ttl_ms` 向上取整为秒（`ceil(ttl_ms / 1000)`，非正值抛 `RuntimeError::IoFailure`）；
   2. **`SqlLeaseLock`**（`unmbt/ciallo-orm/plugin`）：基于 `@query.Db` 与租约表（默认 `ciallo_distributed_locks`，列 `lock_key` / `owner_token` / `expires_at_ms`），提供 `create_table_sql()` / `ensure_table()` 覆盖 PostgreSQL / MySQL / SQLite 三方言；通过 `raw_exec` 绕过业务 `QueryHook`（防止被 `SoftDeleteHook`/`TenantHook` 误改写）：
      - PostgreSQL / SQLite：`INSERT ... ON CONFLICT ("lock_key") DO UPDATE SET ... WHERE "tbl"."expires_at_ms" <= :now_ms`，单条语句原子抢占与过期接管；
      - MySQL 5.7/8.0：`INSERT ... ON DUPLICATE KEY UPDATE` 配合 `IF(expires_at_ms <= :now_ms, :new_val, old_val)`（不使用已弃用的 `VALUES()`），随后 `SELECT` 校验 `owner_token` 规避 `CLIENT_FOUND_ROWS` 导致的 `rows_affected` 歧义；
@@ -37,15 +37,16 @@
      - `release`：`DELETE FROM <tbl> WHERE lock_key = :k AND owner_token = :t AND expires_at_ms > :now_ms`（过期租约返回 `false`，与 Redis / `MemoryKv` 对齐）；
   3. **`RedisDistributedLock`**（`unmbt/ciallo-redis-plugin`）：零拷贝包装 `@redis_client.RedisLock` / `RedisLockLease`，复用既有 `SET NX PX` 与 Lua CAS 脚本并通过 `map_redis_to_runtime_err` 映射 `DataError` → `RuntimeError`；同步导出 `distributed_lock_key : @runtime.ContextKey[&@runtime.DistributedLock]` 并在 `bundle_client` 中与既有 `lock_key` 一并注入。
 
-### 2.2 `KvStore` 增补默认方法 `compare_and_swap` 与 `expire_if_equals`
+### 2.2 `KvStore` 增补原子能力声明 `supports_atomic_cas` 与默认 CAS 方法
 
-为保持既有测试替身与外部实现的源码兼容，在 `KvStore` 新增两个带默认实现（`= _`）的方法：
+为保持既有测试替身与外部实现的源码兼容，在 `KvStore` 新增默认方法：
+- `supports_atomic_cas(Self) -> Bool = _`（默认返回 `false`，仅真正实现原子 CAS 的存储覆写返回 `true`）
 - `compare_and_swap(key, expected, new_value, ttl_sec?) -> Bool raise RuntimeError`
 - `expire_if_equals(key, expected, ttl_sec) -> Bool raise RuntimeError`
 
 非正 `ttl_sec`（`<= 0`）沿用 `put` 语义：若当前值等于 `expected` 则立即删除键并返回 `true`，否则返回 `false`。
-- `MemoryKv` 在 `@async.pause()` 之前同步完成比较与更新，保证单线程协作式协程下严格原子；
-- `RedisKvStore` 通过预计算 SHA-1 的 `evalsha_cached` 执行 Lua 脚本（兼容 Redis 2.6.12+），`ttl_sec <= 0` 直接复用 `delete_if_equals`。
+- `MemoryKv` 在 `@async.pause()` 之前同步完成比较与更新，保证单线程协作式协程下严格原子，覆写 `supports_atomic_cas() -> true`；
+- `RedisKvStore` 通过预计算 SHA-1 的 `evalsha_cached` 执行 Lua 脚本（兼容 Redis 2.6.12+），`ttl_sec <= 0` 直接复用 `delete_if_equals`，覆写 `supports_atomic_cas() -> true`。
 
 ### 2.3 `CronRunner` 可选内置租约自动续期
 

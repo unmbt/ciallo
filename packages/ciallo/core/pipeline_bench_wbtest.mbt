@@ -51,7 +51,7 @@ test "bench pipeline App::freeze, trace extraction, and Track 2 normalization" (
         _ => abort("bench route register failed")
       }
     }
-    let frozen = app.freeze()
+    let frozen = app.freeze() catch { _ => abort("bench app freeze failed") }
     b.keep(frozen)
   })
   b.bench(name="core::extract_trace_context", () => {
@@ -75,7 +75,7 @@ test "bench pipeline App::freeze, trace extraction, and Track 2 normalization" (
   let hot_app = App::App().get("/ping", _ctx => @http.Response::text("pong")) catch {
     _ => abort("bench app setup failed")
   }
-  ignore(hot_app.freeze())
+  ignore(hot_app.freeze() catch { _ => abort("bench hot_app freeze failed") })
   let env = @runtime.Env::Env()
   let exec_ctx = @runtime.ExecutionContext::ExecutionContext()
   let ok_resp = @http.Response::text("pong")

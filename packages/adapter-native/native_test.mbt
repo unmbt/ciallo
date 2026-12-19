@@ -857,3 +857,78 @@ async test "Native server: Keep-Alive hot path serves 50 sequential requests on 
     }
   })
 }
+
+///|
+priv struct BindFailLifecycle {
+  started : Ref[Int32]
+  stopped : Ref[Int32]
+}
+
+///|
+impl @runtime.Lifecycle for BindFailLifecycle with fn lifecycle_name(_self) -> String {
+  "bind-fail-lc"
+}
+
+///|
+impl @runtime.Lifecycle for BindFailLifecycle with fn on_start(self) -> Unit {
+  self.started.val = self.started.val + 1
+}
+
+///|
+impl @runtime.Lifecycle for BindFailLifecycle with fn on_stop(self) -> Unit {
+  self.stopped.val = self.stopped.val + 1
+}
+
+///|
+async test "R5 TASK-02: Native serve does not leak Lifecycle when port bind fails" {
+  let started : Ref[Int32] = { val: 0, }
+  let stopped : Ref[Int32] = { val: 0, }
+  let lc : BindFailLifecycle = { started, stopped, }
+  let app = @core.App::App()
+    .register_lifecycle(lc)
+    .get("/ping", _ctx => @http.Response::text("ok"))
+  let failed = try {
+    @ciallo_native.serve(
+      app,
+      options=@ciallo_native.NativeServerOptions::NativeServerOptions(
+        host="not-a-valid-ip-address",
+        port=0,
+        install_signal_handlers=false,
+      ),
+    )
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(failed)
+  assert_eq(started.val, stopped.val)
+
+  // Real EADDRINUSE bind collision on already-occupied port must also not leak Lifecycle
+  let occupied = @std_http.Server::Server(
+    @socket.Addr::parse("127.0.0.1:0"),
+    reuse_addr=false,
+  )
+  defer occupied.close()
+  let busy_port = occupied.local_addr().port.to_int()
+  let started2 : Ref[Int32] = { val: 0, }
+  let stopped2 : Ref[Int32] = { val: 0, }
+  let app2 = @core.App::App()
+    .register_lifecycle({ started: started2, stopped: stopped2, })
+    .get("/ping", _ctx => @http.Response::text("ok"))
+  let eaddrinuse_failed = try {
+    @ciallo_native.serve(
+      app2,
+      options=@ciallo_native.NativeServerOptions::NativeServerOptions(
+        host="127.0.0.1",
+        port=busy_port,
+        reuse_addr=false,
+        install_signal_handlers=false,
+      ),
+    )
+    false
+  } catch {
+    _ => true
+  }
+  assert_true(eaddrinuse_failed)
+  assert_eq(started2.val, stopped2.val)
+}

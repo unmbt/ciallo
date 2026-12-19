@@ -88,6 +88,7 @@ priv enum ParsedKind {
 ///|
 priv struct ParsedTypeDef {
   name : String
+  is_pub : Bool
   type_params : Array[String]
   kind : ParsedKind
   schema_id : String

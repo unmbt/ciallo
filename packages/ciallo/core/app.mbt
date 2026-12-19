@@ -36,8 +36,12 @@ pub struct App {
   priv providers : @runtime.ContextStore
   priv lifecycles : Array[&@runtime.Lifecycle]
   priv lifecycle_names : Map[String, Bool]
+  priv background_error_handlers : Array[(String, Error) -> Unit]
   priv health_checks : Array[&@runtime.HealthCheck]
   priv health_check_names : Map[String, Bool]
+  priv openapi_spec_configs : Array[(String, @openapi.OpenApiInfo)]
+  priv openapi_spec_cache : Map[String, Bytes]
+  priv openapi_html_cache : Map[String, Bytes]
   priv seen_plugins : Map[String, Bool]
 }
 
@@ -87,8 +91,12 @@ pub fn App::App(
     providers: @runtime.ContextStore::ContextStore(),
     lifecycles: [],
     lifecycle_names: Map([]),
+    background_error_handlers: [],
     health_checks: [],
     health_check_names: Map([]),
+    openapi_spec_configs: [],
+    openapi_spec_cache: Map([]),
+    openapi_html_cache: Map([]),
     seen_plugins: Map([]),
   }
 }
@@ -119,14 +127,105 @@ fn map_route_conflict(err : @router.RouteConflict) -> AppBuildError {
 }
 
 ///|
-pub fn App::freeze(self : App) -> App {
+fn sort_lifecycles_topological(
+  lifecycles : Array[&@runtime.Lifecycle],
+) -> Array[&@runtime.Lifecycle] raise AppBuildError {
+  let n = lifecycles.length()
+  if n <= 1 {
+    if n == 1 {
+      let lname = lifecycles[0].lifecycle_name()
+      for dep in lifecycles[0].depends_on() {
+        if dep == lname {
+          raise AppBuildError::LifecycleCycle(cycle=[lname, lname], loc=None)
+        }
+        raise AppBuildError::InvalidGuardConfig(
+          reason="lifecycle '\{lname}' depends on unregistered lifecycle '\{dep}'",
+          loc=None,
+        )
+      }
+    }
+    return lifecycles.copy()
+  }
+  let name_to_idx : Map[String, Int32] = Map([])
+  for i in 0..<n {
+    name_to_idx[lifecycles[i].lifecycle_name()] = i
+  }
+  let in_degree : Array[Int32] = Array::make(n, 0)
+  let adj : Array[Array[Int32]] = Array::makei(n, _ => [])
+  for i in 0..<n {
+    let lname = lifecycles[i].lifecycle_name()
+    let seen_dep : Map[Int32, Bool] = Map([])
+    for dep in lifecycles[i].depends_on() {
+      match name_to_idx.get(dep) {
+        Some(dep_idx) => {
+          if dep_idx == i {
+            raise AppBuildError::LifecycleCycle(cycle=[lname, lname], loc=None)
+          }
+          if !seen_dep.contains(dep_idx) {
+            seen_dep[dep_idx] = true
+            adj[dep_idx].push(i)
+            in_degree[i] += 1
+          }
+        }
+        None =>
+          raise AppBuildError::InvalidGuardConfig(
+            reason="lifecycle '\{lname}' depends on unregistered lifecycle '\{dep}'",
+            loc=None,
+          )
+      }
+    }
+  }
+  // Stable Kahn's algorithm: pick smallest original registration index among ready nodes
+  let visited : Array[Bool] = Array::make(n, false)
+  let sorted : Array[&@runtime.Lifecycle] = Array(capacity=n)
+  for _step in 0..<n {
+    let mut picked = -1
+    for i in 0..<n {
+      if !visited[i] && in_degree[i] == 0 {
+        picked = i
+        break
+      }
+    }
+    if picked < 0 {
+      let cycle_nodes : Array[String] = []
+      for i in 0..<n {
+        if !visited[i] {
+          cycle_nodes.push(lifecycles[i].lifecycle_name())
+        }
+      }
+      raise AppBuildError::LifecycleCycle(cycle=cycle_nodes, loc=None)
+    }
+    visited[picked] = true
+    sorted.push(lifecycles[picked])
+    for nxt in adj[picked] {
+      in_degree[nxt] -= 1
+    }
+  }
+  sorted
+}
+
+///|
+pub fn App::freeze(self : App) -> App raise AppBuildError {
+  self.freeze_internal(validate_lifecycles=true)
+}
+
+///|
+fn App::freeze_internal(
+  self : App,
+  validate_lifecycles~ : Bool,
+) -> App raise AppBuildError {
   if !self.frozen {
-    self.frozen_map_hooks = extract_hooks(self.map_response_hooks)
-    self.frozen_after_resp_hooks = extract_hooks(self.after_response_hooks)
-    self.frozen_error_mappers = extract_hooks(self.error_mappers)
-    self.frozen_trace_listeners = extract_hooks(self.trace_listeners)
-    self.has_request_hooks = !self.request_hooks.is_empty()
-    let mut any_trace = !self.frozen_trace_listeners.is_empty()
+    let sorted_lifecycles = if validate_lifecycles {
+      sort_lifecycles_topological(self.lifecycles)
+    } else {
+      self.lifecycles.copy()
+    }
+    let frozen_map_hooks = extract_hooks(self.map_response_hooks)
+    let frozen_after_resp_hooks = extract_hooks(self.after_response_hooks)
+    let frozen_error_mappers = extract_hooks(self.error_mappers)
+    let frozen_trace_listeners = extract_hooks(self.trace_listeners)
+    let has_request_hooks = !self.request_hooks.is_empty()
+    let mut any_trace = !frozen_trace_listeners.is_empty()
     let r : @router.Router[CompiledRoutePlan] = @router.Router::Router()
     for entry in self.routes {
       let plan = self.compile_route_plan(entry)
@@ -134,14 +233,14 @@ pub fn App::freeze(self : App) -> App {
         any_trace = true
       }
       r.add(entry.meth, entry.path, plan) catch {
-        _ => ()
+        err => raise map_route_conflict(err)
       }
     }
     let compiled_mounts : Array[CompiledMount] = Array(
       capacity=self.mounts.length(),
     )
     for m in self.mounts {
-      ignore(m.child.freeze())
+      ignore(m.child.freeze_internal(validate_lifecycles=false))
       let mount_prefix = m.prefix
       let child_app = m.child
       let premerged_providers = self.providers.clone()
@@ -206,33 +305,61 @@ pub fn App::freeze(self : App) -> App {
       if (mount_plan.stage_mask & STAGE_TRACE) != 0U {
         any_trace = true
       }
-      compiled_mounts.push({ prefix: mount_prefix, plan: mount_plan, })
+      compiled_mounts.push({
+        prefix: mount_prefix,
+        child: child_app,
+        plan: mount_plan,
+      })
     }
     compiled_mounts.sort_by((a, b) => b.prefix.length() - a.prefix.length())
-    self.compiled_mounts = compiled_mounts
-    match self.fallback_entry {
+    let compiled_fallback = match self.fallback_entry {
       Some(fb_entry) => {
         let fb_plan = self.compile_route_plan(fb_entry)
         if (fb_plan.stage_mask & STAGE_TRACE) != 0U {
           any_trace = true
         }
-        self.compiled_fallback = Some(fb_plan)
+        Some(fb_plan)
       }
-      None => self.compiled_fallback = None
+      None => None
     }
+    // Pre-build & validate registered OpenAPI docs specs at freeze time (fail-fast)
+    let built_specs : Array[(String, Bytes)] = Array(
+      capacity=self.openapi_spec_configs.length(),
+    )
+    for cfg in self.openapi_spec_configs {
+      let doc = self.openapi_document(cfg.1)
+      let encoded = @utf8.encode(doc.to_json().stringify())
+      built_specs.push((cfg.0, encoded))
+    }
+    // Commit all frozen state atomically only after every validation succeeds
+    self.lifecycles.clear()
+    for lc in sorted_lifecycles {
+      self.lifecycles.push(lc)
+    }
+    self.frozen_map_hooks = frozen_map_hooks
+    self.frozen_after_resp_hooks = frozen_after_resp_hooks
+    self.frozen_error_mappers = frozen_error_mappers
+    self.frozen_trace_listeners = frozen_trace_listeners
+    self.has_request_hooks = has_request_hooks
+    self.compiled_mounts = compiled_mounts
+    self.compiled_fallback = compiled_fallback
     self.has_any_trace_listeners = any_trace
     self.compiled_router = Some(r)
+    self.openapi_spec_cache.clear()
+    for pair in built_specs {
+      self.openapi_spec_cache[pair.0] = pair.1
+    }
     self.frozen = true
   }
   self
 }
 
 ///|
-fn App::rebuild_validate_router(self : App) -> Unit {
+fn App::rebuild_validate_router(self : App) -> Unit raise AppBuildError {
   let r : @router.Router[Unit] = @router.Router::Router()
   for entry in self.routes {
     r.add(entry.meth, entry.path, ()) catch {
-      _ => ()
+      err => raise map_route_conflict(err)
     }
   }
   self.validate_router = r
@@ -703,6 +830,14 @@ pub fn App::use_plugin(
     }
   }
 
+  // 7. Merge OpenAPI spec registrations and background error handlers
+  for cfg in plugin.openapi_spec_configs {
+    self.openapi_spec_configs.push(cfg)
+  }
+  for h in plugin.background_error_handlers {
+    self.background_error_handlers.push(h)
+  }
+
   self
 }
 
@@ -771,9 +906,73 @@ pub fn App::health_checks(self : App) -> Array[&@runtime.HealthCheck] {
 }
 
 ///|
-pub fn App::spawn_lifecycle_tasks(self : App, group : @async.TaskGroup) -> Unit {
+fn App::register_openapi_spec(
+  self : App,
+  cache_key : String,
+  info : @openapi.OpenApiInfo,
+) -> Unit {
+  self.openapi_spec_configs.push((cache_key, info))
+}
+
+///|
+fn App::get_cached_openapi_spec(self : App, cache_key : String) -> Bytes? {
+  self.openapi_spec_cache.get(cache_key)
+}
+
+///|
+fn App::get_or_insert_openapi_html(
+  self : App,
+  cache_key : String,
+  build : () -> Bytes,
+) -> Bytes {
+  match self.openapi_html_cache.get(cache_key) {
+    Some(b) => b
+    None => {
+      let b = build()
+      self.openapi_html_cache[cache_key] = b
+      b
+    }
+  }
+}
+
+///|
+/// Registers a handler invoked whenever a `Lifecycle::run_background` task fails with an error.
+pub fn App::on_background_error(
+  self : App,
+  handler : (String, Error) -> Unit,
+) -> App raise AppBuildError {
+  self.ensure_mutable()
+  self.background_error_handlers.push(handler)
+  self
+}
+
+///|
+/// Returns `true` if one or more custom background error handlers were registered via `on_background_error`.
+pub fn App::has_background_error_handlers(self : App) -> Bool {
+  !self.background_error_handlers.is_empty()
+}
+
+///|
+pub fn App::spawn_lifecycle_tasks(
+  self : App,
+  group : @async.TaskGroup,
+  on_error? : (String, Error) -> Unit,
+) -> Unit {
   for lc in self.lifecycles {
-    group.spawn_bg(no_wait=true, allow_failure=true, () => lc.run_background())
+    let lname = lc.lifecycle_name()
+    group.spawn_bg(no_wait=true, allow_failure=true, () => {
+      lc.run_background() catch {
+        err => {
+          match on_error {
+            Some(cb) => cb(lname, err)
+            None => ()
+          }
+          for cb in self.background_error_handlers {
+            cb(lname, err)
+          }
+        }
+      }
+    })
   }
 }
 
@@ -782,8 +981,22 @@ pub async fn App::start_lifecycles(
   self : App,
   group? : @async.TaskGroup,
 ) -> Unit {
+  if !self.frozen {
+    ignore(self.freeze())
+  }
+  let mut started_count = 0
+  errdefer @async.protect_from_cancel(() => {
+    let mut i = started_count - 1
+    while i >= 0 {
+      self.lifecycles[i].on_stop() catch {
+        _ => ()
+      }
+      i = i - 1
+    }
+  })
   for lc in self.lifecycles {
     lc.on_start()
+    started_count = started_count + 1
   }
   match group {
     Some(g) => self.spawn_lifecycle_tasks(g)
@@ -795,7 +1008,9 @@ pub async fn App::start_lifecycles(
 pub async fn App::stop_lifecycles(self : App) -> Unit {
   let mut i = self.lifecycles.length() - 1
   while i >= 0 {
-    self.lifecycles[i].on_stop()
+    self.lifecycles[i].on_stop() catch {
+      _ => ()
+    }
     i = i - 1
   }
 }

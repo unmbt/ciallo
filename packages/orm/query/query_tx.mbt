@@ -15,6 +15,18 @@ pub fn DbTx::with_context(self : DbTx, ctx : QueryContext) -> DbTx {
 }
 
 ///|
+/// Returns a lightweight `DbTx` view with `skip_audit = true` on its default `QueryContext`.
+pub fn DbTx::without_audit(self : DbTx) -> DbTx {
+  { ..self, default_ctx: { ..self.default_ctx, skip_audit: true, }, }
+}
+
+///|
+/// Returns a lightweight `DbTx` view with all `QueryHook`s bypassed.
+pub fn DbTx::without_hooks(self : DbTx) -> DbTx {
+  { ..self, hooks: [], }
+}
+
+///|
 pub fn DbTx::dialect(self : DbTx) -> @dialect.DialectKind {
   self.raw.dialect()
 }
