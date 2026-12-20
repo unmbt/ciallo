@@ -1,6 +1,6 @@
 ///|
 /// 强类型统一分布式锁依赖注入键（适配 `@runtime.DistributedLock`）
-pub let distributed_lock_key : @runtime.ContextKey[&@runtime.DistributedLock] = @runtime.ContextKey::new(
+pub let distributed_lock_key : @runtime.ContextKey[&@runtime.DistributedLock] = @runtime.ContextKey::ContextKey(
   "ciallo.redis.distributed_lock",
   missing_status=500,
 )

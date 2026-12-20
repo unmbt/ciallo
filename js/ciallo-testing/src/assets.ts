@@ -68,7 +68,7 @@ function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
  * Creates a Cloudflare Workers `[assets]` (`env.ASSETS`) fetcher test shim backed by
  * `node:fs` and Web standard `Response` (no `Bun.file` dependency).
  *
- * Compatible with `unmbt/ciallo-js` `CfAssetsSource`: returns HTTP `404` when an asset
+ * Compatible with `unmbt/ciallo-static/cf` `CfAssetsSource`: returns HTTP `404` when an asset
  * is missing so `SsrBundle` seamlessly falls through to SSR rendering.
  */
 export function createStaticAssetsShim(

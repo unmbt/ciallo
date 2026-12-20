@@ -110,19 +110,21 @@ impl @schema.Schema for ListQuery with fn schema_node(_proxy) -> @schema.SchemaN
 }
 
 ///|
-let auth_key : @runtime.ContextKey[String] = @runtime.ContextKey::new(
+let auth_key : @runtime.ContextKey[String] = @runtime.ContextKey::ContextKey(
   "auth_user",
   missing_status=401,
 )
 
 ///|
-let tenant_key : @runtime.ContextKey[String] = @runtime.ContextKey::new(
+let tenant_key : @runtime.ContextKey[String] = @runtime.ContextKey::ContextKey(
   "tenant",
   missing_status=400,
 )
 
 ///|
-let db_key : @runtime.ContextKey[String] = @runtime.ContextKey::new("db_dsn")
+let db_key : @runtime.ContextKey[String] = @runtime.ContextKey::ContextKey(
+  "db_dsn",
+)
 
 ///|
 struct DemoLifecycle {
@@ -525,7 +527,7 @@ async test "use_plugin deep-copy 6-item merge, require vs state, dedup, Capabili
 ///|
 async test "Context lazy containers preserve remote_addr fallback, overrides, headers, cookies, and LIFO cleanups" {
   let cleanup_order : Array[String] = []
-  let custom_key : @runtime.ContextKey[String] = @runtime.ContextKey::new(
+  let custom_key : @runtime.ContextKey[String] = @runtime.ContextKey::ContextKey(
     "ciallo.remote_addr",
   )
   let app = @core.App::App()

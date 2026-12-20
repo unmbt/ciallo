@@ -45,7 +45,7 @@ pub fn App::guard_group(
   before_handle~ : Array[EarlyHook] = [],
   params_schema? : @schema.SchemaNode,
   query_schema? : @schema.SchemaNode,
-  bearer_auth~ : Bool = false,
+  security~ : Array[@openapi.SecurityRequirement] = [],
   tags? : Array[String],
   configure : (App) -> Unit raise AppBuildError,
 ) -> App raise AppBuildError {
@@ -88,10 +88,16 @@ pub fn App::guard_group(
       }
     }
   }
-  // Apply group-level route defaults (params_schema, query_schema, bearer_auth, tags) to sub's routes
+  // Apply group-level route defaults (params_schema, query_schema, security, tags) to sub's routes
   for i in 0..<sub.routes.length() {
     let entry = sub.routes[i]
     let opt = entry.options
+    let merged_security : Array[@openapi.SecurityRequirement] = opt.security.copy()
+    for req in security {
+      if !merged_security.contains(req) {
+        merged_security.push(req)
+      }
+    }
     let merged_opt : RouteOptions = {
       ..opt,
       tags: merge_route_tags(tags, opt.tags),
@@ -103,7 +109,7 @@ pub fn App::guard_group(
         Some(s) => Some(s)
         None => query_schema
       },
-      bearer_auth: opt.bearer_auth || bearer_auth,
+      security: merged_security,
     }
     sub.routes[i] = { ..entry, options: merged_opt, }
   }

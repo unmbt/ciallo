@@ -1,6 +1,6 @@
 # unmbt/ciallo Workspace 文档与规范
 
-> 状态：**`v0.1`（Web 立威）+ `v0.2`（全栈数据闭环，含 PG/MySQL/SQLite/D1 驱动）+ `v0.3`（企业级微包、静态资产与流式压缩、MCP `2026-07-28`/`2025-11-25` 双纪元四包分层、WASI Preview 2 与 `App::ws`）+ `v0.4`（底座收敛与双轨三端 SSR：`ciallo-ssr`、`ciallo-ssr-rabbita`、`ciallo-ssr-qjs` + `ciallo-qjs-pack`）+ `v0.5`（Round 1–3 全栈体验与企业级能力闭环：官方 MySQL 驱动、有状态 Token 会话与 `AeadKeyRing`、`RedisLock` 与常驻 `CronRunner`、S3/Range 流式存储与双端流式代理、以及 `js/` 伴生 pnpm 工作区）已全面落盘验收**（ADR-001 ~ ADR-027 全部锁定，34 个公开模块 + 8 个私有示例（6 个根工作区同源验证示例 + 2 个独立框架 SSR 示例 `fullstack-nuxt`/`fullstack-vinext`）+ `js/` 独立 pnpm 伴生包通过四目标 `--deny-warn`、`moon fmt --check`、全套 `ciallo-gen --check` / `ciallo-qjs-pack --check`、Node.js/Bun 双 JS 运行时、Wasmtime 冒烟、`moon bench` 基准与 `unmbt/moonset` 发版门禁）。
+> 状态：**`v0.1`（Web 立威）+ `v0.2`（全栈数据闭环，含 PG/MySQL/SQLite/D1 驱动）+ `v0.3`（企业级微包、静态资产与流式压缩、MCP `2026-07-28`/`2025-11-25` 双纪元四包分层、WASI Preview 2 与 `App::ws`）+ `v0.4`（底座收敛与双轨三端 SSR：`ciallo-ssr`、`ciallo-ssr-rabbita`、`ciallo-ssr-qjs` + `ciallo-qjs-pack`）+ `v0.5`（Round 1–3 全栈体验与企业级能力闭环：官方 MySQL 驱动、有状态 Token 会话与 `AeadKeyRing`、`RedisLock` 与常驻 `CronRunner`、S3/Range 流式存储与双端流式代理、以及 `js/` 伴生 pnpm 工作区）已全面落盘验收**（ADR-001 ~ ADR-028 全部锁定，34 个公开模块 + 8 个私有示例（6 个根工作区同源验证示例 + 2 个独立框架 SSR 示例 `fullstack-nuxt`/`fullstack-vinext`）+ `js/` 独立 pnpm 伴生包通过四目标 `--deny-warn`、`moon fmt --check`、全套 `ciallo-gen --check` / `ciallo-qjs-pack --check`、Node.js/Bun 双 JS 运行时、Wasmtime 冒烟、`moon bench` 基准与 `unmbt/moonset` 发版门禁）。
 >
 > 本目录是 **`ciallo` Workspace** 的规格、设计决策与交付契约，按清晰的三代里程碑 + 独立孵化轨道演进：
 > - **`v0.1`（Web 立威闭环）**：`unmbt/webstd`（独立四目标纯核：`url` 含 IPv6/端口拆分、`http` 含结构化 `Cookie`/CRLF 防护/`FormData`/有界 `SseDecoder`/`NdjsonDecoder`、`crypto` 零分配 SHA-256/PBKDF2 Midstate/BLAKE2b/ChaCha20）、`unmbt/ciallo`（规范名 `Int32`/`UInt32`、预编译 `CompiledRoutePlan`、零拷贝 Radix 路由、`CompiledSchema`、`Nullable[T]`/`Base64Bytes`/`SchemaRef`/`Int64String`/`Page[T]`/`CursorPage[T]`/`FieldMask` 分页透传、Track 2 AST 直通脱敏、手写 RFC 9457 `ProblemDetails`、`*_typed`/`*_sse_typed`/`*_ndjson_typed`、`App::ws` 一等公民 WebSocket、三目标 `SystemClock` 与取消安全 SSE 心跳）、`unmbt/ciallo-native`（纯 `native` 单协程请求模型 + `idle_conns` 秒醒 + 非屏蔽子协程排空 + `trust_proxy` + `native_http_client` + WebSocket）、`unmbt/ciallo-js`（`FixedArray` FFI + CF Workers `fetch`/Queue/Cron + Node.js/Bun `serve()` 优雅排空 + `fetch_http_client` + 全端 WebSocket）、`unmbt/ciallo-gen`（基于 `moonbitlang/parser` AST 的 `schema`/`orm`/`wire` + `ciallo-eden` TS/MoonBit 强类型 SDK + `migrate` 六大子命令）与 `unmbt/ciallo-testing`（流式 `TestClient` + `sync_openapi` + ORM `with_rollback_tx`）；
@@ -18,7 +18,7 @@
 5. [核心算法、生命周期管线与跨平台适配器机制](spec/algorithms-and-mechanisms.md)：Radix 路由算法、9 阶段生命周期、作用域隔离与去重、原生 `raise` Extractor、双轨零开销脱敏、RFC 9457、W3C `traceparent` + SQLCommenter、拓扑 `Lifecycle` 与请求级取消传播机制。
 6. [分阶段 SDD 执行路线与验收门禁](spec/roadmap-and-acceptance.md)：`v0.1`（Phase 0～6）、`v0.2`（Phase 7～9）、`v0.3`（Phase 10）与孵化轨道串行推进计划、TDD 必测用例、`--deny-warn` + `moonset` 发布门禁与包级 `SKILL.md` 规范。
 7. [Web 标准调研剖析与 MoonBit 版架构设计](references.md)：WinterTC（ECMA-429）演进、Hono / h3 / ElysiaJS + Spring Boot / GoFrame / Rust Tower / MCP 架构剖析以及 `ciallo` Workspace 全景总结。
-8. [决策记录（ADR）](decisions/README.md)：关键架构选型（ADR-001 ~ ADR-025）。
+8. [决策记录（ADR）](decisions/README.md)：关键架构选型（ADR-001 ~ ADR-028）。
 
 ## SDD 工作规则
 

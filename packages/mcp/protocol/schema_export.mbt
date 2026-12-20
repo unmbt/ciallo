@@ -33,6 +33,9 @@ pub(all) struct McpTool {
   param_names : Array[String]
   query_names : Array[String]
   body_is_wrapped : Bool
+  /// Property name that carries the wrapped request body (defaults to `"body"`;
+  /// disambiguated when a path/query parameter already uses that name).
+  body_wrapper_key : String
   body_fields : Array[String]
   bearer_auth : Bool
   is_streaming : Bool
@@ -467,6 +470,29 @@ fn infer_tool_annotations(op : @openapi.OperationSpec) -> ToolAnnotations {
 }
 
 ///|
+fn pick_body_wrapper_key(props : Map[String, Json]) -> String {
+  let mut candidate = "body"
+  let mut idx = 1
+  while props.contains(candidate) {
+    candidate = if idx == 1 { "request_body" } else { "__body\{idx - 1}" }
+    idx = idx + 1
+  }
+  candidate
+}
+
+///|
+fn request_body_required(spec : @openapi.RequestBodySpec) -> Bool {
+  match spec {
+    @openapi.RequestBodySpec::Json(required~, ..) => required
+    @openapi.RequestBodySpec::Multipart(required~, ..) => required
+    @openapi.RequestBodySpec::FormUrlEncoded(required~, ..) => required
+    @openapi.RequestBodySpec::Raw(required~, ..) => required
+    @openapi.RequestBodySpec::Multi(required~, ..) => required
+    @openapi.RequestBodySpec::.. => true
+  }
+}
+
+///|
 fn operation_to_tool(op : @openapi.OperationSpec) -> McpTool {
   let props : Map[String, Json] = Map([])
   let input_defs : Map[String, Json] = Map([])
@@ -535,46 +561,68 @@ fn operation_to_tool(op : @openapi.OperationSpec) -> McpTool {
     None => ()
   }
 
-  // 3. Body schema (flatten object fields when unambiguous; wrap under "body" otherwise)
+  // 3. Body schema (flatten object fields when unambiguous; wrap under "body" otherwise).
+  // Optional request bodies (`requestBody.required=false`, e.g. opt-body DELETE routes)
+  // are always wrapped as an optional top-level `body` property so omitting the body
+  // produces an empty request body instead of a synthesized `{}` that fails Stage 3 validation.
   let mut body_is_wrapped = false
+  let mut body_wrapper_key = "body"
+  let body_required = match op.request_body {
+    Some(spec) => request_body_required(spec)
+    None => true
+  }
   match op.body_schema {
     Some(bs) =>
-      match resolve_schema_node(bs) {
-        @schema.SchemaNode::Object(fields~, ..) => {
-          let mut collision = false
-          for f in fields {
-            if props.contains(f.name) {
-              collision = true
-              break
-            }
-          }
-          if collision {
-            body_is_wrapped = true
-            props["body"] = export_mcp_schema_node(
-              bs, input_defs, input_visiting, input_used_defs,
-            )
-            required.push("body")
-          } else {
+      if !body_required {
+        body_is_wrapped = true
+        body_wrapper_key = pick_body_wrapper_key(props)
+        props[body_wrapper_key] = export_mcp_schema_node(
+          bs, input_defs, input_visiting, input_used_defs,
+        )
+      } else {
+        match resolve_schema_node(bs) {
+          @schema.SchemaNode::Object(fields~, ..) => {
+            let mut collision = false
             for f in fields {
-              body_fields.push(f.name)
-              props[f.name] = export_mcp_schema_node(
-                f.schema,
-                input_defs,
-                input_visiting,
-                input_used_defs,
+              if props.contains(f.name) {
+                collision = true
+                break
+              }
+            }
+            if collision {
+              body_is_wrapped = true
+              body_wrapper_key = pick_body_wrapper_key(props)
+              props[body_wrapper_key] = export_mcp_schema_node(
+                bs, input_defs, input_visiting, input_used_defs,
               )
-              if f.required {
-                required.push(f.name)
+              if !required.contains(body_wrapper_key) {
+                required.push(body_wrapper_key)
+              }
+            } else {
+              for f in fields {
+                body_fields.push(f.name)
+                props[f.name] = export_mcp_schema_node(
+                  f.schema,
+                  input_defs,
+                  input_visiting,
+                  input_used_defs,
+                )
+                if f.required {
+                  required.push(f.name)
+                }
               }
             }
           }
-        }
-        _ => {
-          body_is_wrapped = true
-          props["body"] = export_mcp_schema_node(
-            bs, input_defs, input_visiting, input_used_defs,
-          )
-          required.push("body")
+          _ => {
+            body_is_wrapped = true
+            body_wrapper_key = pick_body_wrapper_key(props)
+            props[body_wrapper_key] = export_mcp_schema_node(
+              bs, input_defs, input_visiting, input_used_defs,
+            )
+            if !required.contains(body_wrapper_key) {
+              required.push(body_wrapper_key)
+            }
+          }
         }
       }
     None => ()
@@ -611,10 +659,24 @@ fn operation_to_tool(op : @openapi.OperationSpec) -> McpTool {
     param_names,
     query_names,
     body_is_wrapped,
+    body_wrapper_key,
     body_fields,
-    bearer_auth: op.bearer_auth,
+    bearer_auth: has_bearer_security(op.security),
     is_streaming: is_streaming_operation(op),
   }
+}
+
+///|
+fn has_bearer_security(
+  requirements : Array[@openapi.SecurityRequirement],
+) -> Bool {
+  for req in requirements {
+    match req.scheme {
+      @openapi.SecurityScheme::Bearer(..) => return true
+      _ => ()
+    }
+  }
+  false
 }
 
 ///|

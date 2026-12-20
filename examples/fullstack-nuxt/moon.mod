@@ -7,15 +7,15 @@ private = true
 supported_targets = "-all+native+js"
 
 import {
-  "unmbt/webstd@0.2.0",
-  "unmbt/ciallo@0.3.0",
-  "unmbt/ciallo-compress@0.3.0",
-  "unmbt/ciallo-static@0.3.0",
-  "unmbt/ciallo-ssr@0.3.0",
-  "unmbt/ciallo-ssr-qjs@0.3.0",
-  "unmbt/ciallo-native@0.3.0",
-  "unmbt/ciallo-js@0.3.0",
-  "unmbt/ciallo-testing@0.3.0",
+  "unmbt/webstd@0.5.0",
+  "unmbt/ciallo@0.5.0",
+  "unmbt/ciallo-compress@0.5.0",
+  "unmbt/ciallo-static@0.5.0",
+  "unmbt/ciallo-ssr@0.5.0",
+  "unmbt/ciallo-ssr-qjs@0.5.0",
+  "unmbt/ciallo-native@0.5.0",
+  "unmbt/ciallo-js@0.5.0",
+  "unmbt/ciallo-testing@0.5.0",
 }
 
 rule(

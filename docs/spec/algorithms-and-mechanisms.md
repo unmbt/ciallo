@@ -58,14 +58,15 @@
 
 - **为什么路由匹配固定在 `1. Request` 与 `2. Parse` 之间**：
   1. `404` / `405` 请求绝不进入 `Parse` 白白读取大体积 Body，且 `Parse` 能直接读取命中路由的 `RouteOptions::max_body_bytes` 上限；
-  2. `App::on_request` 移除 `scope` 参数（仅属于根应用全局级，用于提取 `traceparent`、全局限流、CORS 预检、URL 重写）；子路由组前置拦截统一使用路由匹配后的 `4. BeforeHandle`；
+  2. `App::on_request` 移除 `scope` 参数（仅属于根应用全局级，用于提取 `traceparent`、全局限流、CORS 预检、URL 重写）；在带非根 `prefix` 的 `guard_group` 内注册的 `on_request` 会被自动包装为段边界前缀守卫（仅匹配该前缀请求），无前缀 `guard_group` 注册 `on_request` 抛 `AppBuildError::InvalidGuardConfig`；`use_bundle`/`use_plugin` 中的 Stage 1 hook 向上传播到根；子路由组前置拦截统一使用路由匹配后的 `4. BeforeHandle`（需要经 `guard_group` 传播的 bundle 侧初始化可使用 Stage 2 `on_parse(scope=Global)`）；
   3. 阶段 1 早退/抛错，或路由未命中产生 `404` / `405` 时，统一执行**根 `App` 全局级快照**的 `OnError` → `MapResponse` → `AfterResponse` → `Trace`，确保全局跨域头、RFC 9457 格式与访问日志对 `404`/`405` 100% 生效。
 
 ### 2.2 `Context` 请求体三态机、Query 缓存复用与精确 HTTP 错误码矩阵
 
 - **三态级联缓存与 Query 转型缓存**：
-  - `Context` 内部以 `Unread(Body) | Buffered(Bytes, mut parsed_json : Json?) | StreamConsumed` 管理请求体：首次调用 `ctx.bytes()` 读入 `Buffered`，后续 `ctx.text()` / `ctx.json()` 零拷贝复用同一份字节与已解析 `Json`；若请求体已被流式消费再调 `bytes()` 则抛 `StreamError::StreamAlreadyConsumed`。
+  - `Context` 内部以 `Unread(Body) | Buffered(Bytes, mut parsed_json : Json?) | StreamConsumed` 管理请求体：首次调用 `ctx.bytes()` 读入 `Buffered`，后续 `ctx.text()` / `ctx.json()` 零拷贝复用同一份字节与已解析 `Json`；若请求体已被流式消费再调 `bytes()` / `json()` 等 Extractor 则统一映射为 `HttpError::BadRequest`（400）。
   - 当路由通过 `RouteOptions::with_query((None : ListQuery?))` 声明了 `query_schema` 时，阶段 3 `Transform` 完成 Coercion 与校验后的 `Json` 直接缓存在 `Context` 中；阶段 5 `Handle` 内调用 `ctx.query_as()` 直接基于缓存 `Json` 解码为目标结构体，**零二次转换与零重复校验**。
+  - 当路由声明了 `body_schema` 且 `request_body` 为可选（`required=false`，包括 `delete_typed_opt_body` / `delete_no_content_opt_body`）时，`CompiledRoutePlan` 置 `STAGE_BODY_OPTIONAL` 阶段位，阶段 3 调用 `ctx.json_opt()`：存在 body 时执行与必填路由相同的 Schema 校验并缓存 `coerced_body`，非法载荷在 `BeforeHandle` 之前即返回 `422`；缺省 body 时跳过校验进入 Stage 5。
 - **双层 `413` 防护与默认 `4 MiB` 上限**：有效上限取 `call_max_bytes > RouteOptions.max_body_bytes > AppOptions.default_max_body_bytes (4 MiB)`。读取前先校验 `Content-Length` 快速拦截，流式读取中累计字节超限立即中断并抛 `413`（绝不先读爆内存再报错）。
 - **精确状态码语义（统一 `400` 语法破损 vs `422` 契约违例，消除有无 Schema 的状态码分裂）**：
   - 缺失或非 JSON `Content-Type`（在期望 JSON Body 的路由上）→ **`415 Unsupported Media Type`**；
@@ -100,9 +101,9 @@
 ### 3.2 零反射 `ContextKey[T]`、`require` vs `state` 分工与只读 `Env`
 
 - **Closure-Slot 投影防泄漏**：`ContextKey` 必须声明为模块级顶层常量（如 `declare pub let remote_addr_key : @runtime.ContextKey[String]`）；`unpack_erased` 同步执行 `key.slot.val = None; (entry.project)(); let out = key.slot.val; key.slot.val = None`，读后立即清空全局槽位防 GC 泄漏，无异步挂起点零竞争。
-- **`locals` vs `providers` vs 只读 `Env` 清晰分工**：
-  - **请求级 `locals`（`ctx.set` / `ctx.get` / `ctx.require`）**：`ContextKey::new("user", missing_status=401)` 在定义期绑定默认缺失状态码（如鉴权 `401`、租户头 `400`），`ctx.require(key)` 缺失时自动抛出对应状态码的 `HttpError`；
-  - **应用级 `providers`（`ctx.state` / `ctx.get_state`）**：查找顺序规定为 **`locals` 优先 → 回退 `App::provide`**（允许 `ciallo-testing` 在单次请求钩子中用 `ctx.set(db_key, tx_mock)` 零侵入替换全局单例做事务回滚测试），若均未找到则**固定抛 `500 InternalError`**；
+- **`locals` / `providers` / 只读 `Env` 统一查找链与错误契约分工**：
+  - 全部读取入口（`ctx.get` / `ctx.require` / `ctx.get_state` / `ctx.state`）共享同一查找链 **请求级 `locals` → 应用级 `providers`（`App::provide`）→ 只读 `Env` 绑定**，允许 `ciallo-testing` 在单次请求钩子中用 `ctx.set(db_key, tx_mock)` 零侵入替换全局单例做事务回滚测试；
+  - `ContextKey::ContextKey("user", missing_status=401)` 在定义期绑定默认缺失状态码（如鉴权 `401`、租户头 `400`），`ctx.require(key)` 缺失时按 `missing_status` / `missing_detail` 抛出对应 `HttpError`；`ctx.state(key)` 缺失固定抛出 `500 HttpError::InternalError` 并返回 `T`，`ctx.get_state(key)` 返回 `T?`；
   - **运行期纯只读 `Env`（`EnvBuilder::build() -> Env`）**：`Env` 仅暴露 `get_var`/`require_var`/`get_binding` 只读方法（无写接口），从类型系统根除 Native 多协程跨请求污染宿主环境变量的风险。
 
 ---
@@ -215,7 +216,7 @@ MCP 宿主关闭本地 Stdio Server 的标准序列为：**关闭子进程 `stdi
 ### 6.4 `stdout` 零污染防线、本地鉴权桥接与流式路由防挂死
 
 - **`stdout` 零污染铁律**：MCP `stdout` 仅允许 `Writer` 协程输出 JSON-RPC 2.0 帧。`ciallo-log` 默认 `ConsoleSink` 调用 `println` 写向 `fd 1`（`stdout`），在 Stdio 模式下会导致客户端立刻断连。因此 Stdio 进程必须改用同步 **`StderrSink`**（`native` C FFI `fwrite`+`fflush(stderr)` / `js` `console.error` / `wasm` WASI `fd_write(2)`）或 **`McpLogSink`**（同步非阻塞 `outbox.try_put(...)` 投递 MCP `notifications/message` 日志帧）。
-- **本地凭证与传输标识注入**：`serve_io` 将 `mcp_transport_key` 绑定为 `McpTransport::Stdio` 写入只读 `Env`，并在配置 `bearer_token_env` 且 `base_headers` 未显式设置 `authorization` 时，从 `env.get_var(key)` 自动装配 `Authorization: Bearer <token>`，使开启 `bearer_auth` / `ciallo-security` 的业务路由零修改复用。
+- **本地凭证与传输标识注入**：`serve_io` 将 `mcp_transport_key` 绑定为 `McpTransport::Stdio` 写入只读 `Env`，并在配置 `bearer_token_env` 且 `base_headers` 未显式设置 `authorization` 时，从 `env.get_var(key)` 自动装配 `Authorization: Bearer <token>`，使声明 `security=[@openapi.bearer_security()]` / `ciallo-security` 的业务路由零修改复用。
 - **流式路由防挂死与 `notifications/progress` 桥接**：
   - `export_mcp_tools` 默认跳过 `OperationSpec.responses` 为 `ResponseKind::Sse` / `Ndjson` 的 `GET` 无终止订阅路由（`McpFilter::include_streaming = false`）；
   - `handle_jsonrpc` 始终向 `resp.body.read_all_text(max_bytes=self.max_response_bytes)` 传入有界上限（默认 `4 MiB`）；

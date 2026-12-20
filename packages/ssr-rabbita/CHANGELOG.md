@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0 - 2026-12-20
+
+### Minor Changes
+
+- Linked release: aligned to `0.5.0` as part of the workspace-wide Round 6 closeout (ADR-028); no package-specific breaking changes. See `docs/decisions/028-v05-round6-release-closeout.md`.
+
 ## 0.4.0 - 2026-12-08
 
 ### Minor Changes

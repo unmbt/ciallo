@@ -29,7 +29,7 @@ fn slugify_title(raw : String) -> String {
 pub fn api_info() -> @ciallo.OpenApiInfo {
   @ciallo.OpenApiInfo::OpenApiInfo(
     title="Ciallo + Vinext (React 19) Fullstack Demo API",
-    version="0.4.0",
+    version="0.5.0",
     description="Interactive Ciallo API consumed by Vinext React 19 Streaming Suspense SSR (http://ciallo.internal loopback) and Client Components",
   )
 }

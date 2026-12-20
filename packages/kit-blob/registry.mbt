@@ -1,6 +1,6 @@
 ///|
 /// Strongly-typed DI / per-request `Env` context key for `BlobRegistry`.
-pub let blob_registry_key : @runtime.ContextKey[BlobRegistry] = @runtime.ContextKey::new(
+pub let blob_registry_key : @runtime.ContextKey[BlobRegistry] = @runtime.ContextKey::ContextKey(
   "ciallo.blob.registry",
   missing_status=503,
   missing_detail="BlobRegistry is not configured",

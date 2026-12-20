@@ -19,6 +19,7 @@ import {
 
 import {
   "unmbt/ciallo-testing" @ciallo_testing,
+  "unmbt/webstd/url",
 } for "test"
 
 supported_targets = "-all+native+js+wasm"

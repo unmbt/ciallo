@@ -118,12 +118,6 @@ extern "js" fn js_resp_has_body(resp : JsResponse) -> Bool =
   #| (resp) => resp.body != null
 
 ///|
-extern "js" fn js_resp_body_stream(
-  resp : JsResponse,
-) -> @js_async.JsReadableStream =
-  #| (resp) => resp.body
-
-///|
 extern "js" fn js_resp_get_reader(resp : JsResponse) -> JsStreamReader =
   #| (resp) => resp.body.getReader()
 
@@ -330,16 +324,20 @@ pub struct FetchHttpClient {
   priv timeout_ms : Int32
   priv follow_redirects : Bool
   priv max_redirects : Int32
+  priv max_response_bytes : Int64
 }
 
 ///|
-/// Creates a Fetch-based `@runtime.HttpClient` with `AbortController` timeout & cancellation support.
+/// Creates a Fetch-based `@runtime.HttpClient` with `AbortController` timeout & cancellation support,
+/// symmetric `follow_redirects` / `max_redirects` / `max_response_bytes` options matching
+/// `@ciallo_native.native_http_client` (both default to a 16 MiB response cap and redirect cap of 5).
 pub fn fetch_http_client(
   timeout_ms~ : Int32 = 30_000,
   follow_redirects~ : Bool = true,
-  max_redirects~ : Int32 = 10,
+  max_redirects~ : Int32 = 5,
+  max_response_bytes~ : Int64 = 16_777_216L,
 ) -> FetchHttpClient {
-  { timeout_ms, follow_redirects, max_redirects, }
+  { timeout_ms, follow_redirects, max_redirects, max_response_bytes, }
 }
 
 ///|
@@ -395,10 +393,20 @@ async fn FetchHttpClient::send_impl(
   req : @http.Request,
   options : @runtime.HttpSendOptions,
 ) -> @http.Response raise @runtime.RuntimeError {
-  if options.follow_redirects && options.on_redirect is Some(hook) {
-    return self.send_with_redirect_hook(req, options, hook)
+  let effective_follow_redirects = options.follow_redirects &&
+    self.follow_redirects
+  if effective_follow_redirects {
+    return self.send_following_redirects(
+      req,
+      options,
+      hook?=options.on_redirect,
+    )
   }
   let headers_flat = flatten_js_headers(req.headers, options.decompress)
+  let effective_max_bytes = match options.max_response_bytes {
+    Some(limit) => limit
+    None => self.max_response_bytes
+  }
   let effective_timeout_ms = match options.total_timeout_ms {
     Some(t) => t
     None => self.timeout_ms
@@ -427,7 +435,7 @@ async fn FetchHttpClient::send_impl(
         headers_flat,
         readable,
         ctrl,
-        options.follow_redirects,
+        effective_follow_redirects,
       ).wait() catch {
         err => {
           let msg = err.to_string()
@@ -450,7 +458,7 @@ async fn FetchHttpClient::send_impl(
         false,
         b"",
         ctrl,
-        options.follow_redirects,
+        effective_follow_redirects,
       ).wait() catch {
         err => {
           let msg = err.to_string()
@@ -472,7 +480,7 @@ async fn FetchHttpClient::send_impl(
         true,
         @utf8.encode(s),
         ctrl,
-        options.follow_redirects,
+        effective_follow_redirects,
       ).wait() catch {
         err => {
           let msg = err.to_string()
@@ -494,7 +502,7 @@ async fn FetchHttpClient::send_impl(
         true,
         b,
         ctrl,
-        options.follow_redirects,
+        effective_follow_redirects,
       ).wait() catch {
         err => {
           let msg = err.to_string()
@@ -538,7 +546,7 @@ async fn FetchHttpClient::send_impl(
     let reached_eof : Ref[Bool] = { val: false, }
     let total_read : Ref[Int64] = { val: 0L, }
     let cancel_reason : Ref[String] = { val: "stream_closed", }
-    let max_bytes = options.max_response_bytes
+    let max_bytes = effective_max_bytes
     let idle_ms = options.idle_read_timeout_ms
     let raw_stream = @http.ByteStream::ByteStream(
       next_chunk=() => {
@@ -548,12 +556,9 @@ async fn FetchHttpClient::send_impl(
         match chunk_opt {
           Some(b) => {
             total_read.val = total_read.val + b.length().to_int64()
-            match max_bytes {
-              Some(limit) if limit > 0L && total_read.val > limit => {
-                cancel_reason.val = "payload_too_large"
-                raise @http.StreamError::PayloadTooLarge(limit)
-              }
-              _ => ()
+            if max_bytes > 0L && total_read.val > max_bytes {
+              cancel_reason.val = "payload_too_large"
+              raise @http.StreamError::PayloadTooLarge(max_bytes)
             }
             Some(b)
           }
@@ -588,9 +593,9 @@ async fn FetchHttpClient::send_impl(
       body=@http.Body::Empty,
     )
   }
-  // Buffered path: when max_response_bytes or idle_read_timeout_ms is specified,
+  // Buffered path: when max_response_bytes or idle_read_timeout_ms is in effect,
   // drain via reader so bounds and per-chunk idle timeout are enforced incrementally.
-  let has_incremental_limits = options.max_response_bytes is Some(_) ||
+  let has_incremental_limits = effective_max_bytes > 0L ||
     options.idle_read_timeout_ms is Some(_)
   if has_incremental_limits {
     let reader = js_resp_get_reader(js_resp)
@@ -611,12 +616,10 @@ async fn FetchHttpClient::send_impl(
       match chunk_opt {
         Some(b) => {
           total += b.length().to_int64()
-          match options.max_response_bytes {
-            Some(limit) if limit > 0L && total > limit =>
-              raise @runtime.RuntimeError::IoFailure(
-                "HTTP response exceeded max_response_bytes (\{limit})",
-              )
-            _ => ()
+          if effective_max_bytes > 0L && total > effective_max_bytes {
+            raise @runtime.RuntimeError::IoFailure(
+              "HTTP response exceeded max_response_bytes (\{effective_max_bytes})",
+            )
           }
           buf.write_bytesview(b[:])
         }
@@ -658,11 +661,11 @@ async fn FetchHttpClient::send_impl(
 }
 
 ///|
-async fn FetchHttpClient::send_with_redirect_hook(
+async fn FetchHttpClient::send_following_redirects(
   self : FetchHttpClient,
   req : @http.Request,
   options : @runtime.HttpSendOptions,
-  hook : (Int32, String, String) -> @runtime.RedirectDecision,
+  hook? : (Int32, String, String) -> @runtime.RedirectDecision,
 ) -> @http.Response raise @runtime.RuntimeError {
   let max_redirects = self.max_redirects
   let mut cur_meth = req.meth
@@ -738,7 +741,11 @@ async fn FetchHttpClient::send_with_redirect_hook(
               "HTTP redirect rejected at hop \{redirects_done + 1}: invalid or non-http(s) Location '\{loc}'",
             )
           }
-          match hook(redirects_done + 1, cur_url, next_url) {
+          let decision = match hook {
+            Some(h) => h(redirects_done + 1, cur_url, next_url)
+            None => @runtime.RedirectDecision::Follow
+          }
+          match decision {
             @runtime.RedirectDecision::Follow => {
               match resp.body {
                 @http.Body::Stream(s) => (s.cancel)("redirect_followed")

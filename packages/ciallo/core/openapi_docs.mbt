@@ -143,6 +143,11 @@ pub impl CapabilityBundle for OpenApiDocsBundle with fn install(self, app) -> Un
                 "OpenAPI document generation failed: \{reason}",
                 loc=None,
               )
+            AppBuildError::OpenApi(error~) =>
+              raise HttpError::InternalError(
+                "OpenAPI document generation failed: \{Repr(error)}",
+                loc=None,
+              )
             _ =>
               raise HttpError::InternalError(
                 "OpenAPI document generation failed",

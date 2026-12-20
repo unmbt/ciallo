@@ -29,6 +29,8 @@ pub(all) suberror AppBuildError {
   DuplicateFallback(loc~ : SourceLoc?)
   InvalidGuardConfig(reason~ : String, loc~ : SourceLoc?)
   LifecycleCycle(cycle~ : Array[String], loc~ : SourceLoc?)
+  MissingLifecycleDependency(lifecycle~ : String, dependency~ : String, loc~ : SourceLoc?)
+  OpenApi(error~ : @openapi.OpenApiError)
   AlreadyFrozen(loc~ : SourceLoc?)
 }
 pub impl Eq for AppBuildError
@@ -80,9 +82,9 @@ pub fn App::App(prefix? : String, options? : AppOptions, clock? : &@runtime.Cloc
 pub fn App::configure(Self, (Self) -> Unit raise AppBuildError) -> Self raise AppBuildError
 pub fn App::delete(Self, StringView, options? : RouteOptions, async (Context) -> @http.Response) -> Self raise AppBuildError
 pub fn App::delete_no_content(Self, StringView, options? : RouteOptions, async (Context) -> Unit) -> Self raise AppBuildError
-pub fn[Req : @json.FromJson + @schema.Schema] App::delete_no_content_with_opt_body(Self, StringView, options? : RouteOptions, async (Context, Req?) -> Unit) -> Self raise AppBuildError
+pub fn[Req : @json.FromJson + @schema.Schema] App::delete_no_content_opt_body(Self, StringView, options? : RouteOptions, async (Context, Req?) -> Unit) -> Self raise AppBuildError
 pub fn[Resp : @json.ToJson + @schema.Schema] App::delete_typed(Self, StringView, status? : Int32, options? : RouteOptions, async (Context) -> Resp) -> Self raise AppBuildError
-pub fn[Req : @json.FromJson + @schema.Schema, Resp : @json.ToJson + @schema.Schema] App::delete_typed_with_opt_body(Self, StringView, status? : Int32, options? : RouteOptions, async (Context, Req?) -> Resp) -> Self raise AppBuildError
+pub fn[Req : @json.FromJson + @schema.Schema, Resp : @json.ToJson + @schema.Schema] App::delete_typed_opt_body(Self, StringView, status? : Int32, options? : RouteOptions, async (Context, Req?) -> Resp) -> Self raise AppBuildError
 #callsite(autofill(loc))
 pub fn App::fallback(Self, allow_override? : Bool, async (Context) -> @http.Response, loc~ : SourceLoc) -> Self raise AppBuildError
 pub async fn App::fetch(Self, @http.Request, env? : @runtime.Env, exec_ctx? : @runtime.ExecutionContext) -> @http.Response
@@ -91,7 +93,7 @@ pub fn App::get(Self, StringView, options? : RouteOptions, async (Context) -> @h
 pub fn[Item : @json.ToJson + @schema.Schema] App::get_ndjson_typed(Self, StringView, options? : RouteOptions, async (Context) -> (async () -> Item?)) -> Self raise AppBuildError
 pub fn[Frame : @json.ToJson + @schema.Schema] App::get_sse_typed(Self, StringView, options? : RouteOptions, async (Context) -> (async () -> @http.TypedSseEvent[Frame]?)) -> Self raise AppBuildError
 pub fn[Resp : @json.ToJson + @schema.Schema] App::get_typed(Self, StringView, status? : Int32, options? : RouteOptions, async (Context) -> Resp) -> Self raise AppBuildError
-pub fn App::guard_group(Self, prefix? : String, before_handle? : Array[async (Context) -> @http.Response?], params_schema? : @schema.SchemaNode, query_schema? : @schema.SchemaNode, bearer_auth? : Bool, tags? : Array[String], (Self) -> Unit raise AppBuildError) -> Self raise AppBuildError
+pub fn App::guard_group(Self, prefix? : String, before_handle? : Array[async (Context) -> @http.Response?], params_schema? : @schema.SchemaNode, query_schema? : @schema.SchemaNode, security? : Array[@openapi.SecurityRequirement], tags? : Array[String], (Self) -> Unit raise AppBuildError) -> Self raise AppBuildError
 pub fn App::has_background_error_handlers(Self) -> Bool
 pub fn App::health_checks(Self) -> Array[&@runtime.HealthCheck]
 pub fn App::mount(Self, StringView, Self) -> Self raise AppBuildError
@@ -108,17 +110,19 @@ pub fn App::on_trace(Self, scope? : Scope, (TraceSummary) -> Unit) -> Self raise
 pub fn App::on_transform(Self, scope? : Scope, async (Context) -> Unit) -> Self raise AppBuildError
 pub fn App::openapi_document(Self, @openapi.OpenApiInfo) -> @openapi.OpenApiDocument raise AppBuildError
 pub fn App::patch(Self, StringView, options? : RouteOptions, async (Context) -> @http.Response) -> Self raise AppBuildError
-pub fn[Req : @json.FromJson + @schema.Schema] App::patch_no_content(Self, StringView, options? : RouteOptions, async (Context, Req) -> Unit) -> Self raise AppBuildError
+pub fn App::patch_no_content(Self, StringView, options? : RouteOptions, async (Context) -> Unit) -> Self raise AppBuildError
+pub fn[Req : @json.FromJson + @schema.Schema] App::patch_no_content_typed(Self, StringView, options? : RouteOptions, async (Context, Req) -> Unit) -> Self raise AppBuildError
 pub fn[Req : @json.FromJson + @schema.Schema, Resp : @json.ToJson + @schema.Schema] App::patch_typed(Self, StringView, status? : Int32, options? : RouteOptions, async (Context, Req) -> Resp) -> Self raise AppBuildError
 pub fn App::post(Self, StringView, options? : RouteOptions, async (Context) -> @http.Response) -> Self raise AppBuildError
 pub fn[Req : @json.FromJson + @schema.Schema, Item : @json.ToJson + @schema.Schema] App::post_ndjson_typed(Self, StringView, options? : RouteOptions, async (Context, Req) -> (async () -> Item?)) -> Self raise AppBuildError
-pub fn[Req : @json.FromJson + @schema.Schema] App::post_no_content(Self, StringView, options? : RouteOptions, async (Context, Req) -> Unit) -> Self raise AppBuildError
-pub fn App::post_no_content_unit(Self, StringView, options? : RouteOptions, async (Context) -> Unit) -> Self raise AppBuildError
+pub fn App::post_no_content(Self, StringView, options? : RouteOptions, async (Context) -> Unit) -> Self raise AppBuildError
+pub fn[Req : @json.FromJson + @schema.Schema] App::post_no_content_typed(Self, StringView, options? : RouteOptions, async (Context, Req) -> Unit) -> Self raise AppBuildError
 pub fn[Req : @json.FromJson + @schema.Schema, Frame : @json.ToJson + @schema.Schema] App::post_sse_typed(Self, StringView, options? : RouteOptions, async (Context, Req) -> (async () -> @http.TypedSseEvent[Frame]?)) -> Self raise AppBuildError
 pub fn[Req : @json.FromJson + @schema.Schema, Resp : @json.ToJson + @schema.Schema] App::post_typed(Self, StringView, status? : Int32, options? : RouteOptions, async (Context, Req) -> Resp) -> Self raise AppBuildError
 pub fn[T] App::provide(Self, @runtime.ContextKey[T], T, allow_override? : Bool) -> Self raise AppBuildError
 pub fn App::put(Self, StringView, options? : RouteOptions, async (Context) -> @http.Response) -> Self raise AppBuildError
-pub fn[Req : @json.FromJson + @schema.Schema] App::put_no_content(Self, StringView, options? : RouteOptions, async (Context, Req) -> Unit) -> Self raise AppBuildError
+pub fn App::put_no_content(Self, StringView, options? : RouteOptions, async (Context) -> Unit) -> Self raise AppBuildError
+pub fn[Req : @json.FromJson + @schema.Schema] App::put_no_content_typed(Self, StringView, options? : RouteOptions, async (Context, Req) -> Unit) -> Self raise AppBuildError
 pub fn[Req : @json.FromJson + @schema.Schema, Resp : @json.ToJson + @schema.Schema] App::put_typed(Self, StringView, status? : Int32, options? : RouteOptions, async (Context, Req) -> Resp) -> Self raise AppBuildError
 pub fn App::register_health_check(Self, &@runtime.HealthCheck) -> Self raise AppBuildError
 pub fn App::register_lifecycle(Self, &@runtime.Lifecycle) -> Self raise AppBuildError
@@ -147,7 +151,7 @@ pub struct Context {
 pub fn Context::app(Self) -> App
 pub fn Context::append_header(Self, StringView, StringView) -> Unit
 pub fn Context::attachment_response(Self, filename~ : String, content_type? : String, data~ : Bytes, inline_disposition? : Bool) -> @http.Response
-pub async fn Context::bytes(Self, max_bytes? : Int64) -> Bytes
+pub async fn Context::bytes(Self, max_bytes? : Int64) -> Bytes raise HttpError
 pub fn Context::client_ip(Self) -> String?
 pub fn Context::clock(Self) -> &@runtime.Clock
 pub fn Context::cookie(Self, StringView) -> String?
@@ -160,12 +164,13 @@ pub fn Context::env(Self) -> @runtime.Env
 pub fn Context::etag_matches(Self, StringView) -> Bool
 pub fn Context::exec_ctx(Self) -> @runtime.ExecutionContext
 pub fn[T] Context::get(Self, @runtime.ContextKey[T]) -> T?
+pub fn[T] Context::get_local(Self, @runtime.ContextKey[T]) -> T?
 pub fn[T] Context::get_state(Self, @runtime.ContextKey[T]) -> T?
 pub fn Context::header(Self, StringView) -> String?
-pub async fn Context::json(Self, max_bytes? : Int64) -> @json.Json
-pub async fn[T : @json.FromJson + @schema.Schema] Context::json_as(Self, max_bytes? : Int64) -> T
-pub async fn[T : @json.FromJson + @schema.Schema] Context::json_as_opt(Self, max_bytes? : Int64) -> T?
-pub async fn Context::json_opt(Self, max_bytes? : Int64) -> @json.Json?
+pub async fn Context::json(Self, max_bytes? : Int64) -> @json.Json raise HttpError
+pub async fn[T : @json.FromJson + @schema.Schema] Context::json_as(Self, max_bytes? : Int64) -> T raise HttpError
+pub async fn[T : @json.FromJson + @schema.Schema] Context::json_as_opt(Self, max_bytes? : Int64) -> T? raise HttpError
+pub async fn Context::json_opt(Self, max_bytes? : Int64) -> @json.Json? raise HttpError
 pub fn Context::json_response(Self, @json.Json, status? : Int32) -> @http.Response
 pub fn Context::multipart_reader(Self, limits? : @http.MultipartLimits) -> @http.MultipartReader raise HttpError
 pub fn Context::ndjson(Self, async () -> @json.Json?) -> @http.Response
@@ -173,11 +178,11 @@ pub fn Context::no_content(Self) -> @http.Response
 pub fn[T : @json.ToJson + @schema.Schema] Context::ok(Self, T) -> @http.Response
 pub fn Context::on_cleanup(Self, () -> Unit) -> Unit
 pub fn Context::param(Self, StringView) -> String?
-pub fn[T : @schema.FromParam] Context::param_as(Self, StringView) -> T raise @schema.ValidationError
+pub fn[T : @schema.FromParam] Context::param_as(Self, StringView) -> T raise HttpError
 pub fn Context::params(Self) -> @router.RouteParams
 pub fn Context::queries(Self) -> Map[String, Array[String]] raise HttpError
 pub fn Context::query(Self, StringView) -> String? raise HttpError
-pub fn[T : @json.FromJson + @schema.Schema] Context::query_as(Self) -> T raise
+pub fn[T : @json.FromJson + @schema.Schema] Context::query_as(Self) -> T raise HttpError
 #callsite(autofill(loc))
 pub async fn Context::read_uploaded_file(Self, field? : String, fallback_any_file? : Bool, default_file_name? : String, max_bytes? : Int64, max_parts? : Int32, loc~ : SourceLoc) -> UploadedFile raise HttpError
 pub fn Context::remove_header(Self, StringView) -> Unit
@@ -195,7 +200,7 @@ pub fn Context::sse_events(Self, async () -> @http.SseEvent?) -> @http.Response
 pub fn[T] Context::state(Self, @runtime.ContextKey[T]) -> T raise HttpError
 pub fn Context::status(Self, Int32) -> Unit
 pub fn Context::stream_file_response(Self, stream~ : @http.ByteStream?, total_size~ : Int64, content_type? : String, filename? : String, inline_disposition? : Bool, etag? : String, cache_control? : String, range? : @http.ByteRange, unsatisfiable? : Bool) -> @http.Response
-pub async fn Context::text(Self, max_bytes? : Int64) -> String
+pub async fn Context::text(Self, max_bytes? : Int64) -> String raise HttpError
 pub fn Context::text_response(Self, StringView, status? : Int32) -> @http.Response
 pub fn Context::trace_ctx(Self) -> @runtime.TraceContext
 pub fn Context::trace_id(Self) -> String
@@ -278,7 +283,6 @@ pub(all) struct RouteOptions {
   response_schema : @schema.SchemaNode?
   response_kind : @openapi.ResponseKind?
   error_responses : Array[@openapi.ResponseSpec]
-  bearer_auth : Bool
   security : Array[@openapi.SecurityRequirement]
   hide_from_openapi : Bool
   allow_sparse_fields : Bool
@@ -286,7 +290,7 @@ pub(all) struct RouteOptions {
   around : Array[async (Context, async (Context) -> @http.Response) -> @http.Response]
   after_handle : Array[async (Context, @http.Response) -> @http.Response]
 }
-pub fn RouteOptions::RouteOptions(operation_id? : String, status? : Int32, summary? : String, description? : String, tags? : Array[String], deprecated? : Bool, max_body_bytes? : Int64, sse_heartbeat_ms? : Int32, params_schema? : @schema.SchemaNode, query_schema? : @schema.SchemaNode, body_schema? : @schema.SchemaNode, request_body? : @openapi.RequestBodySpec, response_schema? : @schema.SchemaNode, response_kind? : @openapi.ResponseKind, error_responses? : Array[@openapi.ResponseSpec], bearer_auth? : Bool, security? : Array[@openapi.SecurityRequirement], hide_from_openapi? : Bool, allow_sparse_fields? : Bool, before_handle? : Array[async (Context) -> @http.Response?], around? : Array[async (Context, async (Context) -> @http.Response) -> @http.Response], after_handle? : Array[async (Context, @http.Response) -> @http.Response]) -> Self
+pub fn RouteOptions::RouteOptions(operation_id? : String, status? : Int32, summary? : String, description? : String, tags? : Array[String], deprecated? : Bool, max_body_bytes? : Int64, sse_heartbeat_ms? : Int32, params_schema? : @schema.SchemaNode, query_schema? : @schema.SchemaNode, body_schema? : @schema.SchemaNode, request_body? : @openapi.RequestBodySpec, response_schema? : @schema.SchemaNode, response_kind? : @openapi.ResponseKind, error_responses? : Array[@openapi.ResponseSpec], security? : Array[@openapi.SecurityRequirement], hide_from_openapi? : Bool, allow_sparse_fields? : Bool, before_handle? : Array[async (Context) -> @http.Response?], around? : Array[async (Context, async (Context) -> @http.Response) -> @http.Response], after_handle? : Array[async (Context, @http.Response) -> @http.Response]) -> Self
 pub fn[P : @schema.Schema] RouteOptions::with_params(Self, P?) -> Self
 pub fn[Q : @schema.Schema] RouteOptions::with_query(Self, Q?) -> Self
 

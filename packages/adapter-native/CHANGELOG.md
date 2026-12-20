@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.5.0 - 2026-12-20
+
+### Minor Changes
+
+- [`b878ab3`](https://github.com/unmbt/ciallo/commit/b878ab398175992b343a9a2a8f9f447dc133115e) - v0.5 Round 4 Wave 2 (core routing DX, security primitives, cross-target env/file I/O, and unified adapter options — ADR-026):
+  - `unmbt/ciallo` (`ciallo/core` & root facade): add `204 No Content` typed routes (`App::post_no_content`, `put_no_content`, `patch_no_content`, `post_no_content_unit`, `delete_no_content`) emitting `ResponseKind::Empty` and exporting `Req` OpenAPI schemas; add `tags? : Array[String]` to `App::guard_group` with order-preserving deduplication; add `Context::client_ip()` reading `remote_addr_key`; add `App::configure((App) -> Unit raise AppBuildError) -> App`; define and re-export shared `ProxyHeaderStrategy` and `TrustProxyOptions`.
+  - `unmbt/ciallo-security`: add default `PasswordHasher::hash_password_auto` generating a 16-byte CSPRNG salt (extended onto `Argon2idHasher` and `Pbkdf2Hasher`); add configurable Unicode-code-point-safe `JsonSanitizer`, `sanitize_json_value`, `sanitize_json_text`, `sanitize_query_string`, and `truncate_codepoints`.
+  - `unmbt/ciallo-native` & `unmbt/ciallo-js`: add symmetric `read_process_env()` and `async read_optional_text_file(path) -> String? raise @runtime.RuntimeError` (using dynamic `import("node:fs/promises")` on JS to keep Cloudflare Workers bundles free of static `node:*` imports); consolidate the five flat `trust_proxy*` fields into `proxy : TrustProxyOptions` across `NativeServerOptions`, `JsServeOptions`, `to_fetch_handler`, and `to_fetch_handler_with_ws` (re-exporting `ProxyHeaderStrategy` and `TrustProxyOptions`); unify `@ciallo_js.serve(app, options~, env_mapper?, on_listen?) -> JsHttpServer` to match `@ciallo_native.serve`'s options-first signature (pre-v0.5.0 breaking cleanup).
+- [`0a90590`](https://github.com/unmbt/ciallo/commit/0a90590999a00930870e20c00349757cfa5392ae) - v0.5 Round 3 Wave 3–Wave 5 (ADR-023, ADR-024, ADR-025):
+  - `ciallo-security` (ADR-023): add stateful `&@runtime.KvStore`-backed `TokenSessionManager`/`TokenSessionBundle` (SHA-256 token key isolation, sliding TTL, `ConcurrentLoginPolicy`, `revoke_subject`, atomic `grant_safe_token`/`consume_safe_token`), fine-grained guards (`require_authenticated`, `require_permission*`, `require_safe_once` returning 403 `SAFE_AUTH_REQUIRED`), `CorsOptions` (`reject_disallowed_preflight`, `allow_localhost_any_port`), multi-key `AeadKeyRing` with AAD envelope rotation, and Unicode code-point-safe `mask_*` helpers.
+  - `ciallo-resilience` & `ciallo-config` (ADR-023): add `default_concurrency_bypass`, `concurrency_limit_guard` (503 + `X-Trace-Id` + CORS preservation), atomic `repeat_submit_guard`, and `parse_dotenv` / `ConfigLoader::with_dotenv`.
+  - `ciallo-redis` & `ciallo-redis-plugin` (ADR-024): default `RedisConfig.protocol_version` to RESP2 for Redis 3.0+ compatibility (with RESP3→RESP2 fallback), add `RedisLock`/`RedisLockLease` (`try_acquire`, `acquire`, `with_lock`, atomic Lua `extend_ttl`/`release`), align `RedisKvStore` with full `@runtime.KvStore` semantics, and inject `lock_key`.
+  - `ciallo-queue` (ADR-024): add 6-field `CronExpr::parse_with_seconds`, pure-calendar `next_run_ms`/`next_n_runs_ms` with `tz_offset_mins`, and resident `@runtime.Lifecycle` `CronRunner` with dynamic job management, concurrency/reentrancy guards, lock/audit hooks, and bounded graceful drain.
+  - `webstd`, `ciallo`, `ciallo-native`, `ciallo-js`, `ciallo-blob`, `ciallo-data`, `ciallo-compress` (ADR-025): add RFC 9110 `ByteRange`/`parse_byte_range` and `filter_hop_by_hop_headers`, `HttpSendOptions`/`HttpClient::send_with_options` with true bidirectional streaming across Native and JS (`ReadableStream` + `duplex: "half"`, `idle_read_timeout_ms`, `max_response_bytes`, `decompress`), `Context::etag_matches`/`stream_file_response` (200/206/304/416), `BlobStore` streaming extensions (`head`/`put_stream`/`get_stream`), pure MoonBit AWS SigV4 `S3BlobStore` and `BlobRegistry`, byte-weighted LRU+`SingleFlight` `WeightedCache[K, V]`, and zip-bomb-protected streaming `InflateStreamDecoder`.
+- v0.5.0 Round 6 release closeout (ADR-028):
+
+  - Unify all 34 public packages on version `0.5.0` (including `unmbt/ciallo-driver-mysql` and `unmbt/ciallo-blob` leaving `0.0.0`) and refresh internal dependency pins; unify `.changeset` package ID prefixes.
+  - `unmbt/ciallo`:
+    - Align `Context::get` / `require` / `get_state` / `state` on the `locals -> providers -> env` lookup chain and remove duplicate `ContextKey::new` (keep `ContextKey::ContextKey`).
+    - Add `AppBuildError::{OpenApi, MissingLifecycleDependency}` and unify extractor contracts (`param_as`, `query_as`, `json_as`, `json_as_opt`, `bytes`, `text`, `json`, `json_opt`) on `raise HttpError` with 422/400/415 ProblemDetails.
+    - Validate optional request bodies (`delete_typed_opt_body` / `delete_no_content_opt_body`) in Stage 3 via `STAGE_BODY_OPTIONAL` before `BeforeHandle`; remove redundant NoContent `catch` fallback.
+    - Remove `RouteOptions.bearer_auth` / `OperationSpec.bearer_auth` / `guard_group(bearer_auth?)`; `security` is the sole source of truth and `bearer_security()` is re-exported from `unmbt/ciallo`.
+    - Converge route builder names: `delete_typed_opt_body`, `delete_no_content_opt_body`, `post/put/patch_no_content_typed` (typed body), `post/put/patch/delete_no_content` (bodyless).
+  - `unmbt/ciallo-native` & `unmbt/ciallo-js`: align HTTP client factories (`native_http_client(follow_redirects?)`, `fetch_http_client(max_response_bytes?)`, `max_redirects` default `5`) and rename `JsServeOptions.idle_timeout_seconds` to `keep_alive_timeout_ms` (default 65_000 ms).
+  - `unmbt/ciallo-static`: add `--target js` subpackage `unmbt/ciallo-static/cf` hosting `CfAssetsSource` (moved out of `unmbt/ciallo-js`); `adapter-js` drops its reverse dependency on `ciallo-static`.
+  - `unmbt/ciallo-gen`: extract the static Eden TS runtime into `eden_ts_runtime.mbt` with unchanged output.
+  - `unmbt/ciallo-migrate`, `unmbt/ciallo-ssr-qjs`: CLIs write errors to `stderr` and exit non-zero instead of `abort()`.
+  - `unmbt/ciallo-testing`: `TestClient::{get, delete, post_json, put_json, patch_json, ws}` propagate controlled `Error` (invalid URLs surface `@url.UrlError`) instead of `abort()`.
+
+  Migration guide: `docs/decisions/028-v05-round6-release-closeout.md`.
+
 ## 0.3.1 - 2026-12-08
 
 ### Patch Changes

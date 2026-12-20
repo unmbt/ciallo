@@ -9,6 +9,8 @@ import {
 }
 
 // Values
+pub fn bearer_security(scheme_name? : String, bearer_format? : String) -> SecurityRequirement
+
 pub fn build_document(OpenApiInfo, Array[OperationSpec]) -> OpenApiDocument raise OpenApiError
 
 pub fn escape_inline_script(String) -> String
@@ -61,10 +63,9 @@ pub(all) struct OperationSpec {
   body_schema : @schema.SchemaNode?
   request_body : RequestBodySpec?
   responses : Array[ResponseSpec]
-  bearer_auth : Bool
   security : Array[SecurityRequirement]
 }
-pub fn OperationSpec::OperationSpec(meth~ : @http.Method, path~ : String, operation_id? : String, summary? : String, description? : String, tags? : Array[String], deprecated? : Bool, params_schema? : @schema.SchemaNode, query_schema? : @schema.SchemaNode, body_schema? : @schema.SchemaNode, request_body? : RequestBodySpec, responses? : Array[ResponseSpec], bearer_auth? : Bool, security? : Array[SecurityRequirement]) -> Self
+pub fn OperationSpec::OperationSpec(meth~ : @http.Method, path~ : String, operation_id? : String, summary? : String, description? : String, tags? : Array[String], deprecated? : Bool, params_schema? : @schema.SchemaNode, query_schema? : @schema.SchemaNode, body_schema? : @schema.SchemaNode, request_body? : RequestBodySpec, responses? : Array[ResponseSpec], security? : Array[SecurityRequirement]) -> Self
 
 #non_exhaustive
 #derive(Eq, @debug.Debug)

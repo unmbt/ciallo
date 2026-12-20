@@ -98,7 +98,11 @@ fn[Req : FromJson + @schema.Schema, Resp : ToJson + @schema.Schema] App::body_ty
   self.route(meth, path, options=enriched, ctx => {
     let req_body : Req = if is_no_content_req {
       @json.from_json(Json::null()) catch {
-        _ => ctx.json_as()
+        _ =>
+          raise HttpError::InternalError(
+            "failed to decode NoContent request sentinel",
+            loc=None,
+          )
       }
     } else {
       ctx.json_as()
@@ -162,8 +166,9 @@ pub fn[Resp : ToJson + @schema.Schema] App::delete_typed(
 
 ///|
 /// Registers a typed `DELETE` route accepting an optional JSON body (`Req?`), exporting
-/// `requestBody.required = false` to OpenAPI 3.1.
-pub fn[Req : FromJson + @schema.Schema, Resp : ToJson + @schema.Schema] App::delete_typed_with_opt_body(
+/// `requestBody.required = false` to OpenAPI 3.1 while still validating the body at Stage 3
+/// before `before_handle` hooks run.
+pub fn[Req : FromJson + @schema.Schema, Resp : ToJson + @schema.Schema] App::delete_typed_opt_body(
   self : App,
   path : StringView,
   status? : Int32,
@@ -177,7 +182,7 @@ pub fn[Req : FromJson + @schema.Schema, Resp : ToJson + @schema.Schema] App::del
   )
   let enriched : RouteOptions = {
     ..resp_enriched,
-    body_schema: None,
+    body_schema: Some(@schema.Schema::schema_ref((None : Req?))),
     request_body: Some(
       @openapi.RequestBodySpec::Json(
         schema=@schema.Schema::schema_ref((None : Req?)),
@@ -216,7 +221,11 @@ fn[Req : FromJson + @schema.Schema] App::body_no_content_route(
   self.route(meth, path, options=enriched, ctx => {
     let req_body : Req = if is_no_content_req {
       @json.from_json(Json::null()) catch {
-        _ => ctx.json_as()
+        _ =>
+          raise HttpError::InternalError(
+            "failed to decode NoContent request sentinel",
+            loc=None,
+          )
       }
     } else {
       ctx.json_as()
@@ -248,9 +257,9 @@ fn App::unit_no_content_route(
 }
 
 ///|
-/// Registers a typed `POST` route returning `204 No Content` with `ResponseKind::Empty`
-/// and automatically exporting `Req`'s schema to OpenAPI.
-pub fn[Req : FromJson + @schema.Schema] App::post_no_content(
+/// Registers a typed `POST` route with a required JSON body returning `204 No Content`
+/// with `ResponseKind::Empty` and automatically exporting `Req`'s schema to OpenAPI.
+pub fn[Req : FromJson + @schema.Schema] App::post_no_content_typed(
   self : App,
   path : StringView,
   options~ : RouteOptions = RouteOptions::RouteOptions(),
@@ -260,9 +269,9 @@ pub fn[Req : FromJson + @schema.Schema] App::post_no_content(
 }
 
 ///|
-/// Registers a typed `PUT` route returning `204 No Content` with `ResponseKind::Empty`
-/// and automatically exporting `Req`'s schema to OpenAPI.
-pub fn[Req : FromJson + @schema.Schema] App::put_no_content(
+/// Registers a typed `PUT` route with a required JSON body returning `204 No Content`
+/// with `ResponseKind::Empty` and automatically exporting `Req`'s schema to OpenAPI.
+pub fn[Req : FromJson + @schema.Schema] App::put_no_content_typed(
   self : App,
   path : StringView,
   options~ : RouteOptions = RouteOptions::RouteOptions(),
@@ -272,9 +281,9 @@ pub fn[Req : FromJson + @schema.Schema] App::put_no_content(
 }
 
 ///|
-/// Registers a typed `PATCH` route returning `204 No Content` with `ResponseKind::Empty`
-/// and automatically exporting `Req`'s schema to OpenAPI.
-pub fn[Req : FromJson + @schema.Schema] App::patch_no_content(
+/// Registers a typed `PATCH` route with a required JSON body returning `204 No Content`
+/// with `ResponseKind::Empty` and automatically exporting `Req`'s schema to OpenAPI.
+pub fn[Req : FromJson + @schema.Schema] App::patch_no_content_typed(
   self : App,
   path : StringView,
   options~ : RouteOptions = RouteOptions::RouteOptions(),
@@ -285,13 +294,35 @@ pub fn[Req : FromJson + @schema.Schema] App::patch_no_content(
 
 ///|
 /// Registers a bodyless `POST` route returning `204 No Content` with `ResponseKind::Empty`.
-pub fn App::post_no_content_unit(
+pub fn App::post_no_content(
   self : App,
   path : StringView,
   options~ : RouteOptions = RouteOptions::RouteOptions(),
   handler : async (Context) -> Unit,
 ) -> App raise AppBuildError {
   self.unit_no_content_route(@http.Method::Post, path, options, handler)
+}
+
+///|
+/// Registers a bodyless `PUT` route returning `204 No Content` with `ResponseKind::Empty`.
+pub fn App::put_no_content(
+  self : App,
+  path : StringView,
+  options~ : RouteOptions = RouteOptions::RouteOptions(),
+  handler : async (Context) -> Unit,
+) -> App raise AppBuildError {
+  self.unit_no_content_route(@http.Method::Put, path, options, handler)
+}
+
+///|
+/// Registers a bodyless `PATCH` route returning `204 No Content` with `ResponseKind::Empty`.
+pub fn App::patch_no_content(
+  self : App,
+  path : StringView,
+  options~ : RouteOptions = RouteOptions::RouteOptions(),
+  handler : async (Context) -> Unit,
+) -> App raise AppBuildError {
+  self.unit_no_content_route(@http.Method::Patch, path, options, handler)
 }
 
 ///|
@@ -307,8 +338,8 @@ pub fn App::delete_no_content(
 
 ///|
 /// Registers a `DELETE` route returning `204 No Content` with an optional typed JSON body (`Req?`),
-/// exporting `requestBody.required = false` to OpenAPI 3.1.
-pub fn[Req : FromJson + @schema.Schema] App::delete_no_content_with_opt_body(
+/// exporting `requestBody.required = false` to OpenAPI 3.1 while validating present bodies at Stage 3.
+pub fn[Req : FromJson + @schema.Schema] App::delete_no_content_opt_body(
   self : App,
   path : StringView,
   options~ : RouteOptions = RouteOptions::RouteOptions(),
@@ -317,7 +348,7 @@ pub fn[Req : FromJson + @schema.Schema] App::delete_no_content_with_opt_body(
   let enriched : RouteOptions = {
     ..options,
     status: Some(204),
-    body_schema: None,
+    body_schema: Some(@schema.Schema::schema_ref((None : Req?))),
     request_body: Some(
       @openapi.RequestBodySpec::Json(
         schema=@schema.Schema::schema_ref((None : Req?)),
@@ -566,7 +597,6 @@ fn App::collect_openapi_operations(
         body_schema?=opt.body_schema,
         request_body?=opt.request_body,
         responses~,
-        bearer_auth=opt.bearer_auth,
         security=opt.security,
       ),
     )
@@ -598,11 +628,6 @@ pub fn App::openapi_document(
         operation_id~,
         routes=(first_route, second_route),
       )
-    @openapi.OpenApiError::.. =>
-      raise AppBuildError::InvalidPattern(
-        pattern="",
-        reason="OpenAPI generation error",
-        loc=None,
-      )
+    @openapi.OpenApiError::.. as error => raise AppBuildError::OpenApi(error~)
   }
 }

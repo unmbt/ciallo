@@ -138,8 +138,9 @@ fn sort_lifecycles_topological(
         if dep == lname {
           raise AppBuildError::LifecycleCycle(cycle=[lname, lname], loc=None)
         }
-        raise AppBuildError::InvalidGuardConfig(
-          reason="lifecycle '\{lname}' depends on unregistered lifecycle '\{dep}'",
+        raise AppBuildError::MissingLifecycleDependency(
+          lifecycle=lname,
+          dependency=dep,
           loc=None,
         )
       }
@@ -168,8 +169,9 @@ fn sort_lifecycles_topological(
           }
         }
         None =>
-          raise AppBuildError::InvalidGuardConfig(
-            reason="lifecycle '\{lname}' depends on unregistered lifecycle '\{dep}'",
+          raise AppBuildError::MissingLifecycleDependency(
+            lifecycle=lname,
+            dependency=dep,
             loc=None,
           )
       }

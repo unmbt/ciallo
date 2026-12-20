@@ -233,7 +233,7 @@ impl BlobStore with fn get_stream(self, key~ : String, range? : @http.ByteRange)
 
 ///|
 /// Strongly-typed DI / per-request `Env` context key for `&BlobStore`.
-pub let blob_store_key : @runtime.ContextKey[&BlobStore] = @runtime.ContextKey::new(
+pub let blob_store_key : @runtime.ContextKey[&BlobStore] = @runtime.ContextKey::ContextKey(
   "ciallo.blob.store",
   missing_status=503,
   missing_detail="BlobStore is not configured",
@@ -648,22 +648,22 @@ pub impl @core.CapabilityBundle for BlobBundle with fn install(self, app) -> Uni
     Some(singleton) => ignore(app.provide(blob_store_key, singleton))
     None => ()
   }
-  let singleton_opt = self.store
+  // Per-request `Env` bindings (e.g. Cloudflare R2) must override the singleton
+  // provider for the whole request, including route-level `before_handle` hooks.
+  // Seed the binding into request locals during Stage 2 (before Stage 3 validation
+  // and Stage 4 before_handle), while preserving any explicit request-local
+  // override set by an earlier hook. `on_parse` propagates cleanly through
+  // `guard_group` (including prefixless groups), unlike root-only `on_request`.
   ignore(
-    app.on_before_handle(scope=@core.Scope::Global, ctx => {
-      match ctx.get(blob_store_key) {
+    app.on_parse(scope=@core.Scope::Global, ctx => {
+      match ctx.get_local(blob_store_key) {
         Some(_) => ()
         None =>
-          match ctx.get_state(blob_store_key) {
+          match ctx.env().get_binding(blob_store_key) {
             Some(s) => ctx.set(blob_store_key, s)
-            None =>
-              match singleton_opt {
-                Some(s) => ctx.set(blob_store_key, s)
-                None => ()
-              }
+            None => ()
           }
       }
-      None
     }),
   )
 }

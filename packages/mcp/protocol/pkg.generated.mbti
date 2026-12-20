@@ -476,6 +476,7 @@ pub(all) struct McpTool {
   param_names : Array[String]
   query_names : Array[String]
   body_is_wrapped : Bool
+  body_wrapper_key : String
   body_fields : Array[String]
   bearer_auth : Bool
   is_streaming : Bool

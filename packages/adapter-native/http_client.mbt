@@ -362,6 +362,7 @@ priv struct PooledHttpConn {
 /// per-origin HTTP/1.1 Keep-Alive connection pooling.
 pub struct NativeHttpClient {
   priv timeout_ms : Int32
+  priv follow_redirects : Bool
   priv max_response_bytes : Int64
   priv max_redirects : Int32
   priv max_idle_per_origin : Int32
@@ -372,9 +373,10 @@ pub struct NativeHttpClient {
 
 ///|
 /// Creates a production Native `@runtime.HttpClient` with configurable timeout,
-/// buffered response cap, redirect limit, and per-origin Keep-Alive pool settings.
+/// redirect behavior, buffered response cap, and per-origin Keep-Alive pool settings.
 pub fn native_http_client(
   timeout_ms~ : Int32 = 30_000,
+  follow_redirects~ : Bool = true,
   max_response_bytes~ : Int64 = 16_777_216L,
   max_redirects~ : Int32 = 5,
   max_idle_per_origin~ : Int32 = 16,
@@ -382,6 +384,7 @@ pub fn native_http_client(
 ) -> NativeHttpClient {
   {
     timeout_ms,
+    follow_redirects,
     max_response_bytes,
     max_redirects,
     max_idle_per_origin: if max_idle_per_origin < 0 {
@@ -991,7 +994,7 @@ async fn NativeHttpClient::send_with_limit(
   req : @http.Request,
   options : @runtime.HttpSendOptions,
 ) -> @http.Response raise @runtime.RuntimeError {
-  let max_redirects = if options.follow_redirects {
+  let max_redirects = if options.follow_redirects && self.follow_redirects {
     self.max_redirects
   } else {
     0
@@ -1044,6 +1047,7 @@ async fn NativeHttpClient::send_with_limit(
       idle_read_timeout_ms=options.idle_read_timeout_ms,
       max_response_bytes=effective_max_bytes,
       decompress=options.decompress,
+      on_redirect?=options.on_redirect,
     )
   }
 }

@@ -1,5 +1,5 @@
 ///|
-pub let db_key : @ciallo.ContextKey[@orm_query.Db] = @ciallo.ContextKey::new(
+pub let db_key : @ciallo.ContextKey[@orm_query.Db] = @ciallo.ContextKey::ContextKey(
   "enterprise.db",
   missing_status=500,
 )

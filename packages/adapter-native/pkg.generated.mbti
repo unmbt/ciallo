@@ -10,7 +10,7 @@ import {
 }
 
 // Values
-pub fn native_http_client(timeout_ms? : Int32, max_response_bytes? : Int64, max_redirects? : Int32, max_idle_per_origin? : Int32, idle_timeout_ms? : Int64) -> NativeHttpClient
+pub fn native_http_client(timeout_ms? : Int32, follow_redirects? : Bool, max_response_bytes? : Int64, max_redirects? : Int32, max_idle_per_origin? : Int32, idle_timeout_ms? : Int64) -> NativeHttpClient
 
 pub async fn read_optional_text_file(StringView) -> String? raise @runtime.RuntimeError
 

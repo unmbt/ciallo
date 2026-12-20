@@ -16,6 +16,12 @@ pub(all) suberror AppBuildError {
   DuplicateFallback(loc~ : SourceLoc?)
   InvalidGuardConfig(reason~ : String, loc~ : SourceLoc?)
   LifecycleCycle(cycle~ : Array[String], loc~ : SourceLoc?)
+  MissingLifecycleDependency(
+    lifecycle~ : String,
+    dependency~ : String,
+    loc~ : SourceLoc?,
+  )
+  OpenApi(error~ : @openapi.OpenApiError)
   AlreadyFrozen(loc~ : SourceLoc?)
 }
 
@@ -58,6 +64,11 @@ pub impl Eq for AppBuildError with fn equal(self, other) -> Bool {
     ) => r1 == r2 && opt_loc_eq(l1, l2)
     (LifecycleCycle(cycle=c1, loc=l1), LifecycleCycle(cycle=c2, loc=l2)) =>
       c1 == c2 && opt_loc_eq(l1, l2)
+    (
+      MissingLifecycleDependency(lifecycle=l1, dependency=d1, loc=loc1),
+      MissingLifecycleDependency(lifecycle=l2, dependency=d2, loc=loc2),
+    ) => l1 == l2 && d1 == d2 && opt_loc_eq(loc1, loc2)
+    (OpenApi(error=e1), OpenApi(error=e2)) => e1 == e2
     (AlreadyFrozen(loc=l1), AlreadyFrozen(loc=l2)) => opt_loc_eq(l1, l2)
     _ => false
   }
@@ -509,7 +520,7 @@ pub fn HttpError::to_response(
 }
 
 ///|
-pub let remote_addr_key : @runtime.ContextKey[String] = @runtime.ContextKey::new(
+pub let remote_addr_key : @runtime.ContextKey[String] = @runtime.ContextKey::ContextKey(
   "ciallo.remote_addr",
   missing_status=500,
 )
@@ -623,7 +634,7 @@ pub(all) struct RouteOptions {
   response_schema : @schema.SchemaNode?
   response_kind : @openapi.ResponseKind?
   error_responses : Array[@openapi.ResponseSpec]
-  bearer_auth : Bool
+  /// OpenAPI security requirements; the single source of truth for route auth declarations.
   security : Array[@openapi.SecurityRequirement]
   hide_from_openapi : Bool
   allow_sparse_fields : Bool
@@ -649,7 +660,6 @@ pub fn RouteOptions::RouteOptions(
   response_schema? : @schema.SchemaNode,
   response_kind? : @openapi.ResponseKind,
   error_responses~ : Array[@openapi.ResponseSpec] = [],
-  bearer_auth~ : Bool = false,
   security~ : Array[@openapi.SecurityRequirement] = [],
   hide_from_openapi~ : Bool = false,
   allow_sparse_fields~ : Bool = false,
@@ -673,7 +683,6 @@ pub fn RouteOptions::RouteOptions(
     response_schema,
     response_kind,
     error_responses: error_responses.copy(),
-    bearer_auth,
     security: security.copy(),
     hide_from_openapi,
     allow_sparse_fields,

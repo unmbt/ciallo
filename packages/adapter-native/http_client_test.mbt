@@ -608,6 +608,37 @@ async test "native_http_client send_with_options: streaming upload/download, bou
     assert_eq(loop_resp.status, 302)
     assert_eq(loop_hops.val, 2)
 
+    // 10. Factory follow_redirects=false disables redirects for HttpClient::send
+    let no_follow_client = @ciallo_native.native_http_client(
+      timeout_ms=5000,
+      follow_redirects=false,
+    )
+    defer no_follow_client.close()
+    let no_follow_resp = @runtime.HttpClient::send(
+      no_follow_client,
+      @http.Request::Request(meth=@http.Method::Get, url="\{base}/redir"),
+    )
+    assert_eq(no_follow_resp.status, 302)
+
+    // 11. timeout_ms=0 (no timeout) still invokes the on_redirect hook
+    let zero_timeout_client = @ciallo_native.native_http_client(timeout_ms=0)
+    defer zero_timeout_client.close()
+    let zero_hops : Ref[Int32] = { val: 0, }
+    let zero_resp = @runtime.HttpClient::send_with_options(
+      zero_timeout_client,
+      @http.Request::Request(meth=@http.Method::Get, url="\{base}/redir"),
+      @runtime.HttpSendOptions::HttpSendOptions(follow_redirects=true, on_redirect=(
+        _hop,
+        _cur,
+        _target,
+      ) => {
+        zero_hops.val = zero_hops.val + 1
+        @runtime.RedirectDecision::Follow
+      }),
+    )
+    assert_eq(zero_resp.status, 200)
+    assert_eq(zero_hops.val, 1)
+
     server_task.cancel()
   })
 }

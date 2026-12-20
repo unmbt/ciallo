@@ -1,6 +1,9 @@
 import {
   "moonbitlang/core/async",
+  "moonbitlang/core/async/stdio",
   "moonbitlang/core/debug",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/env",
   "moonbitlang/core/string",
   "unmbt/cac",
   "unmbt/ciallo-ssr-qjs/pack",
@@ -18,5 +21,6 @@ options(
   "allow-experimental-packages": [
     "moonbitlang/core/async",
     "moonbitlang/core/async/fs",
+    "moonbitlang/core/async/stdio",
   ],
 )

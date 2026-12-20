@@ -49,4 +49,4 @@ pub fn worker_fetch(req : @ciallo_js.JsRequest, env : @ciallo_js.JsEnv, ctx : @c
 ## `JsEnv` Bindings & Cloudflare `[assets]`
 - Read string vars safely via `js_env.has(key)`, `js_env.get_var(key)`, and `js_env.copy_vars(builder, keys)` (ignores `Object.prototype` properties and non-strings).
 - Extract Cloudflare Fetcher / Service Bindings via `js_env.get_fetcher("ASSETS")` or arbitrary opaque `#external` bindings via `js_env.get_binding_raw(key)`.
-- Wrap `env.ASSETS` as an `@static.AssetSource` via `CfAssetsSource::from_js_env(js_env)` (404 returns `None` to fall through to `SsrBundle` / app fallback).
+- Cloudflare `[assets]` bridging (`CfAssetsSource`) now lives in `unmbt/ciallo-static/cf` (`@cf.CfAssetsSource::from_js_env(js_env)`, 404 returns `None` to fall through to `SsrBundle` / app fallback); `unmbt/ciallo-js` stays a pure adapter and no longer depends on `ciallo-static`.

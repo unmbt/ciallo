@@ -198,13 +198,21 @@ fn parse_database_url(raw_url : String) -> Result[LiveDbTarget, String] {
 }
 
 ///|
+async fn[T] cli_fail(msg : String) -> T {
+  @stdio.stderr.write(@utf8.encode("error: \{msg}\n")) catch {
+    _ => println("error: \{msg}")
+  }
+  @env.exit(1)
+}
+
+///|
 async fn open_live_driver(
   raw_url : String,
   read_only_hint~ : Bool = false,
 ) -> LiveDriverHandle {
   let target = match parse_database_url(raw_url) {
     Ok(t) => t
-    Err(msg) => abort(msg)
+    Err(msg) => cli_fail(msg)
   }
   match target {
     Postgres(url) => LiveDriverHandle::Pg(@driver_pg.PgDriver::from_url(url))
@@ -480,7 +488,7 @@ fn build_migrate_cli() -> @cac.CAC {
   |> ignore
 
   cli.help() |> ignore
-  cli.version("0.2.0") |> ignore
+  cli.version("0.5.0") |> ignore
   cli
 }
 
@@ -708,10 +716,10 @@ async fn main {
   let env_url = @env.get_env_vars().get("DATABASE_URL").unwrap_or("")
   let action = match parse_migrate_cli(user_argv, env_url~) {
     Ok(a) => a
-    Err(msg) => abort(msg)
+    Err(msg) => cli_fail(msg)
   }
   let output = execute_action(action) catch {
-    err => abort("ciallo-migrate error: \{Repr(err)}")
+    err => cli_fail("ciallo-migrate error: \{Repr(err)}")
   }
   for line in output {
     println(line)

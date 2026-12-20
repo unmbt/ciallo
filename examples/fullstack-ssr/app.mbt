@@ -2,7 +2,7 @@
 pub fn api_info() -> @ciallo.OpenApiInfo {
   @ciallo.OpenApiInfo::OpenApiInfo(
     title="Ciallo Fullstack WinterTC SSR API",
-    version="0.4.0",
+    version="0.5.0",
     description="Contracted API endpoints consumed by both Native QuickJS and JS/Edge WinterTC SSR engines via http://ciallo.internal",
   )
 }

@@ -1,20 +1,20 @@
 ///|
 /// 强类型 Redis 客户端依赖注入键（供 CapabilityBundle 注册并在 Handler 中 ctx.state(redis_key) 获取）
-pub let redis_key : @runtime.ContextKey[@redis_client.RedisClient] = @runtime.ContextKey::new(
+pub let redis_key : @runtime.ContextKey[@redis_client.RedisClient] = @runtime.ContextKey::ContextKey(
   "ciallo.redis.client",
   missing_status=500,
 )
 
 ///|
 /// 强类型 KvStore 依赖注入键
-pub let kv_key : @runtime.ContextKey[&@runtime.KvStore] = @runtime.ContextKey::new(
+pub let kv_key : @runtime.ContextKey[&@runtime.KvStore] = @runtime.ContextKey::ContextKey(
   "ciallo.redis.kv",
   missing_status=500,
 )
 
 ///|
 /// 强类型分布式锁依赖注入键
-pub let lock_key : @runtime.ContextKey[@redis_client.RedisLock] = @runtime.ContextKey::new(
+pub let lock_key : @runtime.ContextKey[@redis_client.RedisLock] = @runtime.ContextKey::ContextKey(
   "ciallo.redis.lock",
   missing_status=500,
 )

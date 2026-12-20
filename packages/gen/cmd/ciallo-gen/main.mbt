@@ -380,7 +380,7 @@ fn build_gen_root_cli() -> @cac.CAC {
   )
   |> ignore
 
-  cli.help().version("0.4.0", custom_flags="-V, --version") |> ignore
+  cli.help().version("0.5.0", custom_flags="-V, --version") |> ignore
   cli
 }
 

@@ -1,6 +1,6 @@
 ///|
 /// 强类型数据库依赖注入键（供 CapabilityBundle 挂载并在 Handler 中 ctx.require(@orm_plugin.db_key) 获取）
-pub let db_key : @runtime.ContextKey[@query.Db] = @runtime.ContextKey::new(
+pub let db_key : @runtime.ContextKey[@query.Db] = @runtime.ContextKey::ContextKey(
   "ciallo.orm.db",
   missing_status=500,
 )
@@ -199,9 +199,10 @@ impl @runtime.Lifecycle for OrmLifecycle with fn on_stop(self) -> Unit {
 /// Dual-mode ORM capability bundle supporting both:
 /// - Singleton `Db` mode (Native SQLite / Postgres / Node / Bun): registers `app.provide(db_key, db)`,
 ///   `SELECT 1` readiness `HealthCheck`, `Lifecycle` background/close hooks, `data_error_mapper`,
-///   and per-request `traceparent`/`route`/`actor_id` `QueryContext` injection.
+///   and per-request `traceparent`/`route`/`actor_id` `QueryContext` enrichment before the handler.
 /// - Per-request `Env`-bound `Db` mode (Cloudflare Workers D1): omits singleton provider/health/lifecycle,
-///   registers `data_error_mapper`, and enriches per-request `ctx.get(db_key)` with `traceparent`/`route`/`actor_id`.
+///   registers `data_error_mapper`, seeds the Env binding into request locals during Stage 2, and enriches
+///   the effective per-request `Db` (including route-level local overrides) with `traceparent`/`route`/`actor_id`.
 pub struct OrmBundle {
   priv name : String
   priv seed : String?
@@ -266,15 +267,33 @@ pub impl @core.CapabilityBundle for OrmBundle with fn install(self, app) -> Unit
   }
   let singleton_db_opt = self.db
   let actor_extractor = self.actor_id_extractor
+  // Per-request Env bindings (e.g. Cloudflare D1) must override the singleton
+  // provider for the whole request, including route-level `before_handle` hooks.
+  // Seed the binding into request locals during Stage 2 (before Stage 3 validation
+  // and Stage 4 before_handle), while preserving any explicit request-local
+  // override set by an earlier hook. `on_parse` propagates cleanly through
+  // `guard_group` (including prefixless groups), unlike root-only `on_request`.
   ignore(
-    app.on_before_handle(scope=@core.Scope::Global, ctx => {
+    app.on_parse(scope=@core.Scope::Global, ctx => {
+      match ctx.get_local(db_key) {
+        Some(_) => ()
+        None =>
+          match ctx.env().get_binding(db_key) {
+            Some(d) => ctx.set(db_key, d)
+            None => ()
+          }
+      }
+    }),
+  )
+  // Enrich the effective per-request `Db` at the around stage (after all
+  // `before_handle` hooks) so the seeded Env binding / singleton provider AND
+  // explicit request-local overrides set by route hooks all receive
+  // `traceparent` / `route` / `actor_id`.
+  ignore(
+    app.on_around(scope=@core.Scope::Global, (ctx, next) => {
       let maybe_db : @query.Db? = match ctx.get(db_key) {
         Some(d) => Some(d)
-        None =>
-          match ctx.get_state(db_key) {
-            Some(d) => Some(d)
-            None => singleton_db_opt
-          }
+        None => singleton_db_opt
       }
       match maybe_db {
         Some(base_db) => {
@@ -297,7 +316,7 @@ pub impl @core.CapabilityBundle for OrmBundle with fn install(self, app) -> Unit
         }
         None => ()
       }
-      None
+      next(ctx)
     }),
   )
 }
@@ -317,7 +336,7 @@ pub fn bundle(
 
 ///|
 /// 一键 ORM 能力包（请求级 Env 绑定模式，适用于 Cloudflare Workers D1）：
-/// 不挂载单例 Provider / 探针 / Lifecycle，仅全局注册 RFC 9457 DataError 映射与 `on_before_handle` 上下文注入
+/// 不挂载单例 Provider / 探针 / Lifecycle，仅全局注册 RFC 9457 DataError 映射、Stage 2 Env 绑定播种与 around 阶段上下文注入
 pub fn bundle_per_request(
   name~ : String = "ciallo-orm",
   seed? : String,

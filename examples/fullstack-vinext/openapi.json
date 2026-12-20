@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Ciallo + Vinext (React 19) Fullstack Demo API",
-    "version": "0.4.0",
+    "version": "0.5.0",
     "description": "Interactive Ciallo API consumed by Vinext React 19 Streaming Suspense SSR (http://ciallo.internal loopback) and Client Components"
   },
   "paths": {

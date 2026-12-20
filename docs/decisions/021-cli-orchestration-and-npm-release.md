@@ -2,7 +2,7 @@
 
 - **状态**：Accepted
 - **日期**：2026-12-12
-- **关联规划**：[`docs/v05-fullstack-dx-plan.md`](../v05-fullstack-dx-plan.md)（Round 2 `TASK-06`）
+- **关联规划**：原 `docs/v05-fullstack-dx-plan.md`（Round 2 `TASK-06`，已完成并清理；现行计划见 [`docs/next-plan.md`](../next-plan.md)）
 
 ## 1. 背景
 

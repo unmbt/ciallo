@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.5.0 - 2026-12-20
+
+### Minor Changes
+
+- [`027153a`](https://github.com/unmbt/ciallo/commit/027153aebbab9d936090e312779ad758cc151ddb) - v0.5 Wave 1 fullstack DX enhancements (`TASK-01`..`TASK-06`):
+  - `unmbt/ciallo-ssr` (`TASK-01`, `TASK-05`): add idempotent `AsyncLocalStorage`-scoped `globalThis.fetch` loopback interception to `JsNativeModuleEngine::from_esm_handler(patch_global_fetch~ = true)` with clean outer ALS restoration; add optional `lifecycle` / `health_check` auto-registration and per-request `asset_source_key` support to `SsrBundle`.
+  - `unmbt/ciallo-ssr-qjs` (`TASK-05`): add `QjsSsrEngine::ssr_bundle(...)` convenience helper wiring `SsrEngine`, `Lifecycle`, and `HealthCheck` in one call.
+  - `unmbt/ciallo-orm` (`TASK-02`, `TASK-03`, `TASK-06`): add `D1GuardDriver` to `unmbt/ciallo-orm/testing` enforcing Cloudflare D1's 100 bind-parameter cap, buffered-batch transactions, no write/RETURNING queries in tx, no interactive write-then-read, and savepoint watermark rollback; extend `unmbt/ciallo-orm/plugin` with dual-mode `OrmBundle` (`bundle`, `bundle_per_request`, `actor_id_extractor`) supporting both singleton DB and per-request Cloudflare D1 `Env` bindings; add `chunk_by_bind_limit` and `sql_placeholders` to `unmbt/ciallo-orm/query` (re-exported at root).
+  - `unmbt/ciallo-js` & `unmbt/ciallo-driver-d1` (`TASK-04`): add `JsEnv::{has, get_var, copy_vars, get_fetcher, get_binding_raw}`, `JsFetcher`, and `CfAssetsSource` (`impl @static.AssetSource`) to `unmbt/ciallo-js`; add zero-dependency `D1Database::from_env` and `D1Driver::from_env` to `unmbt/ciallo-driver-d1`.
+  - `unmbt/ciallo-driver-sqlite` (`TASK-06`): add `SqliteConfig::create_parent_dirs` (default `true`) and `sqlite_parent_dir` to automatically create missing parent directories for file-backed SQLite databases on Native and JS (Node/Bun).
+- [`255d259`](https://github.com/unmbt/ciallo/commit/255d2595b1051de1e5d3ca029ef4c37236963ceb) - v0.5 Wave 2 fullstack DX enhancements (`TASK-07`..`TASK-10`):
+  - `unmbt/ciallo-blob` (`TASK-07`): new Tier 2 cross-target writable blob/attachment storage package providing `BlobStore`, `BlobObject`, `BlobError`, strict `validate_blob_key`, `MemoryBlobStore`, symlink/realpath-hardened `FsBlobStore` (Native `@fs` + JS `node:fs/promises` with isolated `data/` + `meta/` sidecar layout), zero-dependency Cloudflare `R2BlobStore` (`--target js`, `JsR2Bucket::from_env` / `R2BlobStore::from_js_env`), and dual-mode `BlobBundle` with RFC 9457 `blob_error_mapper`.
+  - `unmbt/ciallo-gen` (`TASK-08`): add `collect_migration_files`, `generate_migrations_embed_source`, and `ciallo-gen migrate embed --dir <dir> -o <out.mbt> [--fn-name ...] [--migrate-alias ...] [--check]` supporting both Wrangler `<ver>_<name>.sql` and `.up.sql`/`.down.sql` conventions with `moon fmt`-clean raw multiline output.
+  - `unmbt/ciallo` (`TASK-09`): add `OpenApiDocsOptions` and `OpenApiDocsBundle` (in `unmbt/ciallo/core`, re-exported at root) mounting `hide_from_openapi=true` `GET /openapi.json` (lazily generated and cached on first request regardless of route/mount registration order) and Scalar `GET /docs`.
+  - `unmbt/ciallo-ssr-qjs` (`TASK-10`): add combined single-command packaging mode (`--server-dir`, `--client-dir`, `--out-dir`, `--server-fn`, `--assets-fn`, `--check`) to `ciallo-qjs-pack` emitting `qjs_bundle.gen.mbt`, `qjs_bundle.gen.c`, and `assets.gen.mbt` in one invocation while preserving 100% legacy flag compatibility.
+- v0.5.0 Round 6 release closeout (ADR-028):
+
+  - Unify all 34 public packages on version `0.5.0` (including `unmbt/ciallo-driver-mysql` and `unmbt/ciallo-blob` leaving `0.0.0`) and refresh internal dependency pins; unify `.changeset` package ID prefixes.
+  - `unmbt/ciallo`:
+    - Align `Context::get` / `require` / `get_state` / `state` on the `locals -> providers -> env` lookup chain and remove duplicate `ContextKey::new` (keep `ContextKey::ContextKey`).
+    - Add `AppBuildError::{OpenApi, MissingLifecycleDependency}` and unify extractor contracts (`param_as`, `query_as`, `json_as`, `json_as_opt`, `bytes`, `text`, `json`, `json_opt`) on `raise HttpError` with 422/400/415 ProblemDetails.
+    - Validate optional request bodies (`delete_typed_opt_body` / `delete_no_content_opt_body`) in Stage 3 via `STAGE_BODY_OPTIONAL` before `BeforeHandle`; remove redundant NoContent `catch` fallback.
+    - Remove `RouteOptions.bearer_auth` / `OperationSpec.bearer_auth` / `guard_group(bearer_auth?)`; `security` is the sole source of truth and `bearer_security()` is re-exported from `unmbt/ciallo`.
+    - Converge route builder names: `delete_typed_opt_body`, `delete_no_content_opt_body`, `post/put/patch_no_content_typed` (typed body), `post/put/patch/delete_no_content` (bodyless).
+  - `unmbt/ciallo-native` & `unmbt/ciallo-js`: align HTTP client factories (`native_http_client(follow_redirects?)`, `fetch_http_client(max_response_bytes?)`, `max_redirects` default `5`) and rename `JsServeOptions.idle_timeout_seconds` to `keep_alive_timeout_ms` (default 65_000 ms).
+  - `unmbt/ciallo-static`: add `--target js` subpackage `unmbt/ciallo-static/cf` hosting `CfAssetsSource` (moved out of `unmbt/ciallo-js`); `adapter-js` drops its reverse dependency on `ciallo-static`.
+  - `unmbt/ciallo-gen`: extract the static Eden TS runtime into `eden_ts_runtime.mbt` with unchanged output.
+  - `unmbt/ciallo-migrate`, `unmbt/ciallo-ssr-qjs`: CLIs write errors to `stderr` and exit non-zero instead of `abort()`.
+  - `unmbt/ciallo-testing`: `TestClient::{get, delete, post_json, put_json, patch_json, ws}` propagate controlled `Error` (invalid URLs surface `@url.UrlError`) instead of `abort()`.
+
+  Migration guide: `docs/decisions/028-v05-round6-release-closeout.md`.
+
 ## 0.4.0 - 2026-12-08
 
 ### Minor Changes

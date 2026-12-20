@@ -45,7 +45,7 @@ Yo，欢迎误入（或者慕名点进）**ciallo** 的地盘！(ﾉ>ω<)ﾉ
 
 > [!NOTE]
 > **当前进度：`v0.1`（Web 立威）+ `v0.2`（全栈数据闭环，含 PG/MySQL/SQLite/D1 驱动）+ `v0.3`（企业级微包、MCP `2026-07-28`/`2025-11-25` 双纪元四包分层、WASI Preview 2 与 `App::ws`）+ `v0.4`（双轨三端 SSR：`ssr` / `ssr-rabbita` / `ssr-qjs`）+ `v0.5`（对象存储 `kit-blob`、流式压缩 `kit-compress`、静态资源 `kit-static`、队列驱动 `kit-queue-{redis,outbox}`、MySQL 驱动与 `js/` 伴生 pnpm 工作区 `@unmbt/ciallo-cli`）已全面落盘，并通过四目标 `--deny-warn`、`moon fmt --check`、全套 `ciallo-gen --check`、Node.js/Bun 双运行时、Wasmtime 冒烟、`moon bench` 与 `moonset` 发版门禁**
-> 工程总纲 [AGENTS.md](AGENTS.md)、二十七篇架构决策 [ADR-001 ~ ADR-027](docs/decisions/README.md) 以及 **34 个公开模块** + 8 个私有同源验证示例 + `js/` 伴生工作区均已落盘验收：
+> 工程总纲 [AGENTS.md](AGENTS.md)、二十八篇架构决策 [ADR-001 ~ ADR-028](docs/decisions/README.md) 以及 **34 个公开模块** + 8 个私有同源验证示例 + `js/` 伴生工作区均已落盘验收：
 > - **`v0.1`（Web 立威 · Phase 0–6）**：`webstd`（四目标纯核：`url` 含 IPv6/端口、`http` 含结构化 `Cookie`/CRLF 防护/`FormData`/流式 `MultipartReader`/有界 `SseDecoder`/`NdjsonDecoder`、`crypto` 零分配 SHA-256/PBKDF2 Midstate/BLAKE2b）+ `ciallo`（预编译 `CompiledRoutePlan`、零拷贝 Radix 路由、`CompiledSchema`、`Nullable[T]`/`Base64Bytes`/`SchemaRef`/`Int64String`/`Page[T]`/`CursorPage[T]`/`FieldMask`、Track 2 AST 直通脱敏、手写 RFC 9457、`*_typed`/`*_sse_typed`/`*_ndjson_typed`、`App::ws`、拓扑 `Lifecycle`、三目标 `SystemClock`）+ `ciallo-native`（单协程请求模型 + `native_http_client` + `App::ws` + 优雅排空）+ `ciallo-js`（CF Workers `fetch`/Queue/Cron + Node.js 18+/Bun `serve()` + `fetch_http_client` + 全端 `App::ws`）+ `ciallo-gen`（`moonbitlang/parser` AST 代码生成 + `ciallo-eden` TS/MoonBit 双端 SDK + `migrate` CLI）+ `ciallo-testing`（含 `sync_openapi`）；
 > - **`v0.2` / `v0.5`（全栈数据闭环 · Phase 7–9 & ADR-022）**：`ciallo-data`（统一超时预算 `Pool` + `Lease::mark_tainted` + `min_idle` + `SingleFlight` + `WeightedCache`）+ `ciallo-orm`（$O(1)$ 列索引共享 `SqlRow` + 统一 AST `QueryHook` + 完整 `DbTx` + `unmbt/ciallo-orm/testing` 事务回滚）+ 官方四大独立驱动包 **`ciallo-driver-pg`** / **`ciallo-driver-mysql`**（ADR-022 纯 MoonBit MySQL 5.7/8.0 Wire + JS `mysql2` 桥接）/ **`ciallo-driver-sqlite`**（Native `sqlite3.c` WAL C FFI + `node:sqlite`/`bun:sqlite`）/ **`ciallo-driver-d1`**（64 位安全绑定 + Buffered Batch）+ **`ciallo-migrate`**（PG/MySQL/SQLite Diff + SQLite 12 步重建表 + `rollback_migrations`）+ 纯独立 `ciallo-redis`（RESP2/3 + 游标 `RespDecoder` + `RedisPubSub` + `RedisLock` + Native/Node/Bun TCP + Edge `UpstashHttpTransport`）+ `ciallo-redis-plugin`；
 > - **`v0.3`–`v0.5`（企业级微包、AI 生态、双轨 SSR 与 JS 伴生工具链）**：按需 Tree-shake 的 **`ciallo-kit` 微包集群**（`config`/`Secret[T]`、`problem`、`log` 含 `StderrSink`、`id` Tier 0、`security` 含 `TokenSessionBundle`/`SafeAuth`/`AeadKeyRing`、`resilience`、`actuator`、`otel`、`queue` 含 `CronRunner` + `queue-redis` + `queue-outbox`、`static`、`blob` 流式对象存储、`compress` 流式压缩）、**`ciallo-mcp`（ADR-016 四包分层）**、**`ciallo-wasi`（`wasi:http@0.2.0`）**、**`ciallo-ssr` / `ciallo-ssr-rabbita` / `ciallo-ssr-qjs`**（ADR-017 双轨三端 SSR），以及 **`js/` 独立 pnpm 伴生工作区**（`@unmbt/ciallo-cli` 等，开发期 CLI 要求 Node `>= 22.5.0`，运行时 `ciallo-js` 兼容 Node 18+ / Bun 1.x / Cloudflare Workers）；`ciallo-mongo` 归入独立孵化轨道。
@@ -121,7 +121,7 @@ pub fn build_app(redis_cfg : @ciallo_redis.RedisConfig) -> @ciallo.App raise @ci
     status=201,
     options=@ciallo.RouteOptions::RouteOptions(
       summary="发布文章",
-      bearer_auth=true,
+      security=[@ciallo.bearer_security()],
     ),
     async fn(ctx, body : CreatePostReq) -> PostOut raise {
       // 自动一次校验 CreatePostReq 并写入 OpenAPI 3.1；失败直接 raise 转 RFC 9457 422！
@@ -142,7 +142,7 @@ pub fn build_app(redis_cfg : @ciallo_redis.RedisConfig) -> @ciallo.App raise @ci
 // - 内存单测：let client = @ciallo_testing.TestClient::TestClient(app); let resp = client.get("/docs")
 // - Native ：@ciallo_native.serve(app, options=@ciallo_native.NativeServerOptions::NativeServerOptions(port=8080))
 // - Workers：export default { fetch: @ciallo_js.to_fetch_handler(app) }
-// - 前端 SDK：`moonx unmbt/ciallo-gen/cmd/ciallo-gen@0.1.0 eden --from openapi.json --out ./web/src/api.ts`
+// - 前端 SDK：`moonx unmbt/ciallo-gen/cmd/ciallo-gen@0.5.0 eden --from openapi.json --out ./web/src/api.ts`
 ```
 
 > **等一下！(・_・;) 为什么 Cloudflare Workers 反而选 `--target js` 而不是 Wasm？**
@@ -257,7 +257,7 @@ That's **ciallo** in a nutshell — cheerful and cheeky on the outside, obsessiv
 
 > [!NOTE]
 > **Current status: `v0.1`–`v0.5` (34 public modules + 8 private examples + `js/` companion pnpm workspace) are implemented and verified across all 4 targets (`--deny-warn`), `moon fmt --check`, full `ciallo-gen --check`, Node.js & Bun runtimes, Wasmtime smoke, `moon bench`, and `moonset` release gates.**
-> [AGENTS.md](AGENTS.md), [ADR-001 through ADR-027](docs/decisions/README.md), and full AI-native contracts are delivered across five release waves:
+> [AGENTS.md](AGENTS.md), [ADR-001 through ADR-028](docs/decisions/README.md), and full AI-native contracts are delivered across five release waves:
 > - **`v0.1` (Web Launch · Phases 0–6)**: `webstd` (`url` IPv6/port, `http` structured `Cookie`/CRLF guard/`FormData`/streaming `MultipartReader`/bounded `SseDecoder`/`NdjsonDecoder`, `crypto` zero-alloc SHA-256/PBKDF2 midstate/BLAKE2b) + `ciallo` (`CompiledRoutePlan`, zero-copy Radix router, `CompiledSchema`, `Nullable[T]`/`Base64Bytes`/`SchemaRef`/`Int64String`/`Page[T]`/`CursorPage[T]`/`FieldMask`, Track 2 AST passthrough, RFC 9457, `*_typed`/`*_sse_typed`/`*_ndjson_typed`, `App::ws`, topological `Lifecycle`, 3-target `SystemClock`) + `ciallo-native` + `ciallo-js` (CF Workers / Node.js 18+ / Bun 1.x) + `ciallo-gen` (`moonbitlang/parser` AST codegen + `ciallo-eden` TS/MoonBit SDKs + `migrate` CLI) + `ciallo-testing`;
 > - **`v0.2` / `v0.5` (Full-Stack Data Loop · Phases 7–9 & ADR-022)**: `ciallo-data` (`Pool`, `Lease::mark_tainted`, `min_idle`, `SingleFlight`, `WeightedCache`) + `ciallo-orm` ($O(1)$ `SqlRow`, AST `QueryHook`, full `DbTx`, `unmbt/ciallo-orm/testing` rollback helper) + official drivers **`ciallo-driver-pg`** / **`ciallo-driver-mysql`** (ADR-022 pure MoonBit MySQL Wire + JS `mysql2` bridge) / **`ciallo-driver-sqlite`** / **`ciallo-driver-d1`** + **`ciallo-migrate`** + standalone `ciallo-redis` (RESP2/3, `RedisPubSub`, `RedisLock`, Node/Bun TCP, `UpstashHttpTransport`) + `ciallo-redis-plugin`;
 > - **`v0.3`–`v0.5` (Enterprise Kit, AI-Native, Dual-Track SSR & JS Tooling)**: tree-shakable **`ciallo-kit`** micro-packages (`config`/`Secret[T]`, `problem`, `log`, Tier 0 `id`, `security`, `resilience`, `actuator`, `otel`, `queue`/`CronRunner` + `queue-redis` + `queue-outbox`, `static`, `blob`, `compress`), **`ciallo-mcp` (ADR-016 4-package layering)**, **`ciallo-wasi` (`wasi:http@0.2.0`)**, **`ciallo-ssr` / `ciallo-ssr-rabbita` / `ciallo-ssr-qjs`** (ADR-017 dual-track SSR), and the **`js/` companion pnpm workspace** (`@unmbt/ciallo-cli` requires Node `>= 22.5.0` for dev/CLI tooling, while `ciallo-js` runtime remains Node 18+ / Bun / CF Workers compatible); `ciallo-mongo` remains on an independent incubation track.
@@ -309,7 +309,7 @@ pub fn build_app(redis_cfg : @ciallo_redis.RedisConfig) -> @ciallo.App raise @ci
     status=201,
     options=@ciallo.RouteOptions::RouteOptions(
       summary="Create a new post",
-      bearer_auth=true,
+      security=[@ciallo.bearer_security()],
     ),
     async fn(ctx, body : CreatePostReq) -> PostOut raise {
       // Validated once & registered to OpenAPI 3.1 automatically; failures raise RFC 9457 422!
@@ -330,7 +330,7 @@ pub fn build_app(redis_cfg : @ciallo_redis.RedisConfig) -> @ciallo.App raise @ci
 // - Unit test : let client = @ciallo_testing.TestClient::TestClient(app); let resp = client.get("/docs")
 // - Native    : @ciallo_native.serve(app, options=@ciallo_native.NativeServerOptions::NativeServerOptions(port=8080))
 // - CF Workers: export default { fetch: @ciallo_js.to_fetch_handler(app) }
-// - RPC SDKs  : `moonx unmbt/ciallo-gen/cmd/ciallo-gen@0.1.0 eden --from openapi.json --out ./web/src/api.ts`
+// - RPC SDKs  : `moonx unmbt/ciallo-gen/cmd/ciallo-gen@0.5.0 eden --from openapi.json --out ./web/src/api.ts`
 ```
 
 ### Ecosystem Map & Tiered Dependency Governance

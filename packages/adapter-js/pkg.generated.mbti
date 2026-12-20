@@ -5,15 +5,13 @@ import {
   "moonbitlang/core/async/js_async",
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
-  "unmbt/ciallo-static",
-  "unmbt/ciallo-static/vfs",
   "unmbt/ciallo/core",
   "unmbt/ciallo/runtime",
   "unmbt/webstd/http",
 }
 
 // Values
-pub fn fetch_http_client(timeout_ms? : Int32, follow_redirects? : Bool, max_redirects? : Int32) -> FetchHttpClient
+pub fn fetch_http_client(timeout_ms? : Int32, follow_redirects? : Bool, max_redirects? : Int32, max_response_bytes? : Int64) -> FetchHttpClient
 
 pub async fn read_optional_text_file(StringView) -> String? raise @runtime.RuntimeError
 
@@ -32,13 +30,6 @@ pub fn to_scheduled_handler(async (CfScheduledTrigger, @runtime.Env, @runtime.Ex
 // Errors
 
 // Types and methods
-pub struct CfAssetsSource {
-  fetcher : JsFetcher
-}
-pub fn CfAssetsSource::CfAssetsSource(JsFetcher) -> Self
-pub fn CfAssetsSource::from_js_env(JsEnv, key? : String) -> Self?
-pub impl @ciallo-static.AssetSource for CfAssetsSource
-
 #derive(Eq, @debug.Debug)
 pub(all) struct CfQueueEntry {
   id : String
@@ -102,10 +93,10 @@ pub(all) struct JsServeOptions {
   public_origin : String?
   install_signal_handlers : Bool
   shutdown_timeout_ms : Int32
-  idle_timeout_seconds : Int32
+  keep_alive_timeout_ms : Int32
   max_ws_message_bytes : Int64
 }
-pub fn JsServeOptions::JsServeOptions(host? : String, port? : Int32, proxy? : @core.TrustProxyOptions, public_origin? : String, install_signal_handlers? : Bool, shutdown_timeout_ms? : Int32, idle_timeout_seconds? : Int32, max_ws_message_bytes? : Int64) -> Self
+pub fn JsServeOptions::JsServeOptions(host? : String, port? : Int32, proxy? : @core.TrustProxyOptions, public_origin? : String, install_signal_handlers? : Bool, shutdown_timeout_ms? : Int32, keep_alive_timeout_ms? : Int32, max_ws_message_bytes? : Int64) -> Self
 
 #external
 pub type JsWebSocket

@@ -290,6 +290,8 @@ pub fn SchemaNode::union(
 }
 
 ///|
+/// Alias of `Union(variants, discriminator=None)` — exported as JSON Schema/OpenAPI
+/// `anyOf` (while `Union` with a `discriminator` and `OneOf` both export as `oneOf`).
 pub fn SchemaNode::any_of(
   variants : Array[SchemaNode],
   meta~ : SchemaMeta = SchemaMeta::SchemaMeta(),

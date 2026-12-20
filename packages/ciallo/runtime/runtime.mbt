@@ -49,15 +49,6 @@ pub fn[T] ContextKey::ContextKey(
 }
 
 ///|
-pub fn[T] ContextKey::new(
-  name : String,
-  missing_status~ : Int32 = 401,
-  missing_detail? : String,
-) -> ContextKey[T] {
-  ContextKey::ContextKey(name, missing_status~, missing_detail?)
-}
-
-///|
 pub fn[T] ContextKey::name(self : ContextKey[T]) -> String {
   self.name
 }

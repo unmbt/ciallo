@@ -54,7 +54,7 @@ test "OpenApiDocument generates OpenAPI 3.1 with components/schemas, NoContent 2
           ),
         ),
       ],
-      bearer_auth=true,
+      security=[@openapi.bearer_security()],
     ),
     @openapi.OperationSpec::OperationSpec(
       meth=@http.Method::Delete,

@@ -201,13 +201,13 @@
 
 ## 5. Round 6 验收清单
 
-- [ ] 34 个包版本与内部依赖一致，`driver-mysql` / `kit-blob` 不再是 `0.0.0`。
-- [ ] 11+1 个 changeset 包 ID 前缀统一，`moonset status/publish-plan/version` 正常。
-- [ ] `moon check --deny-warn`、`moon test` 全目标通过（native + js + wasm/wasm-gc 适用目标）。
-- [ ] `js/` 工作区 lint / build / test 通过。
-- [ ] `moonset publish --dry-run` 按拓扑顺序通过。
-- [ ] Breaking 变更全部有迁移说明，README/examples 同步。
-- [ ] 下游 `ciallo-admin`、`flow-board` 按第 6 节方式适配后编译通过。
+- [x] 34 个包版本与内部依赖一致，`driver-mysql` / `kit-blob` 不再是 `0.0.0`。
+- [x] 11+1 个 changeset 包 ID 前缀统一，`moonset status/publish-plan/version` 正常。
+- [x] `moon check --deny-warn`、`moon test` 全目标通过（native + js + wasm/wasm-gc 适用目标）。
+- [x] `js/` 工作区 lint / build / test 通过（因本地 pnpm 9 与 `engines.pnpm>=10` 不匹配，已用 `js/node_modules/.bin/{prettier,eslint,tsc}` 与 `node --test` 等价门禁验证）。
+- [x] `moonset publish --dry-run` 按拓扑顺序通过（已在版本消费前对 pending 发布计划完成拓扑预检；`moonset version` 消费 changeset 后 `moonset status` 显示 0 changesets、`release-state.json` 记录 34 个 `@0.5.0` tag 属预期状态）。
+- [x] Breaking 变更全部有迁移说明，README/examples 同步。
+- [ ] 下游 `ciallo-admin`、`flow-board` 按第 6 节方式适配后编译通过（外部仓库，需在各自仓库升级到 `@0.5.0` 后验证）。
 
 ## 6. 下游联动
 

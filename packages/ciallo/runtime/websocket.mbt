@@ -41,7 +41,7 @@ pub fn WsUpgradeSlot::is_set(self : WsUpgradeSlot) -> Bool {
 
 ///|
 /// Context binding key used by HTTP adapters to pass a per-request `WsUpgradeSlot` into `App::fetch`.
-pub let ws_upgrade_slot_key : ContextKey[WsUpgradeSlot] = ContextKey::new(
+pub let ws_upgrade_slot_key : ContextKey[WsUpgradeSlot] = ContextKey::ContextKey(
   "ciallo.ws.upgrade_slot",
   missing_status=501,
 )

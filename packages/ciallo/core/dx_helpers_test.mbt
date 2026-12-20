@@ -345,25 +345,35 @@ async test "require_key_guard enforces ContextKey presence with declared missing
 async test "App *_no_content routes return 204, validate Req body, and emit Empty OpenAPI responses" {
   let seen : Array[String] = []
   let app = @core.App::App()
-    .post_no_content(
+    .post_no_content_typed(
       "/items",
       options=@core.RouteOptions::RouteOptions(operation_id="createItemEmpty"),
       (_ctx, req : CreateUserReq) => seen.push("post:\{req.name}"),
     )
-    .put_no_content(
+    .put_no_content_typed(
       "/items/:id",
       options=@core.RouteOptions::RouteOptions(operation_id="replaceItemEmpty"),
       (_ctx, req : CreateUserReq) => seen.push("put:\{req.name}"),
     )
-    .patch_no_content(
+    .patch_no_content_typed(
       "/items/:id",
       options=@core.RouteOptions::RouteOptions(operation_id="patchItemEmpty"),
       (_ctx, req : CreateUserReq) => seen.push("patch:\{req.name}"),
     )
-    .post_no_content_unit(
+    .post_no_content(
       "/items/flush",
       options=@core.RouteOptions::RouteOptions(operation_id="flushItems"),
       _ctx => seen.push("flush"),
+    )
+    .put_no_content(
+      "/items/:id/accept",
+      options=@core.RouteOptions::RouteOptions(operation_id="acceptItem"),
+      _ctx => seen.push("accept"),
+    )
+    .patch_no_content(
+      "/items/:id/touch",
+      options=@core.RouteOptions::RouteOptions(operation_id="touchItem"),
+      _ctx => seen.push("touch"),
     )
     .delete_no_content(
       "/items/:id",
@@ -416,6 +426,22 @@ async test "App *_no_content routes return 204, validate Req body, and emit Empt
   )
   assert_eq(r_flush.status, 204)
 
+  let r_accept = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Put,
+      url="http://localhost/items/7/accept",
+    ),
+  )
+  assert_eq(r_accept.status, 204)
+
+  let r_touch = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Patch,
+      url="http://localhost/items/7/touch",
+    ),
+  )
+  assert_eq(r_touch.status, 204)
+
   let r_del = app.fetch(
     @http.Request::Request(
       meth=@http.Method::Delete,
@@ -423,7 +449,9 @@ async test "App *_no_content routes return 204, validate Req body, and emit Empt
     ),
   )
   assert_eq(r_del.status, 204)
-  assert_eq(seen, ["post:alice", "put:bob", "patch:carol", "flush", "delete:7"])
+  assert_eq(seen, [
+    "post:alice", "put:bob", "patch:carol", "flush", "accept", "touch", "delete:7",
+  ])
 
   // Schema validation still fires on invalid typed body (min_len=2)
   let r_bad = app.fetch(

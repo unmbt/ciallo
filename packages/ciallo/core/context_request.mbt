@@ -71,7 +71,7 @@ pub fn Context::param(self : Context, name : StringView) -> String? {
 }
 
 ///|
-/// Extracts a required non-empty path parameter or raises `400 Bad Request`.
+/// Extracts a required path parameter or raises `400 Bad Request`.
 #callsite(autofill(loc))
 pub fn Context::require_param(
   self : Context,
@@ -81,6 +81,32 @@ pub fn Context::require_param(
   match self.param(name) {
     Some(v) if !v.is_empty() => v
     _ => raise HttpError::bad_request("missing path param '\{name}'", loc~)
+  }
+}
+
+///|
+pub fn[T : FromParam] Context::param_as(
+  self : Context,
+  name : StringView,
+) -> T raise HttpError {
+  let key = name.to_owned()
+  match self.param(name) {
+    Some(raw) =>
+      FromParam::from_param(key, raw) catch {
+        @schema.ValidationError::InvalidInput(issues~) =>
+          raise HttpError::UnprocessableEntity(issues, loc=None)
+      }
+    None =>
+      raise HttpError::UnprocessableEntity(
+        [
+          {
+            path: "/\{key}",
+            message: "missing required path parameter '\{key}'",
+            expected: "required",
+          },
+        ],
+        loc=None,
+      )
   }
 }
 
@@ -162,7 +188,10 @@ fn Context::effective_max_body_bytes(
 }
 
 ///|
-pub async fn Context::bytes(self : Context, max_bytes? : Int64) -> Bytes {
+pub async fn Context::bytes(
+  self : Context,
+  max_bytes? : Int64,
+) -> Bytes raise HttpError {
   let limit = self.effective_max_body_bytes(max_bytes)
   match self.body_state {
     Buffered(data, _) => {
@@ -171,7 +200,11 @@ pub async fn Context::bytes(self : Context, max_bytes? : Int64) -> Bytes {
       }
       data
     }
-    StreamConsumed => raise @http.StreamError::StreamAlreadyConsumed
+    StreamConsumed =>
+      raise HttpError::BadRequest(
+        "request body stream already consumed",
+        loc=None,
+      )
     Unread(body) => {
       match self.req.headers.get("content-length") {
         Some(raw_len) =>
@@ -188,7 +221,19 @@ pub async fn Context::bytes(self : Context, max_bytes? : Int64) -> Bytes {
       let data = body.read_all_bytes(max_bytes=limit) catch {
         @http.StreamError::PayloadTooLarge(l) =>
           raise HttpError::PayloadTooLarge(l, loc=None)
-        err => raise err
+        @http.StreamError::StreamReadError(m) =>
+          raise HttpError::BadRequest("stream read error: \{m}", loc=None)
+        @http.StreamError::StreamAborted(m) =>
+          raise HttpError::BadRequest(
+            "request body stream aborted: \{m}",
+            loc=None,
+          )
+        @http.StreamError::StreamAlreadyConsumed =>
+          raise HttpError::BadRequest(
+            "request body stream already consumed",
+            loc=None,
+          )
+        other => raise error_to_http_error(other)
       }
       self.body_state = Buffered(data, None)
       data
@@ -197,7 +242,10 @@ pub async fn Context::bytes(self : Context, max_bytes? : Int64) -> Bytes {
 }
 
 ///|
-pub async fn Context::text(self : Context, max_bytes? : Int64) -> String {
+pub async fn Context::text(
+  self : Context,
+  max_bytes? : Int64,
+) -> String raise HttpError {
   let raw = self.bytes(max_bytes?)
   @utf8.decode(raw) catch {
     _ =>
@@ -216,7 +264,10 @@ fn is_json_content_type(ct : String) -> Bool {
 }
 
 ///|
-pub async fn Context::json(self : Context, max_bytes? : Int64) -> Json {
+pub async fn Context::json(
+  self : Context,
+  max_bytes? : Int64,
+) -> Json raise HttpError {
   match self.body_state {
     Buffered(data, Some(parsed)) => {
       let limit = self.effective_max_body_bytes(max_bytes)
@@ -256,7 +307,10 @@ pub async fn Context::json(self : Context, max_bytes? : Int64) -> Json {
 ///|
 /// Parses an optional JSON request body. Returns `None` when the request body is empty
 /// (without requiring `Content-Type: application/json`), or validates Content-Type & parses JSON when non-empty.
-pub async fn Context::json_opt(self : Context, max_bytes? : Int64) -> Json? {
+pub async fn Context::json_opt(
+  self : Context,
+  max_bytes? : Int64,
+) -> Json? raise HttpError {
   match self.body_state {
     Buffered(data, Some(parsed)) => {
       let limit = self.effective_max_body_bytes(max_bytes)
@@ -335,7 +389,7 @@ pub fn Context::multipart_reader(
       @http.Body::Bytes(data)
     }
     StreamConsumed =>
-      raise HttpError::InternalError(
+      raise HttpError::BadRequest(
         "request body stream already consumed",
         loc=None,
       )
@@ -501,35 +555,19 @@ pub fn[T : FromJson] Context::decode_json(
 }
 
 ///|
-pub fn[T : FromParam] Context::param_as(
-  self : Context,
-  name : StringView,
-) -> T raise @schema.ValidationError {
-  let key = name.to_owned()
-  match self.param(name) {
-    Some(raw) => FromParam::from_param(key, raw)
-    None =>
-      raise @schema.ValidationError::InvalidInput(issues=[
-        {
-          path: "/\{key}",
-          message: "missing required path parameter '\{key}'",
-          expected: "required",
-        },
-      ])
-  }
-}
-
-///|
 pub fn[T : FromJson + @schema.Schema] Context::query_as(
   self : Context,
-) -> T raise {
+) -> T raise HttpError {
   let coerced = match self.cold {
     Some({ cached_coerced_query: Some(cached), .. }) => cached
     _ => {
       let raw_q = self.queries()
       let target_schema = @schema.Schema::schema_node((None : T?))
       let compiled = @schema.CompiledSchema::compile_cached(target_schema)
-      let json = compiled.coerce_query_params(raw_q)
+      let json = compiled.coerce_query_params(raw_q) catch {
+        @schema.ValidationError::InvalidInput(issues~) =>
+          raise HttpError::UnprocessableEntity(issues, loc=None)
+      }
       self.cold_mut().cached_coerced_query = Some(json)
       json
     }
@@ -541,7 +579,7 @@ pub fn[T : FromJson + @schema.Schema] Context::query_as(
 pub async fn[T : FromJson + @schema.Schema] Context::json_as(
   self : Context,
   max_bytes? : Int64,
-) -> T {
+) -> T raise HttpError {
   let raw = match self.cold {
     Some({ cached_coerced_body: Some(cached), .. }) => cached
     _ => {
@@ -561,11 +599,12 @@ pub async fn[T : FromJson + @schema.Schema] Context::json_as(
 
 ///|
 /// Parses and schema-validates an optional JSON request body into `T?`.
-/// Returns `None` when the request body is empty; raises `415`/`400`/`422` for invalid non-empty bodies.
+/// Returns `None` when the request body is empty; raises `HttpError` (`415`/`400`/`422`/`413`)
+/// for invalid non-empty bodies. All extractor error paths surface as `HttpError`.
 pub async fn[T : FromJson + @schema.Schema] Context::json_as_opt(
   self : Context,
   max_bytes? : Int64,
-) -> T? {
+) -> T? raise HttpError {
   match self.cold {
     Some({ cached_coerced_body: Some(cached), .. }) =>
       return Some(self.decode_json(cached))

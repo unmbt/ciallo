@@ -9,6 +9,6 @@ preferred_target = "native"
 supported_targets = "-all+native"
 
 import {
-  "unmbt/ciallo-native@0.1.0",
+  "unmbt/ciallo-native@0.5.0",
   "unmbt/ciallo-example-shared@0.1.0",
 }

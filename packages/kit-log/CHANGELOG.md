@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0 - 2026-12-20
+
+### Minor Changes
+
+- Linked release: aligned to `0.5.0` as part of the workspace-wide Round 6 closeout (ADR-028); no package-specific breaking changes. See `docs/decisions/028-v05-round6-release-closeout.md`.
+- `LogBundle` `after_response` now prefers a request-local custom logger via `Context::get_local`, preserving logs written by request hooks on early-return paths (e.g. Stage 1 short-circuit or 404/405 routes) while still falling back to the base logger enriched with the current `trace_id`.
+
 ## 0.3.0 - 2026-12-03
 
 ### Patch Changes

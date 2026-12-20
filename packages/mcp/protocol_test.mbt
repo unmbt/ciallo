@@ -819,3 +819,278 @@ async test "McpServer from_app bridges SSE progress, binary image, traceparent, 
   }
   assert_true(bg_done.val)
 }
+
+///|
+#derive(Debug, Eq, FromJson)
+struct McpOptBodyReq {
+  note : String
+}
+
+///|
+impl @schema.Schema for McpOptBodyReq with fn schema_node(_ : McpOptBodyReq?) -> @schema.SchemaNode {
+  @schema.SchemaNode::object(
+    [
+      @schema.ObjectField::ObjectField(
+        "note",
+        @schema.SchemaNode::string(min_len=1),
+      ),
+    ],
+    schema_id="McpOptBodyReq",
+  )
+}
+
+///|
+async test "McpServer exports opt-body DELETE as optional wrapped body and accepts empty-body tools/call" {
+  let seen : Array[String] = []
+  let app = @core.App::App().delete_no_content_opt_body(
+    "/notes/:id",
+    options=@core.RouteOptions::RouteOptions(operation_id="delete_note_opt"),
+    (_ctx, body : McpOptBodyReq?) => {
+      match body {
+        Some(b) => seen.push(b.note)
+        None => seen.push("<empty>")
+      }
+    },
+  )
+  let info = @openapi.OpenApiInfo::OpenApiInfo(
+    title="OptBody API",
+    version="1.0.0",
+  )
+  let mcp = @ciallo_mcp.McpServer::from_app(app, info~)
+  let tool = mcp.tools().filter(t => t.name == "delete_note_opt")[0]
+  assert_true(tool.body_is_wrapped)
+  let schema_str = tool.input_schema.stringify()
+  assert_true(schema_str.contains("\"body\""))
+  assert_true(schema_str.contains("\"required\":[\"id\"]"))
+  assert_false(schema_str.contains("\"required\":[\"id\",\"body\"]"))
+
+  let call_no_body = mcp.handle_jsonrpc(
+    rpc_req(
+      1,
+      "tools/call",
+      params=Json::object(
+        Map([
+          ("name", Json::string("delete_note_opt")),
+          ("arguments", Json::object(Map([("id", Json::string("n1"))]))),
+        ]),
+      ),
+    ),
+  )
+  match call_no_body {
+    Some(j) => assert_false(j.stringify().contains("\"isError\":true"))
+    None => fail("expected tool response")
+  }
+  assert_eq(seen.length(), 1)
+  assert_eq(seen[0], "<empty>")
+
+  let call_with_body = mcp.handle_jsonrpc(
+    rpc_req(
+      2,
+      "tools/call",
+      params=Json::object(
+        Map([
+          ("name", Json::string("delete_note_opt")),
+          (
+            "arguments",
+            Json::object(
+              Map([
+                ("id", Json::string("n2")),
+                ("body", Json::object(Map([("note", Json::string("keep"))]))),
+              ]),
+            ),
+          ),
+        ]),
+      ),
+    ),
+  )
+  match call_with_body {
+    Some(j) => assert_false(j.stringify().contains("\"isError\":true"))
+    None => fail("expected tool response")
+  }
+  assert_eq(seen.length(), 2)
+  assert_eq(seen[1], "keep")
+}
+
+///|
+async test "McpServer disambiguates wrapped body when a path parameter is named body" {
+  let seen : Array[String] = []
+  let app = @core.App::App().delete_no_content_opt_body(
+    "/notes/:body",
+    options=@core.RouteOptions::RouteOptions(
+      operation_id="delete_note_body_param",
+    ),
+    (ctx, payload : McpOptBodyReq?) => {
+      let path_id = ctx.param("body").unwrap_or("")
+      match payload {
+        Some(b) => seen.push("\{path_id}:\{b.note}")
+        None => seen.push("\{path_id}:<empty>")
+      }
+    },
+  )
+  let info = @openapi.OpenApiInfo::OpenApiInfo(
+    title="Body Collision API",
+    version="1.0.0",
+  )
+  let mcp = @ciallo_mcp.McpServer::from_app(app, info~)
+  let tool = mcp.tools().filter(t => t.name == "delete_note_body_param")[0]
+  assert_true(tool.body_is_wrapped)
+  assert_eq(tool.body_wrapper_key, "request_body")
+  let schema_str = tool.input_schema.stringify()
+  assert_true(schema_str.contains("\"body\""))
+  assert_true(schema_str.contains("\"request_body\""))
+  assert_true(schema_str.contains("\"required\":[\"body\"]"))
+  assert_false(schema_str.contains("\"required\":[\"body\",\"request_body\"]"))
+
+  let call_both = mcp.handle_jsonrpc(
+    rpc_req(
+      1,
+      "tools/call",
+      params=Json::object(
+        Map([
+          ("name", Json::string("delete_note_body_param")),
+          (
+            "arguments",
+            Json::object(
+              Map([
+                ("body", Json::string("note-7")),
+                (
+                  "request_body",
+                  Json::object(Map([("note", Json::string("keep"))])),
+                ),
+              ]),
+            ),
+          ),
+        ]),
+      ),
+    ),
+  )
+  match call_both {
+    Some(j) => assert_false(j.stringify().contains("\"isError\":true"))
+    None => fail("expected tool response")
+  }
+  let call_path_only = mcp.handle_jsonrpc(
+    rpc_req(
+      2,
+      "tools/call",
+      params=Json::object(
+        Map([
+          ("name", Json::string("delete_note_body_param")),
+          ("arguments", Json::object(Map([("body", Json::string("note-8"))]))),
+        ]),
+      ),
+    ),
+  )
+  match call_path_only {
+    Some(j) => assert_false(j.stringify().contains("\"isError\":true"))
+    None => fail("expected tool response")
+  }
+  assert_eq(seen.length(), 2)
+  assert_eq(seen[0], "note-7:keep")
+  assert_eq(seen[1], "note-8:<empty>")
+}
+
+///|
+async test "McpServer disambiguates wrapped body when query parameters occupy body and request_body" {
+  let seen : Array[String] = []
+  let query_schema = @schema.SchemaNode::object([
+    @schema.ObjectField::ObjectField("body", @schema.SchemaNode::string()),
+    @schema.ObjectField::ObjectField(
+      "request_body",
+      @schema.SchemaNode::string(),
+    ),
+  ])
+  let app = @core.App::App().delete_no_content_opt_body(
+    "/notes/:id",
+    options=@core.RouteOptions::RouteOptions(
+      operation_id="delete_note_query_collision",
+      query_schema~,
+    ),
+    (ctx, payload : McpOptBodyReq?) => {
+      let q_body = match (ctx.query("body") catch { _ => None }) {
+        Some(v) => v
+        None => ""
+      }
+      let q_req_body = match (ctx.query("request_body") catch { _ => None }) {
+        Some(v) => v
+        None => ""
+      }
+      match payload {
+        Some(b) => seen.push("\{q_body}:\{q_req_body}:\{b.note}")
+        None => seen.push("\{q_body}:\{q_req_body}:<empty>")
+      }
+    },
+  )
+  let info = @openapi.OpenApiInfo::OpenApiInfo(
+    title="Query Collision API",
+    version="1.0.0",
+  )
+  let mcp = @ciallo_mcp.McpServer::from_app(app, info~)
+  let tool = mcp.tools().filter(t => t.name == "delete_note_query_collision")[0]
+  assert_true(tool.body_is_wrapped)
+  assert_eq(tool.body_wrapper_key, "__body1")
+  let schema_str = tool.input_schema.stringify()
+  assert_true(schema_str.contains("\"__body1\""))
+  assert_true(
+    schema_str.contains("\"required\":[\"id\",\"body\",\"request_body\"]"),
+  )
+  assert_false(
+    schema_str.contains(
+      "\"required\":[\"id\",\"body\",\"request_body\",\"__body1\"]",
+    ),
+  )
+
+  let call_with_body = mcp.handle_jsonrpc(
+    rpc_req(
+      1,
+      "tools/call",
+      params=Json::object(
+        Map([
+          ("name", Json::string("delete_note_query_collision")),
+          (
+            "arguments",
+            Json::object(
+              Map([
+                ("id", Json::string("n1")),
+                ("body", Json::string("q1")),
+                ("request_body", Json::string("q2")),
+                ("__body1", Json::object(Map([("note", Json::string("keep"))]))),
+              ]),
+            ),
+          ),
+        ]),
+      ),
+    ),
+  )
+  match call_with_body {
+    Some(j) => assert_false(j.stringify().contains("\"isError\":true"))
+    None => fail("expected tool response")
+  }
+  let call_without_body = mcp.handle_jsonrpc(
+    rpc_req(
+      2,
+      "tools/call",
+      params=Json::object(
+        Map([
+          ("name", Json::string("delete_note_query_collision")),
+          (
+            "arguments",
+            Json::object(
+              Map([
+                ("id", Json::string("n2")),
+                ("body", Json::string("q3")),
+                ("request_body", Json::string("q4")),
+              ]),
+            ),
+          ),
+        ]),
+      ),
+    ),
+  )
+  match call_without_body {
+    Some(j) => assert_false(j.stringify().contains("\"isError\":true"))
+    None => fail("expected tool response")
+  }
+  assert_eq(seen.length(), 2)
+  assert_eq(seen[0], "q1:q2:keep")
+  assert_eq(seen[1], "q3:q4:<empty>")
+}

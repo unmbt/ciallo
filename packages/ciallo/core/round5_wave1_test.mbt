@@ -319,7 +319,8 @@ async test "R5 TASK-07: Lifecycle topological depends_on sorts start/stop order 
     ignore(missing_app.freeze())
     false
   } catch {
-    @core.AppBuildError::InvalidGuardConfig(..) => true
+    @core.AppBuildError::MissingLifecycleDependency(lifecycle~, dependency~, ..) =>
+      lifecycle == "svc" && dependency == "nonexistent"
     _ => false
   }
   assert_true(caught_missing)

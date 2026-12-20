@@ -8,7 +8,7 @@ const LOOPBACK_HOST : String = "ciallo.internal"
 /// Unspoofable internal Env binding tracking authoritative loopback recursion depth.
 /// External clients cannot forge this via HTTP headers; `x-ciallo-ssr-depth` is still
 /// set on outbound loopback requests for downstream observability.
-let loopback_depth_key : @runtime.ContextKey[Int32] = @runtime.ContextKey::new(
+let loopback_depth_key : @runtime.ContextKey[Int32] = @runtime.ContextKey::ContextKey(
   "ciallo.ssr.loopback_depth",
 )
 

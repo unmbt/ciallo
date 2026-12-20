@@ -43,13 +43,13 @@ extern "js" fn js_console_error(msg : String) -> Unit =
 extern "js" fn js_start_http_server(
   host : String,
   port : Int32,
-  idle_timeout_seconds : Int32,
+  keep_alive_timeout_ms : Int32,
   max_ws_message_bytes : Double,
   handler : (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[
     JsResponse,
   ],
 ) -> @js_async.Promise[JsServerHandle] =
-  #| async (host, port, idleTimeoutSec, maxWsBytes, handler) => {
+  #| async (host, port, keepAliveTimeoutMs, maxWsBytes, handler) => {
   #|   const getEnv = () => (globalThis.process && globalThis.process.env) || {};
   #|   const inFlight = new Set();
   #|   const activeWs = new Set();
@@ -118,7 +118,7 @@ extern "js" fn js_start_http_server(
   #|     },
   #|   });
   #|   const MAX_WS_PAYLOAD = maxWsBytes > 0 ? Math.floor(maxWsBytes) : (16 * 1024 * 1024);
-  #|   const BUN_IDLE_TIMEOUT = Math.max(0, Math.min(255, idleTimeoutSec | 0));
+  #|   const BUN_IDLE_TIMEOUT = keepAliveTimeoutMs <= 0 ? 0 : Math.max(0, Math.min(255, Math.ceil(keepAliveTimeoutMs / 1000)));
   #|
   #|   // 1. Bun runtime fast path (native Bun.serve + native ServerWebSocket upgrade)
   #|   if (typeof globalThis.Bun !== "undefined" && typeof globalThis.Bun.serve === "function") {
@@ -625,6 +625,7 @@ extern "js" fn js_start_http_server(
   #|     })();
   #|     trackPromise(reqTask);
   #|   });
+  #|   server.keepAliveTimeout = keepAliveTimeoutMs < 0 ? 0 : keepAliveTimeoutMs;
   #|
   #|   server.on("upgrade", (nodeReq, socket, head) => {
   #|     const upTask = (async () => {
@@ -796,7 +797,8 @@ pub(all) struct JsServeOptions {
   public_origin : String?
   install_signal_handlers : Bool
   shutdown_timeout_ms : Int32
-  idle_timeout_seconds : Int32
+  /// Idle Keep-Alive connection timeout in milliseconds (aligned with `NativeServerOptions.keep_alive_timeout_ms`; Bun clamps to 255 seconds).
+  keep_alive_timeout_ms : Int32
   max_ws_message_bytes : Int64
 }
 
@@ -808,7 +810,7 @@ pub fn JsServeOptions::JsServeOptions(
   public_origin? : String,
   install_signal_handlers~ : Bool = false,
   shutdown_timeout_ms~ : Int32 = 5000,
-  idle_timeout_seconds~ : Int32 = 255,
+  keep_alive_timeout_ms~ : Int32 = 65_000,
   max_ws_message_bytes~ : Int64 = 16_777_216L,
 ) -> JsServeOptions {
   {
@@ -818,7 +820,7 @@ pub fn JsServeOptions::JsServeOptions(
     public_origin,
     install_signal_handlers,
     shutdown_timeout_ms,
-    idle_timeout_seconds,
+    keep_alive_timeout_ms,
     max_ws_message_bytes,
   }
 }
@@ -880,7 +882,7 @@ pub async fn serve(
   let handle = js_start_http_server(
     options.host,
     options.port,
-    options.idle_timeout_seconds,
+    options.keep_alive_timeout_ms,
     options.max_ws_message_bytes.to_double(),
     handler,
   ).wait()

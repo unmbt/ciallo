@@ -52,7 +52,11 @@ pub impl @core.CapabilityBundle for LogBundle with fn install(self, app) -> Unit
   if self.log_requests {
     ignore(
       app.on_after_response(scope=@core.Scope::Global, (ctx, resp) => {
-        let log = match ctx.get(logger_key) {
+        // Only trust request-local loggers: `ctx.get(logger_key)` would resolve the
+        // app-level provider even when the request-scoped before_handle hook never
+        // ran (e.g. early 404/error paths), dropping trace_id. Explicit locals set
+        // by an earlier hook are still honored; otherwise fall back to base+trace.
+        let log = match ctx.get_local(logger_key) {
           Some(l) => l
           None => base.with_trace(trace_id=ctx.trace_id())
         }

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Ciallo Shared API",
-    "version": "0.1.0",
+    "version": "0.5.0",
     "description": "Cross-runtime shared API running identically on Native and Cloudflare Workers"
   },
   "paths": {

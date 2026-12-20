@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0 - 2026-12-20
+
+### Minor Changes
+
+- Linked release: aligned to `0.5.0` as part of the workspace-wide Round 6 closeout (ADR-028). See `docs/decisions/028-v05-round6-release-closeout.md`.
+- MCP tool export now treats `requestBody.required = false` operations as optional wrapped body arguments (omitted from `required`), and disambiguates the wrapper property name via the new `McpTool.body_wrapper_key` field when a path or query parameter is already named `body`.
+
 ## 0.3.1 - 2026-12-08
 
 ### Patch Changes

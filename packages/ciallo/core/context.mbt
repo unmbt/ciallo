@@ -286,14 +286,42 @@ pub fn[T] Context::set(
 }
 
 ///|
-pub fn[T] Context::get(self : Context, key : @runtime.ContextKey[T]) -> T? {
+/// Shared context lookup chain: request locals -> app providers -> env bindings.
+fn[T] Context::lookup_context_value(
+  self : Context,
+  key : @runtime.ContextKey[T],
+) -> T? {
   match self.locals {
     Some(store) =>
       match store.get(key) {
-        Some(v) => Some(v)
-        None => self.env.get_binding(key)
+        Some(v) => return Some(v)
+        None => ()
       }
+    None => ()
+  }
+  match self.providers.get(key) {
+    Some(v) => Some(v)
     None => self.env.get_binding(key)
+  }
+}
+
+///|
+pub fn[T] Context::get(self : Context, key : @runtime.ContextKey[T]) -> T? {
+  self.lookup_context_value(key)
+}
+
+///|
+/// Reads a value strictly from request-scoped `locals` (without falling back to
+/// app `providers` or `Env` bindings). Capability bundles use this to promote
+/// per-request `Env` bindings into `locals` while preserving any explicit
+/// request-local override set by an earlier hook.
+pub fn[T] Context::get_local(
+  self : Context,
+  key : @runtime.ContextKey[T],
+) -> T? {
+  match self.locals {
+    Some(store) => store.get(key)
+    None => None
   }
 }
 
@@ -329,22 +357,13 @@ pub fn[T] Context::require(
 }
 
 ///|
+/// Alias of `Context::get` kept for provider-oriented call sites. Both look up
+/// request locals, app providers (`app.provide`), and `Env` bindings in that order.
 pub fn[T] Context::get_state(
   self : Context,
   key : @runtime.ContextKey[T],
 ) -> T? {
-  match self.locals {
-    Some(store) =>
-      match store.get(key) {
-        Some(v) => return Some(v)
-        None => ()
-      }
-    None => ()
-  }
-  match self.providers.get(key) {
-    Some(v) => Some(v)
-    None => self.env.get_binding(key)
-  }
+  self.lookup_context_value(key)
 }
 
 ///|

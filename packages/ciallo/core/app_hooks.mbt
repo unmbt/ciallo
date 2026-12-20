@@ -264,7 +264,10 @@ const STAGE_RESP_SCHEMA : UInt32 = 0x0800U
 const STAGE_AROUND : UInt32 = 0x1000U
 
 ///|
-const STAGE_TRANSFORM_ANY : UInt32 = 0x003EU
+const STAGE_BODY_OPTIONAL : UInt32 = 0x2000U
+
+///|
+const STAGE_TRANSFORM_ANY : UInt32 = 0x203EU
 
 ///|
 /// Frozen per-route execution plan built once during `App::freeze()`.
@@ -289,6 +292,22 @@ priv struct CompiledRoutePlan {
   query_compiled : @schema.CompiledSchema?
   body_validator : @schema.CompiledSchema?
   response_compiled : @schema.CompiledSchema?
+}
+
+///|
+fn request_body_is_optional(request_body : @openapi.RequestBodySpec?) -> Bool {
+  match request_body {
+    Some(spec) =>
+      match spec {
+        @openapi.RequestBodySpec::Json(required~, ..) => !required
+        @openapi.RequestBodySpec::Multipart(required~, ..) => !required
+        @openapi.RequestBodySpec::FormUrlEncoded(required~, ..) => !required
+        @openapi.RequestBodySpec::Raw(required~, ..) => !required
+        @openapi.RequestBodySpec::Multi(required~, ..) => !required
+        @openapi.RequestBodySpec::.. => false
+      }
+    None => false
+  }
 }
 
 ///|
@@ -357,6 +376,9 @@ fn App::compile_route_plan(
   let body_validator = match entry.options.body_schema {
     Some(bs) => {
       mask = mask | STAGE_BODY_SCHEMA
+      if request_body_is_optional(entry.options.request_body) {
+        mask = mask | STAGE_BODY_OPTIONAL
+      }
       Some(@schema.CompiledSchema::compile(bs))
     }
     None => None

@@ -1,0 +1,20 @@
+import {
+  "moonbitlang/core/async/js_async",
+  "unmbt/webstd/http",
+  "unmbt/ciallo-static" @static,
+  "unmbt/ciallo-js" @ciallo_js,
+}
+
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/encoding/utf8",
+  "unmbt/webstd/http",
+  "unmbt/ciallo/core",
+  "unmbt/ciallo-static/cf",
+} for "test"
+
+supported_targets = "-all+js"
+
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/async/js_async" ],
+)

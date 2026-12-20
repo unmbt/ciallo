@@ -371,7 +371,7 @@ fn build_request_for_tool(
   }
   let headers = @http.Headers::Headers(entries=clean_entries)
   let body : @http.Body = if tool.body_is_wrapped {
-    match args.get("body") {
+    match args.get(tool.body_wrapper_key) {
       Some(b) => {
         headers.set("content-type", "application/json")
         @http.Body::Text(b.stringify())

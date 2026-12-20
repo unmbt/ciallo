@@ -12,7 +12,7 @@ test "ciallo-gen CLI parsing via unmbt/cac: help, version, probe-io, schema, ede
     _ => abort("expected help for --help")
   }
   match parse_gen_cli(["--version"]) {
-    Ok(GenCliAction::PrintText(txt)) => assert_true(txt.contains("0.4.0"))
+    Ok(GenCliAction::PrintText(txt)) => assert_true(txt.contains("0.5.0"))
     _ => abort("expected version for --version")
   }
   match parse_gen_cli(["--probe-io", "tmp/dir"]) {

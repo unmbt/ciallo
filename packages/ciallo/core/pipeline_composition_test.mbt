@@ -250,10 +250,10 @@ async test "App::mount strips prefix with longest-prefix priority, inherits glob
 
 ///|
 async test "Context::get_state resolves locals -> app providers -> env bindings uniformly" {
-  let host_key : @runtime.ContextKey[String] = @runtime.ContextKey::new(
+  let host_key : @runtime.ContextKey[String] = @runtime.ContextKey::ContextKey(
     "host.binding",
   )
-  let prov_key : @runtime.ContextKey[String] = @runtime.ContextKey::new(
+  let prov_key : @runtime.ContextKey[String] = @runtime.ContextKey::ContextKey(
     "app.provider",
   )
   let app = @core.App::App()
@@ -453,8 +453,10 @@ impl @runtime.WsPeer for MountedDummyWsPeer with fn close(_self, code?, reason?)
 
 ///|
 async test "App::mount shares locals/providers/trace_id, defers parent WS cleanups, and preserves parent 405" {
-  let db_key : @runtime.ContextKey[String] = @runtime.ContextKey::new("test.db")
-  let user_key : @runtime.ContextKey[String] = @runtime.ContextKey::new(
+  let db_key : @runtime.ContextKey[String] = @runtime.ContextKey::ContextKey(
+    "test.db",
+  )
+  let user_key : @runtime.ContextKey[String] = @runtime.ContextKey::ContextKey(
     "test.user",
   )
   let parent_trace_id : Ref[String] = { val: "", }

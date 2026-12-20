@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.5.0 - 2026-12-20
+
+### Minor Changes
+
+- [`9a4336d`](https://github.com/unmbt/ciallo/commit/9a4336dfd84d33785bd695b12506bb835e099b0c) - v0.5 Round 4 Wave 3 (Eden TS `client.raw` and RFC 9457 / `Content-Disposition` helpers; accompanied by `@unmbt/ciallo-cli` updates in `js/ciallo-cli` — ADR-021 §5):
+  - `unmbt/ciallo-gen` (`eden --target ts --with-runtime`, `generate_eden_ts` signature unchanged):
+    - Export `RawRequestInit` (extending `RequestOptions` with `query?`, `body?`, `contentType?`, `credentials?`) and expose `client.raw(method, path, init?) -> Promise<Response>` reusing the full `requestRaw` pipeline (`getAuthToken`, `filterQueryValue`, `timeoutMs`, `maxRetries`, `shouldRetry` including 403 replay, CSRF injection, `onRequest`/`onResponse`/`onError`, and `ReadableStream` non-replay protection with `duplex: "half"`).
+    - Reserve `raw` in `used_names` so OpenAPI operations named `raw` disambiguate to `rawOp` without colliding with `client.raw`.
+    - Normalize absolute/relative paths and `?`/`&` query string joining, normalize HTTP method casing, and avoid double-JSON-stringifying pre-serialized string bodies when `contentType` or a `content-type` header is supplied.
+    - Export `extractProblemDetails(input)`, `extractProblemMessage(input, fallback?)`, and `parseContentDispositionFilename(headerValue)` (supporting RFC 5987 `filename*` and legacy `filename`).
+- [`4ec41aa`](https://github.com/unmbt/ciallo/commit/4ec41aaa8c9f61b79d2cb6827b9aadb31d6fa1f5) - v0.5 Round 4 Wave 5 (large file splitting, `schema_gen` bloat reduction, and workspace hygiene):
+  - `unmbt/ciallo` (`ciallo/schema`, `ciallo/core`):
+    - Add compact, zero-reflection codegen runtime helpers in `unmbt/ciallo/schema` (`field_of`, `lazy_schema_ref`, `with_visiting_flag`, `with_visiting_key`, `set_opt_json`, `expect_json_object`, `req_json_field`, `opt_json_field`, `opt_nullable_json_field`) across all four targets (`native`, `js`, `wasm`, `wasm-gc`).
+    - Split `packages/ciallo/core/{app,context}.mbt` into cohesive sibling files with zero package boundary or `.mbti` changes.
+  - `unmbt/ciallo-gen` (`packages/gen`):
+    - Update `schema` codegen to emit the new `@schema` runtime helpers, omit redundant default `contains_dynamic_or_sensitive` (`false`) overrides and empty `SchemaMeta::SchemaMeta()` arguments, and recursively recognize known non-dynamic wrapper types (`@schema.Nullable`, `Array`, `FixedArray`, `ReadOnlyArray`, `@schema.Page`, `@schema.CursorPage`, `Map[String, ...]`, `@id.{Uuid,Ulid,Snowflake}`), reducing raw example output by ~20% (869 -> 692 lines across 6 examples) and cutting `#ciallo.serde(rename_all=...)` field boilerplate dramatically.
+    - Split `packages/gen/{schema_gen,orm_gen,eden_mbt}.mbt` into cohesive sibling files with zero `.mbti` changes.
+  - Internal structural splits (zero `.mbti` / package boundary changes):
+    - `packages/mcp/server.mbt`, `packages/orm/query/{query,hooks}.mbt`, and `packages/ssr-qjs/bootstrap.mbt`.
+  - Repository hygiene & tooling:
+    - Remove leftover `.mooncakes/` directories under `packages/`, add `_build-dev/` to `.gitignore`, add `scripts/gen-moon-work-members.mbtx` for downstream `moon.work` local dev `members` generation, align `js/` `engines.pnpm` to `>=10.0.0` (compatible with pnpm 10 and `^12`) with root-level ESLint + Prettier (`lint` / `format:check` wired into CI), and sync example counts (8 total: 6 workspace + 2 standalone framework SSR) in `AGENTS.md` and `docs/README.md`.
+- [`64fe86c`](https://github.com/unmbt/ciallo/commit/64fe86c19c7c04e075aa3f138375ac21d69a8b96) - v0.5 Round 3 Wave 1 & Wave 2 (ADR-022):
+  - `ciallo-gen`: add struct `#ciallo.serde(rename_all="camelCase"|"snake_case"|"kebab-case"|"PascalCase")` and field-level `#ciallo.rename(...)` generating matching `Schema`, `ToJson`, and `FromJson`; enhance `eden --target ts --with-runtime` with `CialloOperations` / `OpParams` / `OpQuery` / `OpBody` / `OpResponse`, OpenAPI tag-grouped namespaces, `getAuthToken`, `filterQueryValue`, `timeoutMs`, `meta`, `onError`, and `shouldRetry`.
+  - `@unmbt/ciallo-cli`: add multi-app Monorepo `apps` configuration, `gen.eden` array targets, and `--app <name>` filtering.
+  - `ciallo-driver-mysql`: add official MySQL 5.7/8.0 pure MoonBit wire protocol driver across Native, Node.js/Bun (zero-npm dynamic `node:net`/`node:tls` + optional `JsMysqlDriver` `mysql2` bridge), and Wasm.
+  - `ciallo-orm`, `ciallo-migrate`, `ciallo-queue-outbox`, `ciallo-data`: complete MySQL production DDL/diff/advisory-lock/outbox support, add `DataError::{ConstraintViolation, QueryRejected}`, extend `AuditHook` with `created_by_col`/`updated_by_col`/`TimestampUnit`, add `BlockAttackHook`, and extend `SoftDeleteHook` with `SoftDeleteStrategy::ZeroOrId`.
+- [`255d259`](https://github.com/unmbt/ciallo/commit/255d2595b1051de1e5d3ca029ef4c37236963ceb) - v0.5 Wave 2 fullstack DX enhancements (`TASK-07`..`TASK-10`):
+  - `unmbt/ciallo-blob` (`TASK-07`): new Tier 2 cross-target writable blob/attachment storage package providing `BlobStore`, `BlobObject`, `BlobError`, strict `validate_blob_key`, `MemoryBlobStore`, symlink/realpath-hardened `FsBlobStore` (Native `@fs` + JS `node:fs/promises` with isolated `data/` + `meta/` sidecar layout), zero-dependency Cloudflare `R2BlobStore` (`--target js`, `JsR2Bucket::from_env` / `R2BlobStore::from_js_env`), and dual-mode `BlobBundle` with RFC 9457 `blob_error_mapper`.
+  - `unmbt/ciallo-gen` (`TASK-08`): add `collect_migration_files`, `generate_migrations_embed_source`, and `ciallo-gen migrate embed --dir <dir> -o <out.mbt> [--fn-name ...] [--migrate-alias ...] [--check]` supporting both Wrangler `<ver>_<name>.sql` and `.up.sql`/`.down.sql` conventions with `moon fmt`-clean raw multiline output.
+  - `unmbt/ciallo` (`TASK-09`): add `OpenApiDocsOptions` and `OpenApiDocsBundle` (in `unmbt/ciallo/core`, re-exported at root) mounting `hide_from_openapi=true` `GET /openapi.json` (lazily generated and cached on first request regardless of route/mount registration order) and Scalar `GET /docs`.
+  - `unmbt/ciallo-ssr-qjs` (`TASK-10`): add combined single-command packaging mode (`--server-dir`, `--client-dir`, `--out-dir`, `--server-fn`, `--assets-fn`, `--check`) to `ciallo-qjs-pack` emitting `qjs_bundle.gen.mbt`, `qjs_bundle.gen.c`, and `assets.gen.mbt` in one invocation while preserving 100% legacy flag compatibility.
+- [`954b5ba`](https://github.com/unmbt/ciallo/commit/954b5ba431c8db551383e8244d02f71a4d2b7f93) - v0.5 Wave 3 fullstack DX enhancements (`TASK-12`):
+  - `unmbt/ciallo-gen`: extend `generate_eden_ts(openapi_json, with_runtime~ : Bool = false)` and `ciallo-gen eden --target ts --with-runtime` to optionally emit RFC 9457 `ProblemDetails` type guards (`isProblemDetails`, `parseProblemDetails`, `readProblemDetails`, `isCialloHttpError`), SSR-safe `readBrowserCookie`, CSRF/middleware hooks on `ClientOptions` (`csrfCookieNames`, `csrfHeaderName`, `getCsrfToken`, `onRequest`, `onResponse`, `credentials`), `createCialloClient` alias, and `createSsrFetch({ baseUrl, getCookie, defaultHeaders, fetch })` while preserving byte-identical default output when `with_runtime=false`.
+- [`28774b5`](https://github.com/unmbt/ciallo/commit/28774b5696164633cfc22e3a0708da818dd561ca) - v0.5 Round 2 fullstack DX enhancements (`TASK-01`..`TASK-05`):
+  - `unmbt/ciallo-gen` (`TASK-01`): enhance `generate_eden_ts(..., with_runtime=true)` with `ApiResult<T>` & `client.safe.<op>(...)` Result-style callers, `ClientOptions.{csrfEndpoint, csrfTokenField}` concurrent-deduplicated auto-fetch + `setCachedCsrfToken`, and binary/non-JSON (`Promise<Response>`) + `FormData` / binary body support while keeping `with_runtime=false` backwards-compatible.
+  - `unmbt/ciallo-security` (`TASK-02`): add `CsrfIssuer`, `csrf_issuer_key`, `ensure_csrf`, `rotate_csrf`, and `CsrfOptions.{cookie_secure, cookie_same_site}` wired automatically by `CsrfBundle::install`; add `derive_session_key` and `host_cookie_name` helpers.
+  - `unmbt/ciallo` (`TASK-03`): add `Context::require_param`, `UploadedFile` + `Context::read_uploaded_file`, `Context::attachment_response`, and `require_key_guard` (exported from `unmbt/ciallo/core` and re-exported at `unmbt/ciallo`).
+  - `unmbt/ciallo-orm` (`TASK-04`): add `to_sql_values`, `named_in_params`, and `named_in_chunks` to `unmbt/ciallo-orm/query` (re-exported at `unmbt/ciallo-orm`).
+  - `unmbt/ciallo-ssr` & `unmbt/ciallo-migrate` (`TASK-05`): add cross-target `MockSsrEngine::{from_fn, static_html}` to `unmbt/ciallo-ssr` and Native/JS `with_memory_migrated_db` test fixture helper to `unmbt/ciallo-migrate`.
+- v0.5.0 Round 6 release closeout (ADR-028):
+
+  - Unify all 34 public packages on version `0.5.0` (including `unmbt/ciallo-driver-mysql` and `unmbt/ciallo-blob` leaving `0.0.0`) and refresh internal dependency pins; unify `.changeset` package ID prefixes.
+  - `unmbt/ciallo`:
+    - Align `Context::get` / `require` / `get_state` / `state` on the `locals -> providers -> env` lookup chain and remove duplicate `ContextKey::new` (keep `ContextKey::ContextKey`).
+    - Add `AppBuildError::{OpenApi, MissingLifecycleDependency}` and unify extractor contracts (`param_as`, `query_as`, `json_as`, `json_as_opt`, `bytes`, `text`, `json`, `json_opt`) on `raise HttpError` with 422/400/415 ProblemDetails.
+    - Validate optional request bodies (`delete_typed_opt_body` / `delete_no_content_opt_body`) in Stage 3 via `STAGE_BODY_OPTIONAL` before `BeforeHandle`; remove redundant NoContent `catch` fallback.
+    - Remove `RouteOptions.bearer_auth` / `OperationSpec.bearer_auth` / `guard_group(bearer_auth?)`; `security` is the sole source of truth and `bearer_security()` is re-exported from `unmbt/ciallo`.
+    - Converge route builder names: `delete_typed_opt_body`, `delete_no_content_opt_body`, `post/put/patch_no_content_typed` (typed body), `post/put/patch/delete_no_content` (bodyless).
+  - `unmbt/ciallo-native` & `unmbt/ciallo-js`: align HTTP client factories (`native_http_client(follow_redirects?)`, `fetch_http_client(max_response_bytes?)`, `max_redirects` default `5`) and rename `JsServeOptions.idle_timeout_seconds` to `keep_alive_timeout_ms` (default 65_000 ms).
+  - `unmbt/ciallo-static`: add `--target js` subpackage `unmbt/ciallo-static/cf` hosting `CfAssetsSource` (moved out of `unmbt/ciallo-js`); `adapter-js` drops its reverse dependency on `ciallo-static`.
+  - `unmbt/ciallo-gen`: extract the static Eden TS runtime into `eden_ts_runtime.mbt` with unchanged output.
+  - `unmbt/ciallo-migrate`, `unmbt/ciallo-ssr-qjs`: CLIs write errors to `stderr` and exit non-zero instead of `abort()`.
+  - `unmbt/ciallo-testing`: `TestClient::{get, delete, post_json, put_json, patch_json, ws}` propagate controlled `Error` (invalid URLs surface `@url.UrlError`) instead of `abort()`.
+
+  Migration guide: `docs/decisions/028-v05-round6-release-closeout.md`.
+
 ## 0.4.0 - 2026-12-08
 
 ### Minor Changes

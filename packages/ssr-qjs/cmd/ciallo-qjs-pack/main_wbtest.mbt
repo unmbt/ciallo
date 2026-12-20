@@ -13,7 +13,7 @@ test "ciallo-qjs-pack CLI arg parsing via unmbt/cac: help, version, ESM, C rodat
     _ => abort("expected help text for --help")
   }
   match parse_cli_args(argv=["--version"]) {
-    Ok(CliAction::PrintText(txt)) => assert_true(txt.contains("0.4.0"))
+    Ok(CliAction::PrintText(txt)) => assert_true(txt.contains("0.5.0"))
     _ => abort("expected version text for --version")
   }
 

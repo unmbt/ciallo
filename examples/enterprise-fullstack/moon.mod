@@ -7,20 +7,20 @@ private = true
 supported_targets = "-all+native+js"
 
 import {
-  "unmbt/webstd@0.2.0",
-  "unmbt/ciallo-id@0.3.0",
-  "unmbt/ciallo@0.3.0",
-  "unmbt/ciallo-data@0.2.0",
-  "unmbt/ciallo-orm@0.2.0",
-  "unmbt/ciallo-driver-sqlite@0.2.0",
-  "unmbt/ciallo-config@0.3.0",
-  "unmbt/ciallo-security@0.3.0",
-  "unmbt/ciallo-resilience@0.3.0",
-  "unmbt/ciallo-actuator@0.3.0",
-  "unmbt/ciallo-otel@0.3.0",
-  "unmbt/ciallo-mcp@0.3.0",
-  "unmbt/ciallo-ssr@0.3.0",
-  "unmbt/ciallo-testing@0.3.0",
+  "unmbt/webstd@0.5.0",
+  "unmbt/ciallo-id@0.5.0",
+  "unmbt/ciallo@0.5.0",
+  "unmbt/ciallo-data@0.5.0",
+  "unmbt/ciallo-orm@0.5.0",
+  "unmbt/ciallo-driver-sqlite@0.5.0",
+  "unmbt/ciallo-config@0.5.0",
+  "unmbt/ciallo-security@0.5.0",
+  "unmbt/ciallo-resilience@0.5.0",
+  "unmbt/ciallo-actuator@0.5.0",
+  "unmbt/ciallo-otel@0.5.0",
+  "unmbt/ciallo-mcp@0.5.0",
+  "unmbt/ciallo-ssr@0.5.0",
+  "unmbt/ciallo-testing@0.5.0",
 }
 
 rule(

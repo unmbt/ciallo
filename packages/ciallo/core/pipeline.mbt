@@ -61,7 +61,7 @@ fn error_to_http_error(err : Error) -> HttpError {
     @http.StreamError::StreamAborted(m) =>
       HttpError::BadRequest("stream aborted: \{m}", loc=None)
     @http.StreamError::StreamAlreadyConsumed =>
-      HttpError::InternalError("request stream already consumed", loc=None)
+      HttpError::BadRequest("request stream already consumed", loc=None)
     @json.JsonDecodeError((p, msg)) =>
       HttpError::UnprocessableEntity(
         [{ path: p.to_string(), message: msg, expected: "valid JSON", }],
@@ -639,12 +639,21 @@ async fn App::fetch_internal(
           if (mask & STAGE_BODY_SCHEMA) != 0U {
             match plan.body_validator {
               Some(validator) => {
-                let parsed = ctx.json()
-                let issues = validator.validate(parsed)
-                if !issues.is_empty() {
-                  raise HttpError::UnprocessableEntity(issues, loc=None)
+                let maybe_parsed : Json? = if (mask & STAGE_BODY_OPTIONAL) != 0U {
+                  ctx.json_opt()
+                } else {
+                  Some(ctx.json())
                 }
-                ctx.cold_mut().cached_coerced_body = Some(parsed)
+                match maybe_parsed {
+                  Some(parsed) => {
+                    let issues = validator.validate(parsed)
+                    if !issues.is_empty() {
+                      raise HttpError::UnprocessableEntity(issues, loc=None)
+                    }
+                    ctx.cold_mut().cached_coerced_body = Some(parsed)
+                  }
+                  None => ()
+                }
               }
               None => ()
             }

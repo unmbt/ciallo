@@ -95,6 +95,18 @@ pub fn SecurityRequirement::SecurityRequirement(
 }
 
 ///|
+/// Convenience builder for an HTTP Bearer security requirement (default scheme name `"bearerAuth"`).
+pub fn bearer_security(
+  scheme_name~ : String = "bearerAuth",
+  bearer_format? : String,
+) -> SecurityRequirement {
+  SecurityRequirement::SecurityRequirement(
+    scheme_name~,
+    scheme=SecurityScheme::Bearer(bearer_format~),
+  )
+}
+
+///|
 /// OpenAPI 3.1 multi-media request body specification.
 #non_exhaustive
 #derive(Debug, Eq)
@@ -122,7 +134,7 @@ pub(all) struct OperationSpec {
   body_schema : @schema.SchemaNode?
   request_body : RequestBodySpec?
   responses : Array[ResponseSpec]
-  bearer_auth : Bool
+  /// OpenAPI security requirements (`security` is the sole auth declaration source).
   security : Array[SecurityRequirement]
 }
 
@@ -140,7 +152,6 @@ pub fn OperationSpec::OperationSpec(
   body_schema? : @schema.SchemaNode,
   request_body? : RequestBodySpec,
   responses~ : Array[ResponseSpec] = [],
-  bearer_auth~ : Bool = false,
   security~ : Array[SecurityRequirement] = [],
 ) -> OperationSpec {
   {
@@ -156,7 +167,6 @@ pub fn OperationSpec::OperationSpec(
     body_schema,
     request_body,
     responses: responses.copy(),
-    bearer_auth,
     security: security.copy(),
   }
 }
@@ -672,12 +682,6 @@ pub fn OpenApiDocument::to_json(self : OpenApiDocument) -> Json {
       op_obj["deprecated"] = Json::boolean(true)
     }
     let sec_entries : Array[Json] = []
-    if op.bearer_auth {
-      security_schemes_comp["bearerAuth"] = security_scheme_to_json(
-        SecurityScheme::Bearer(bearer_format=None),
-      )
-      sec_entries.push(Json::object(Map([("bearerAuth", Json::array([]))])))
-    }
     for req_sec in op.security {
       security_schemes_comp[req_sec.scheme_name] = security_scheme_to_json(
         req_sec.scheme,

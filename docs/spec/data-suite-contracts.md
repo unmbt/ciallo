@@ -22,7 +22,7 @@ packages/
 │   ├── pool/                         # [三目标] 无锁协作式连接池 / 取消传播 / 超时重试 / Semaphore 限流
 │   └── telemetry/                    # [三目标] SourceLoc + W3C traceparent SQLCommenter 慢查询 / SingleFlight
 ├── orm/                              # [v0.2] name = "unmbt/ciallo-orm"（纯 AST/方言/执行器/Mock 核心，零外部 I/O 驱动）
-│   ├── moon.mod                      # import { "unmbt/ciallo-data@0.1.0", "unmbt/ciallo@0.1.0" }（仅引用四目标纯子包 @ciallo/schema 的 Page/CursorPage）
+│   ├── moon.mod                      # import { "unmbt/ciallo-data@0.5.0", "unmbt/ciallo@0.5.0" }（仅引用四目标纯子包 @ciallo/schema 的 Page/CursorPage）
 │   ├── exports.mbt                   # pub using 重导出 @ast + @dialect + @schema + @driver + @query
 │   ├── ast/                          # [四目标纯核] Col[Table, V] / Patch[T] / Expr / SelectAst / NullableTable
 │   ├── dialect/                      # [四目标纯核] v0.2 聚焦 Postgres + SQLite/D1 方言编译器（MySQL 独立孵化）
@@ -31,21 +31,21 @@ packages/
 │   └── query/                        # [三目标] 三轨执行器 / 闭包 Savepoint 事务 / Hook / SQLCommenter（复用 @ciallo/schema Page & CursorPage）
 ├── driver-{pg,sqlite,d1}/            # [v0.2 · Tier 2 独立驱动桥接包] Native C-Stub (libpq/sqlite3) 或 JS D1/Serverless FFI；内置 Pool[Conn]
 ├── migrate/                          # [v0.2] name = "unmbt/ciallo-migrate"（并集成进 ciallo-gen migrate CLI）
-│   ├── moon.mod                      # import { "unmbt/ciallo-data@0.1.0", "unmbt/ciallo-orm@0.1.0" }
+│   ├── moon.mod                      # import { "unmbt/ciallo-data@0.5.0", "unmbt/ciallo-orm@0.5.0" }
 │   └── ...                           # Schema Diff (up.sql/down.sql) / _ciallo_migrations 校验和漂移检测 / Seed
 ├── gen/                              # [v0.1 Web -> v0.2 扩展 ORM/Migrate] name = "unmbt/ciallo-gen"
 │   └── ...                           # 统一 moonx + rule/dev_build CLI（#ciallo.schema / DI / eden + #orm.* / #orm.sql / migrate）
 ├── redis/                            # [v0.2 · 纯独立客户端] name = "unmbt/ciallo-redis"
-│   ├── moon.mod                      # 仅 import { "unmbt/ciallo-data@0.1.0" }（彻底剥离对 unmbt/ciallo 的依赖，非 Web 项目可零包袱引入！）
+│   ├── moon.mod                      # 仅 import { "unmbt/ciallo-data@0.5.0" }（彻底剥离对 unmbt/ciallo 的依赖，非 Web 项目可零包袱引入！）
 │   ├── exports.mbt                   # pub using 重导出 @resp + @client + @cache
 │   ├── resp/                         # [四目标纯核] RESP2/3 编解码与增量解析状态机
 │   ├── client/                       # [三目标] 纯 core/async/socket RESP3 多路复用 Auto-Pipeline / 命名参数命令 / pipe2..4 / Lua / PubSub
 │   └── cache/                        # [三目标] Schema-Safe RedisKey[K, V] + SingleFlight
 ├── redis-plugin/                     # [v0.2 · 轻量 Web 桥接] name = "unmbt/ciallo-redis-plugin"
-│   ├── moon.mod                      # import { "unmbt/ciallo@0.1.0", "unmbt/ciallo-redis@0.1.0" }
+│   ├── moon.mod                      # import { "unmbt/ciallo@0.5.0", "unmbt/ciallo-redis@0.5.0" }
 │   └── plugin.mbt                    # RedisKvStore (impl @runtime.KvStore) + CapabilityBundle (/readyz + Trace + on_stop)
 └── mongo/                            # [独立孵化 · Incubation] name = "unmbt/ciallo-mongo"
-    ├── moon.mod                      # import { "unmbt/ciallo-data@0.1.0" }
+    ├── moon.mod                      # import { "unmbt/ciallo-data@0.5.0" }
     ├── exports.mbt                   # pub using 重导出 @bson + @query + @wire + @client
     ├── bson/                         # [四目标纯核] BSON 1.1 二进制编解码 / ObjectId / Bson ADT / ToBson / FromBson
     ├── query/                        # [四目标纯核] DocField[Doc, V] 嵌套路径 / Filter / UpdateOp ADT / Aggregate |>
@@ -57,17 +57,45 @@ packages/
 
 ```json
 "linked": [
-  ["unmbt/ciallo", "unmbt/ciallo-native", "unmbt/ciallo-js", "unmbt/ciallo-gen", "unmbt/ciallo-testing"],
   [
+    "unmbt/ciallo",
+    "unmbt/ciallo-actuator",
+    "unmbt/ciallo-blob",
+    "unmbt/ciallo-compress",
+    "unmbt/ciallo-config",
     "unmbt/ciallo-data",
-    "unmbt/ciallo-orm",
+    "unmbt/ciallo-driver-d1",
+    "unmbt/ciallo-driver-mysql",
+    "unmbt/ciallo-driver-pg",
+    "unmbt/ciallo-driver-sqlite",
+    "unmbt/ciallo-gen",
+    "unmbt/ciallo-id",
+    "unmbt/ciallo-js",
+    "unmbt/ciallo-log",
+    "unmbt/ciallo-mcp",
     "unmbt/ciallo-migrate",
+    "unmbt/ciallo-native",
+    "unmbt/ciallo-orm",
+    "unmbt/ciallo-otel",
+    "unmbt/ciallo-problem",
+    "unmbt/ciallo-queue",
+    "unmbt/ciallo-queue-outbox",
+    "unmbt/ciallo-queue-redis",
     "unmbt/ciallo-redis",
-    "unmbt/ciallo-redis-plugin"
+    "unmbt/ciallo-redis-plugin",
+    "unmbt/ciallo-resilience",
+    "unmbt/ciallo-security",
+    "unmbt/ciallo-ssr",
+    "unmbt/ciallo-ssr-qjs",
+    "unmbt/ciallo-ssr-rabbita",
+    "unmbt/ciallo-static",
+    "unmbt/ciallo-testing",
+    "unmbt/ciallo-wasi",
+    "unmbt/webstd"
   ]
 ]
 ```
-> 独立孵化模块 `unmbt/ciallo-mongo` 在正式毕业前独立维护版本线，不牵制 `v0.2` 主线数据套件发版。
+> Round 6 起全部 34 个公开包收敛为单个 `linked` 版本组（同步内部依赖，当前统一 `0.5.0`）；独立孵化模块 `unmbt/ciallo-mongo` 在正式毕业前独立维护版本线，不牵制主线数据套件发版。
 
 > **零污染原则**：`unmbt/webstd` 与 `unmbt/ciallo` 不引入任何数据模块；`unmbt/ciallo-redis` 亦不反向依赖 `unmbt/ciallo`（纯客户端可独立用于任意 CLI/脚本项目）；Web 集成经 `unmbt/ciallo-redis-plugin` 桥接。
 
@@ -1068,7 +1096,7 @@ declare pub fn bundle(
   actor_id_extractor? : (@core.Context) -> String?,
 ) -> &@core.CapabilityBundle
 
-/// 纯请求级 Env 绑定模式工厂方法（无单例 Db，仅注册 data_error_mapper 与 on_before_handle 上下文注入）
+/// 纯请求级 Env 绑定模式工厂方法（无单例 Db；注册 data_error_mapper、Stage 2 Env 绑定播种与 around 阶段 QueryContext 上下文注入）
 declare pub fn bundle_per_request(
   name~ : String = "ciallo-orm",
   seed? : String,

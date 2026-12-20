@@ -37,6 +37,14 @@ test "parse_database_url validates supported schemes" {
 }
 
 ///|
+test "ciallo-migrate CLI --version reports 0.5.0" {
+  match parse_migrate_cli(["--version"]) {
+    Ok(MigrateCliAction::PrintText(txt)) => assert_true(txt.contains("0.5.0"))
+    _ => fail("expected version for --version")
+  }
+}
+
+///|
 test "parse_migrate_cli requires --url or DATABASE_URL and parses flags" {
   assert_true(parse_migrate_cli(["apply", "--dir", "migs"]) is Err(_))
   match

@@ -51,7 +51,7 @@ ciallo/                               # [Workspace Root] moon.work + .changeset/
 │   │       ├── http_test.mbt         # 四目标同步单测（含 Cookie 往返、SseDecoder / NdjsonDecoder 增量切片）
 │   │       └── stream_async_test.mbt # 仅 native/js/wasm 异步流拉取测试
 │   ├── ciallo/                       # [Module 2 · 主框架 · Tier 1] name = "unmbt/ciallo" (+ SKILL.md)
-│   │   ├── moon.mod                  # import { "unmbt/webstd@0.1.0" }
+│   │   ├── moon.mod                  # import { "unmbt/webstd@0.5.0" }
 │   │   ├── moon.pkg                  # 根门面配置（supported_targets = "-all+native+js+wasm"）
 │   │   ├── SKILL.md
 │   │   ├── exports.mbt               # pub using 重导出 @webstd + @router + @schema + @openapi + @runtime + @core
@@ -61,12 +61,12 @@ ciallo/                               # [Workspace Root] moon.work + .changeset/
 │   │   ├── runtime/                  # [Layer 2A · 三目标] ContextKey[T](含 missing_status) / EnvBuilder & 只读 Env / wait_until / Lifecycle / HealthCheck / TraceContext / KvStore / HttpClient / Clock
 │   │   └── core/                     # [Layer 2B · 三目标] AppBuildError / App(*_typed & *_sse_typed, 首次 fetch 冻结) / Context / 9阶段管线 / 有界队列 SSE 心跳 / 手写 RFC 9457 ProblemDetails
 │   ├── adapter-native/               # [Module 3 · Native 适配器 · Tier 1] name = "unmbt/ciallo-native" (+ SKILL.md)
-│   │   ├── moon.mod                  # import { "unmbt/webstd@0.1.0", "unmbt/ciallo@0.1.0" }
+│   │   ├── moon.mod                  # import { "unmbt/webstd@0.5.0", "unmbt/ciallo@0.5.0" }
 │   │   ├── moon.pkg                  # supported_targets = "-all+native"（含 core/async/signal）
 │   │   ├── server.mbt                # Server::accept + idle_conns + 子协程有界排空 + 早退未读 Body 断连 + UTF-8 Content-Length + 1:1 Cookie 桥接
 │   │   └── native_test.mbt
 │   ├── adapter-js/                   # [Module 4 · JS/Edge 适配器 · Tier 1] name = "unmbt/ciallo-js" (+ SKILL.md)
-│   │   ├── moon.mod                  # import { "unmbt/webstd@0.1.0", "unmbt/ciallo@0.1.0" }
+│   │   ├── moon.mod                  # import { "unmbt/webstd@0.5.0", "unmbt/ciallo@0.5.0" }
 │   │   ├── moon.pkg                  # supported_targets = "-all+js"（extern "js" 仅用 FixedArray / Bytes 禁 Array）
 │   │   ├── fetch_bridge.mbt          # Web Fetch / CF Workers / 结构化 Set-Cookie / SSE ReadableStream / waitUntil
 │   │   └── js_test.mbt               # 基于 Node 18+ 原生全局 Request/Response/ReadableStream 测试
@@ -75,7 +75,7 @@ ciallo/                               # [Workspace Root] moon.work + .changeset/
 │   │   ├── cmd/ciallo-gen/           # pkgtype(kind: "executable")，v0.1 提供 schema(严格规范拼写) + eden；v0.2 增 wire / orm / migrate
 │   │   └── ...
 │   └── testing/                      # [Module 6 · 研发与测试工具包 · Tier 1] name = "unmbt/ciallo-testing" (+ SKILL.md)
-│       ├── moon.mod                  # import { "unmbt/webstd@0.1.0", "unmbt/ciallo@0.1.0" }
+│       ├── moon.mod                  # import { "unmbt/webstd@0.5.0", "unmbt/ciallo@0.5.0" }
 │       ├── test_client.mbt           # 流式 TestClient + sync_openapi 契约导出防漂移 + Cookie Jar + Bearer 注入 (v0.2 增 DB 事务回滚)
 │       └── testing_test.mbt
 └── examples/                         # [私有验证模块 · private = true · moonset 跳过发版]
@@ -109,9 +109,40 @@ members = [
   "./packages/adapter-js",
   "./packages/gen",
   "./packages/testing",
+  "./packages/data-core",
+  "./packages/orm",
+  "./packages/migrate",
+  "./packages/driver-d1",
+  "./packages/driver-pg",
+  "./packages/driver-mysql",
+  "./packages/driver-sqlite",
+  "./packages/redis",
+  "./packages/redis-plugin",
+  "./packages/kit-id",
+  "./packages/kit-config",
+  "./packages/kit-problem",
+  "./packages/kit-log",
+  "./packages/kit-security",
+  "./packages/kit-resilience",
+  "./packages/kit-actuator",
+  "./packages/kit-otel",
+  "./packages/kit-queue",
+  "./packages/kit-queue-redis",
+  "./packages/kit-queue-outbox",
+  "./packages/kit-static",
+  "./packages/kit-blob",
+  "./packages/kit-compress",
+  "./packages/mcp",
+  "./packages/adapter-wasi",
+  "./packages/ssr",
+  "./packages/ssr-rabbita",
+  "./packages/ssr-qjs",
   "./examples/shared-api",
   "./examples/native-server",
   "./examples/cf-worker",
+  "./examples/fullstack-rabbita",
+  "./examples/fullstack-ssr",
+  "./examples/enterprise-fullstack",
 ]
 ```
 
@@ -127,40 +158,39 @@ members = [
   "linked": [
     [
       "unmbt/ciallo",
-      "unmbt/ciallo-native",
-      "unmbt/ciallo-js",
-      "unmbt/ciallo-testing"
-    ],
-    [
-      "unmbt/ciallo-data",
-      "unmbt/ciallo-orm",
-      "unmbt/ciallo-migrate",
-      "unmbt/ciallo-driver-d1",
-      "unmbt/ciallo-driver-pg",
-      "unmbt/ciallo-driver-mysql",
-      "unmbt/ciallo-driver-sqlite",
-      "unmbt/ciallo-redis",
-      "unmbt/ciallo-redis-plugin"
-    ],
-    [
-      "unmbt/ciallo-config",
-      "unmbt/ciallo-problem",
-      "unmbt/ciallo-log",
-      "unmbt/ciallo-security",
-      "unmbt/ciallo-resilience",
       "unmbt/ciallo-actuator",
-      "unmbt/ciallo-otel",
-      "unmbt/ciallo-queue",
-      "unmbt/ciallo-queue-redis",
-      "unmbt/ciallo-queue-outbox",
-      "unmbt/ciallo-static",
       "unmbt/ciallo-blob",
-      "unmbt/ciallo-compress"
-    ],
-    [
+      "unmbt/ciallo-compress",
+      "unmbt/ciallo-config",
+      "unmbt/ciallo-data",
+      "unmbt/ciallo-driver-d1",
+      "unmbt/ciallo-driver-mysql",
+      "unmbt/ciallo-driver-pg",
+      "unmbt/ciallo-driver-sqlite",
+      "unmbt/ciallo-gen",
+      "unmbt/ciallo-id",
+      "unmbt/ciallo-js",
+      "unmbt/ciallo-log",
+      "unmbt/ciallo-mcp",
+      "unmbt/ciallo-migrate",
+      "unmbt/ciallo-native",
+      "unmbt/ciallo-orm",
+      "unmbt/ciallo-otel",
+      "unmbt/ciallo-problem",
+      "unmbt/ciallo-queue",
+      "unmbt/ciallo-queue-outbox",
+      "unmbt/ciallo-queue-redis",
+      "unmbt/ciallo-redis",
+      "unmbt/ciallo-redis-plugin",
+      "unmbt/ciallo-resilience",
+      "unmbt/ciallo-security",
       "unmbt/ciallo-ssr",
+      "unmbt/ciallo-ssr-qjs",
       "unmbt/ciallo-ssr-rabbita",
-      "unmbt/ciallo-ssr-qjs"
+      "unmbt/ciallo-static",
+      "unmbt/ciallo-testing",
+      "unmbt/ciallo-wasi",
+      "unmbt/webstd"
     ]
   ],
   "privatePackages": {
@@ -189,14 +219,14 @@ members = [
 }
 ```
 
-> **版本策略说明**：默认分支确认为 `master`。`.changeset/config.json` 按 4 个无环分组联动发布（Web 核心与适配器/测试组、数据闭环组含 `driver-mysql`、企业级微包组含 `ciallo-blob`、SSR 组）；`unmbt/webstd`、`unmbt/ciallo-id`、`unmbt/ciallo-gen`、`unmbt/ciallo-mcp` 与 `unmbt/ciallo-wasi` 保持独立版本线以避免跨层耦合循环或无谓版本连带；`examples/*` 因声明 `private = true` 被 `privatePackages` 自动排除于发版之外（禁止对 `examples/*` 手工裸跑 `moon publish`）。
+> **版本策略说明**：默认分支确认为 `master`。`.changeset/config.json` 将全部 34 个公开包（`unmbt/webstd`、`unmbt/ciallo`、`unmbt/ciallo-id`、适配器/测试/生成器、数据闭环组含 `driver-mysql`、企业微包组含 `ciallo-blob`、SSR 组等）归入单个 `linked` 版本组，由 `moonset version` 统一规划版本并同步内部依赖（当前统一 `0.5.0`），消除跨组版本漂移；`examples/*` 因声明 `private = true` 被 `privatePackages` 自动排除于发版之外（禁止对 `examples/*` 手工裸跑 `moon publish`）。
 
 ### 2.3 各模块 `moon.mod` 基线（三级依赖治理：Tier 0/1 零外部运行时依赖）
 
 * **`packages/webstd/moon.mod`（独立 Web 标准模块 · Tier 0，零任何外部依赖）**：
   ```moonbit
   name = "unmbt/webstd"
-  version = "0.1.0"
+  version = "0.5.0"
   readme = "README.mbt.md"
   repository = "https://github.com/unmbt/ciallo"
   license = "MIT"
@@ -208,7 +238,7 @@ members = [
 * **`packages/ciallo/moon.mod`（主框架模块 · Tier 1，模块声明四目标并集，根包及异步子包声明三目标子集）**：
   ```moonbit
   name = "unmbt/ciallo"
-  version = "0.1.0"
+  version = "0.5.0"
   readme = "README.mbt.md"
   repository = "https://github.com/unmbt/ciallo"
   license = "MIT"
@@ -218,14 +248,14 @@ members = [
   supported_targets = "+native+js+wasm+wasm-gc"
 
   import {
-    "unmbt/webstd@0.3.0",
-    "unmbt/ciallo-id@0.4.0",
+    "unmbt/webstd@0.5.0",
+    "unmbt/ciallo-id@0.5.0",
   }
   ```
 * **`packages/adapter-native/moon.mod`（Native 服务器适配器 · Tier 1，纯 `native` 支持 `core/async/signal`）**：
   ```moonbit
   name = "unmbt/ciallo-native"
-  version = "0.1.0"
+  version = "0.5.0"
   readme = "README.mbt.md"
   repository = "https://github.com/unmbt/ciallo"
   license = "MIT"
@@ -235,14 +265,14 @@ members = [
   supported_targets = "-all+native"
 
   import {
-    "unmbt/webstd@0.1.0",
-    "unmbt/ciallo@0.1.0",
+    "unmbt/webstd@0.5.0",
+    "unmbt/ciallo@0.5.0",
   }
   ```
 * **`packages/adapter-js/moon.mod`（JS / Edge Fetch 适配器 · Tier 1）**：
   ```moonbit
   name = "unmbt/ciallo-js"
-  version = "0.1.0"
+  version = "0.5.0"
   readme = "README.mbt.md"
   repository = "https://github.com/unmbt/ciallo"
   license = "MIT"
@@ -252,14 +282,14 @@ members = [
   supported_targets = "-all+js"
 
   import {
-    "unmbt/webstd@0.1.0",
-    "unmbt/ciallo@0.1.0",
+    "unmbt/webstd@0.5.0",
+    "unmbt/ciallo@0.5.0",
   }
   ```
 * **`packages/gen/moon.mod`（统一构建期代码生成器 · Tier 2，编译支持 `wasm` 供 `moonx` 跨平台免安装执行）**：
   ```moonbit
   name = "unmbt/ciallo-gen"
-  version = "0.1.0"
+  version = "0.5.0"
   readme = "README.mbt.md"
   repository = "https://github.com/unmbt/ciallo"
   license = "MIT"
@@ -277,7 +307,7 @@ members = [
 * **`packages/testing/moon.mod`（研发与测试工具包 · Tier 1）**：
   ```moonbit
   name = "unmbt/ciallo-testing"
-  version = "0.1.0"
+  version = "0.5.0"
   readme = "README.mbt.md"
   repository = "https://github.com/unmbt/ciallo"
   license = "MIT"
@@ -287,8 +317,8 @@ members = [
   supported_targets = "-all+native+js+wasm"
 
   import {
-    "unmbt/webstd@0.1.0",
-    "unmbt/ciallo@0.1.0",
+    "unmbt/webstd@0.5.0",
+    "unmbt/ciallo@0.5.0",
   }
   ```
 * **`examples/shared-api/moon.mod`（私有示例模块 · 零割裂双模 `rule` 自举基线）**：
@@ -298,15 +328,18 @@ members = [
   private = true
 
   import {
-    "unmbt/webstd@0.1.0",
-    "unmbt/ciallo@0.1.0",
+    "unmbt/webstd@0.5.0",
+    "unmbt/ciallo@0.5.0",
+    "unmbt/ciallo-data@0.5.0",
+    "unmbt/ciallo-orm@0.5.0",
+    "unmbt/ciallo-testing@0.5.0",
   }
 
-  // 仓库内部自举（dogfooding）：dev_build 工作目录固定为当前子模块根目录，直接调用工作区最新 ciallo-gen 源码；
-  // 外部用户只需在自己的 moon.mod 将 command 替换为 "moonx unmbt/ciallo-gen/cmd/ciallo-gen@0.1.0 ..."，业务 moon.pkg 一字不差！
+  // 仓库内部自举（dogfooding）：使用 moonrun 直接执行工作区已编译的 ciallo-gen.wasm，避免嵌套调用 `moon run` 与父进程争抢根 _build/.moon-lock；
+  // 外部用户只需在自己的 moon.mod 将 command 替换为 "moonx unmbt/ciallo-gen/cmd/ciallo-gen@0.5.0 schema $input -o $output"，业务 moon.pkg 一字不差！
   rule(
     name: "ciallo_schema",
-    command: "moon -C ../../packages/gen run cmd/ciallo-gen -- schema $input -o $output",
+    command: "moonrun ../../_build/wasm/debug/build/unmbt/ciallo-gen/cmd/ciallo-gen/ciallo-gen.wasm schema $input -o $output",
   )
   ```
 
@@ -1030,8 +1063,10 @@ pub(all) struct OperationSpec {
   params_schema : @schema.SchemaNode?
   query_schema : @schema.SchemaNode?
   body_schema : @schema.SchemaNode?
+  request_body : RequestBodySpec?
   responses : Array[ResponseSpec]
-  bearer_auth : Bool
+  /// OpenAPI security requirements（`security` 为唯一认证声明来源；`bearer_auth` 已于 Round 6 移除）
+  security : Array[SecurityRequirement]
 }
 
 pub fn OperationSpec::OperationSpec(
@@ -1040,14 +1075,21 @@ pub fn OperationSpec::OperationSpec(
   operation_id? : String,
   summary? : String,
   description? : String,
-  tags? : Array[String],
-  deprecated? : Bool,
+  tags~ : Array[String] = [],
+  deprecated~ : Bool = false,
   params_schema? : @schema.SchemaNode,
   query_schema? : @schema.SchemaNode,
   body_schema? : @schema.SchemaNode,
-  responses? : Array[ResponseSpec],
-  bearer_auth? : Bool,
+  request_body? : RequestBodySpec,
+  responses~ : Array[ResponseSpec] = [],
+  security~ : Array[SecurityRequirement] = [],
 ) -> OperationSpec { ... }
+
+/// HTTP Bearer 安全需求便捷构造器（默认 scheme 名 `"bearerAuth"`）
+declare pub fn bearer_security(
+  scheme_name~ : String = "bearerAuth",
+  bearer_format? : String,
+) -> SecurityRequirement
 
 #derive(Debug, Eq)
 pub struct OpenApiDocument {
@@ -1089,11 +1131,6 @@ pub fn[T] ContextKey::ContextKey(
   missing_status? : Int32,
   missing_detail? : String,
 ) -> ContextKey[T] { ... }
-declare pub fn[T] ContextKey::new(
-  name : String,
-  missing_status? : Int32,
-  missing_detail? : String,
-) -> ContextKey[T]
 declare pub fn[T] ContextKey::name(self : ContextKey[T]) -> String
 declare pub fn[T] ContextKey::missing_status(self : ContextKey[T]) -> Int32
 
@@ -1390,17 +1427,21 @@ declare pub async fn Context::bytes(self : Context, max_bytes? : Int64) -> Bytes
 declare pub async fn Context::text(self : Context, max_bytes? : Int64) -> String raise
 declare pub async fn Context::json(self : Context, max_bytes? : Int64) -> Json raise
 declare pub fn[T : FromJson] Context::decode_json(self : Context, raw : Json) -> T raise HttpError
-/// MoonBit 原生 raise 强类型 Extractor（语法破损 400 / Content-Type 错 415 / 超限 413 / path|query|header|body 类型或 Schema 违例统一 422；query_as 自动复用 Stage 3 已缓存 Coerced Json 零二次校验）
-declare pub fn[T : FromParam] Context::param_as(self : Context, name : StringView) -> T raise @schema.ValidationError
-declare pub fn[T : FromJson + @schema.Schema] Context::query_as(self : Context) -> T raise
-declare pub async fn[T : FromJson + @schema.Schema] Context::json_as(self : Context, max_bytes? : Int64) -> T raise
+/// MoonBit 原生 raise 强类型 Extractor（对外统一 raise HttpError：语法破损 400 / Content-Type 错 415 / 超限 413 / path|query|body 类型或 Schema 违例统一 422；query_as 自动复用 Stage 3 已缓存 Coerced Json 零二次校验）
+declare pub fn[T : FromParam] Context::param_as(self : Context, name : StringView) -> T raise HttpError
+declare pub fn[T : FromJson + @schema.Schema] Context::query_as(self : Context) -> T raise HttpError
+declare pub async fn[T : FromJson + @schema.Schema] Context::json_as(self : Context, max_bytes? : Int64) -> T raise HttpError
+declare pub async fn[T : FromJson + @schema.Schema] Context::json_as_opt(self : Context, max_bytes? : Int64) -> T? raise HttpError
 
-/// 请求级上下文包（locals）：require 缺失时按 ContextKey::missing_status 抛对应 HttpError（默认 401）
+/// 请求级上下文读取（Round 6 起 get/require/state/get_state 统一查找链：请求 locals -> app.provide() providers -> Env 绑定）
 declare pub fn[T] Context::set(self : Context, key : @runtime.ContextKey[T], value : T) -> Unit
 declare pub fn[T] Context::get(self : Context, key : @runtime.ContextKey[T]) -> T?
+/// 仅读取请求级 locals（不回退 providers 或 Env），用于保留更早 hook 显式设置的请求局部覆盖
+declare pub fn[T] Context::get_local(self : Context, key : @runtime.ContextKey[T]) -> T?
+/// require 缺失时按 ContextKey::missing_status / missing_detail 抛对应 HttpError（默认 401）
 declare pub fn[T] Context::require(self : Context, key : @runtime.ContextKey[T]) -> T raise HttpError
 
-/// 应用级依赖容器（providers）：查找顺序为 locals 优先 -> 回退 App::provide（便于测试期请求级 Mock 覆盖），缺失固定抛 500 InternalError
+/// 应用级依赖容器语义别名：同样走 locals -> providers -> env 统一查找链；state 缺失固定抛 500 InternalError，get_state 返回 T?
 declare pub fn[T] Context::state(self : Context, key : @runtime.ContextKey[T]) -> T raise HttpError
 declare pub fn[T] Context::get_state(self : Context, key : @runtime.ContextKey[T]) -> T?
 
@@ -1442,12 +1483,17 @@ pub(all) struct RouteOptions {
   params_schema : @schema.SchemaNode?
   query_schema : @schema.SchemaNode?
   body_schema : @schema.SchemaNode?
+  request_body : @openapi.RequestBodySpec?
   response_schema : @schema.SchemaNode?
   response_kind : @openapi.ResponseKind?
   error_responses : Array[@openapi.ResponseSpec]
-  bearer_auth : Bool
-  before_handle : Array[async (Context) -> @http.Response? raise]
-  after_handle : Array[async (Context, @http.Response) -> @http.Response raise]
+  /// OpenAPI security requirements；`security` 为路由认证声明唯一来源（`bearer_auth` 已于 Round 6 移除）
+  security : Array[@openapi.SecurityRequirement]
+  hide_from_openapi : Bool
+  allow_sparse_fields : Bool
+  before_handle : Array[async (Context) -> @http.Response?]
+  around : Array[AroundHook]
+  after_handle : Array[async (Context, @http.Response) -> @http.Response]
 }
 
 pub fn RouteOptions::RouteOptions(
@@ -1455,19 +1501,23 @@ pub fn RouteOptions::RouteOptions(
   status? : Int32,
   summary? : String,
   description? : String,
-  tags? : Array[String],
-  deprecated? : Bool,
+  tags~ : Array[String] = [],
+  deprecated~ : Bool = false,
   max_body_bytes? : Int64,
   sse_heartbeat_ms? : Int32,
   params_schema? : @schema.SchemaNode,
   query_schema? : @schema.SchemaNode,
   body_schema? : @schema.SchemaNode,
+  request_body? : @openapi.RequestBodySpec,
   response_schema? : @schema.SchemaNode,
   response_kind? : @openapi.ResponseKind,
-  error_responses? : Array[@openapi.ResponseSpec],
-  bearer_auth? : Bool,
-  before_handle? : Array[async (Context) -> @http.Response? raise],
-  after_handle? : Array[async (Context, @http.Response) -> @http.Response raise],
+  error_responses~ : Array[@openapi.ResponseSpec] = [],
+  security~ : Array[@openapi.SecurityRequirement] = [],
+  hide_from_openapi~ : Bool = false,
+  allow_sparse_fields~ : Bool = false,
+  before_handle~ : Array[async (Context) -> @http.Response?] = [],
+  around~ : Array[AroundHook] = [],
+  after_handle~ : Array[async (Context, @http.Response) -> @http.Response] = [],
 ) -> RouteOptions { ... }
 
 /// 类型锚点链式契约糖（规避 MoonBit 无 `.query[Q]()` turbofish 语法导致的 E4027/E4091：调用写 `.with_query((None : ListQuery?))`）
@@ -1513,11 +1563,14 @@ pub fn App::App(
 
 declare pub fn App::freeze(self : App) -> App raise AppBuildError
 
-/// 阶段 1 Request 位于路由匹配之前，严格限定为根应用全局级（无 scope 参数，类型级消除子路由组误用）
+/// 阶段 1 Request 位于路由匹配之前，严格限定为根应用全局级（无 scope 参数，类型级消除子路由组误用）；
+/// 在带非根 prefix 的 guard_group 内注册的 on_request 会自动包装为段边界前缀守卫（仅匹配该前缀请求），
+/// 无前缀 guard_group 注册 on_request 抛 AppBuildError::InvalidGuardConfig；use_bundle / use_plugin 的 Stage 1 hook 向上传播到根
 declare pub fn App::on_request(self : App, hook : EarlyHook) -> App raise AppBuildError
 declare pub fn App::on_parse(self : App, scope? : Scope, hook : ContextHook) -> App raise AppBuildError
 declare pub fn App::on_transform(self : App, scope? : Scope, hook : ContextHook) -> App raise AppBuildError
 declare pub fn App::on_before_handle(self : App, scope? : Scope, hook : EarlyHook) -> App raise AppBuildError
+declare pub fn App::on_around(self : App, scope? : Scope, hook : AroundHook) -> App raise AppBuildError
 declare pub fn App::on_after_handle(self : App, scope? : Scope, hook : ResponseHook) -> App raise AppBuildError
 declare pub fn App::on_map_response(self : App, scope? : Scope, hook : ResponseHook) -> App raise AppBuildError
 declare pub fn App::on_after_response(self : App, scope? : Scope, hook : async (Context, @http.Response) -> Unit) -> App raise AppBuildError
@@ -1562,7 +1615,8 @@ declare pub fn App::guard_group(
   before_handle? : Array[EarlyHook],
   params_schema? : @schema.SchemaNode,
   query_schema? : @schema.SchemaNode,
-  bearer_auth? : Bool,
+  security? : Array[@openapi.SecurityRequirement],
+  tags? : Array[String],
   configure : (App) -> Unit raise AppBuildError,
 ) -> App raise AppBuildError
 
@@ -1666,42 +1720,49 @@ pub(all) struct NativeServerOptions {
   install_signal_handlers : Bool
   /// 直接使用 Int32（上限约 24.85 天），与 @async.with_timeout(_opt) 零转换对齐
   request_timeout_ms : Int32?
-  /// 空闲 Keep-Alive 连接读等待超时毫秒数（默认 65_000ms，略高于主流 LB 60s）
+  /// 空闲 Keep-Alive 连接等待下一次请求头的超时毫秒数（默认 65_000ms，略高于主流 LB 60s）
   keep_alive_timeout_ms : Int32
-  /// 新连接首次读取 HTTP 请求头超时毫秒数（默认 15_000ms，防 Slowloris 连接耗尽）
+  /// 新建连接首次读取完整 HTTP 请求头的超时毫秒数（默认 15_000ms，防 Slowloris 连接耗尽）
   header_timeout_ms : Int32
+  /// 单次请求体分块读取超时毫秒数（默认 15_000ms，防 RUDY 慢速 Body 耗尽连接）
+  body_read_timeout_ms : Int32
+  /// 请求 URL 最大字节数（默认 8_192，超限返回 414 并断连）
+  max_url_bytes : Int32
+  /// 请求头总字节上限（默认 65_536，超限返回 431 并断连）
+  max_header_bytes : Int32
+  /// 单条 WebSocket 消息最大字节数（默认 16 MiB）
+  max_ws_message_bytes : Int64
   shutdown_timeout_ms : Int32
-  /// URL 补全优先级：public_origin > (trust_proxy=true 时 Forwarded / X-Forwarded-Proto+Host) > 校验后的 Host 头 > http://{listen_addr}
+  /// URL 补全优先级：public_origin > (proxy.enabled=true 时按 proxy.strategy 解析代理头) > 校验后的 Host 头 > http://{listen_addr}
   public_origin : String?
-  trust_proxy : Bool
-  /// 可信反向代理跳数（默认 1：右起跳过 trusted_proxy_hops - 1 个受控代理节点，防客户端伪造 X-Forwarded-For 首跳）
-  trusted_proxy_hops : Int32
-  /// 边缘/反代平台最高优先级真实客户端 IP 头名（如 "cf-connecting-ip" / "fly-client-ip" / "x-real-ip"）
-  real_ip_header : String?
+  /// 反向代理信任配置（与 `ciallo-js` 共享 `TrustProxyOptions`）
+  proxy : TrustProxyOptions
 }
 
 pub fn NativeServerOptions::NativeServerOptions(
-  host? : String,
-  port? : Int32,
-  max_connections? : Int32,
-  reuse_addr? : Bool,
-  install_signal_handlers? : Bool,
+  host~ : String = "127.0.0.1",
+  port~ : Int32 = 8080,
+  max_connections~ : Int32 = 1024,
+  reuse_addr~ : Bool = true,
+  install_signal_handlers~ : Bool = true,
   request_timeout_ms? : Int32,
-  keep_alive_timeout_ms? : Int32,
-  header_timeout_ms? : Int32,
-  shutdown_timeout_ms? : Int32,
+  keep_alive_timeout_ms~ : Int32 = 65_000,
+  header_timeout_ms~ : Int32 = 15_000,
+  body_read_timeout_ms~ : Int32 = 15_000,
+  max_url_bytes~ : Int32 = 8_192,
+  max_header_bytes~ : Int32 = 65_536,
+  max_ws_message_bytes~ : Int64 = 16_777_216L,
+  shutdown_timeout_ms~ : Int32 = 5000,
   public_origin? : String,
-  trust_proxy? : Bool,
-  trusted_proxy_hops? : Int32,
-  real_ip_header? : String,
+  proxy~ : TrustProxyOptions = TrustProxyOptions::TrustProxyOptions(),
 ) -> NativeServerOptions { ... }
 
 declare pub async fn serve(
   app : @core.App,
-  options? : NativeServerOptions,
-  env? : @runtime.Env,
+  options~ : NativeServerOptions = ...,
+  env~ : @runtime.Env = ...,
   on_listen? : (Int32) -> Unit,
-) -> Unit raise
+) -> Unit
 
 // --- unmbt/ciallo-js (packages/adapter-js, supported_targets = "-all+js") ---
 /// 注意：moonc v1.0.0-rc1 已废弃在 `extern "js"` 边界传递 `Array[T]`（Warning [0020]），内部互操作须统一采用 `FixedArray[T]` 或 `Bytes`
@@ -1730,66 +1791,53 @@ declare pub fn JsEnv::copy_vars(
 declare pub fn JsEnv::get_fetcher(self : JsEnv, key : String) -> JsFetcher?
 declare pub fn[T] JsEnv::get_binding_raw(self : JsEnv, key : String) -> T?
 
-pub struct CfAssetsSource {
-  fetcher : JsFetcher
-}
-pub fn CfAssetsSource::CfAssetsSource(fetcher : JsFetcher) -> CfAssetsSource { ... }
-declare pub fn CfAssetsSource::from_js_env(
-  env : JsEnv,
-  key~ : String = "ASSETS",
-) -> CfAssetsSource?
-declare pub impl @static.AssetSource for CfAssetsSource
+// `CfAssetsSource` 已于 Round 6 迁移至 `unmbt/ciallo-static/cf`（`packages/kit-static/cf`，`-all+js`），
+// 通过 `import { "unmbt/ciallo-static/cf" @cf }` 使用 `@cf.CfAssetsSource`；`adapter-js` 不再依赖 `ciallo-static`。
 
 #derive(Debug, Eq)
 pub(all) struct JsServeOptions {
   host : String
   port : Int32
-  trust_proxy : Bool
-  trusted_proxy_hops : Int32
-  real_ip_header : String?
+  proxy : @core.TrustProxyOptions
+  public_origin : String?
   install_signal_handlers : Bool
   shutdown_timeout_ms : Int32
+  /// 空闲 Keep-Alive 超时毫秒数（与 `NativeServerOptions.keep_alive_timeout_ms` 对齐，默认 65_000；Round 6 前为 `idle_timeout_seconds`）
+  keep_alive_timeout_ms : Int32
+  max_ws_message_bytes : Int64
 }
 
 pub fn JsServeOptions::JsServeOptions(
-  host? : String,
-  port? : Int32,
-  trust_proxy? : Bool,
-  trusted_proxy_hops? : Int32,
-  real_ip_header? : String,
-  install_signal_handlers? : Bool,
-  shutdown_timeout_ms? : Int32,
+  host~ : String = "127.0.0.1",
+  port~ : Int32 = 8080,
+  proxy~ : TrustProxyOptions = TrustProxyOptions::TrustProxyOptions(),
+  public_origin? : String,
+  install_signal_handlers~ : Bool = false,
+  shutdown_timeout_ms~ : Int32 = 5000,
+  keep_alive_timeout_ms~ : Int32 = 65_000,
+  max_ws_message_bytes~ : Int64 = 16_777_216L,
 ) -> JsServeOptions { ... }
 
 declare pub fn to_fetch_handler(
   app : @core.App,
   env_mapper? : (JsEnv) -> @runtime.Env,
-  trust_proxy? : Bool,
-  trusted_proxy_hops? : Int32,
-  real_ip_header? : String,
+  proxy? : @core.TrustProxyOptions,
+  public_origin? : String,
 ) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse]
 
 declare pub fn to_fetch_handler_with_ws(
   app : @core.App,
   ws_routes~ : Map[String, JsWsHandler],
   env_mapper? : (JsEnv) -> @runtime.Env,
-  trust_proxy? : Bool,
-  trusted_proxy_hops? : Int32,
-  real_ip_header? : String,
+  proxy? : @core.TrustProxyOptions,
+  public_origin? : String,
 ) -> (JsRequest, JsEnv, JsExecutionContext) -> @js_async.Promise[JsResponse]
 
 declare pub async fn serve(
   app : @core.App,
-  host? : String,
-  port? : Int32,
+  options~ : JsServeOptions = ...,
   env_mapper? : (JsEnv) -> @runtime.Env,
   on_listen? : (Int32) -> Unit,
-  trust_proxy? : Bool,
-  trusted_proxy_hops? : Int32,
-  real_ip_header? : String,
-  install_signal_handlers? : Bool,
-  shutdown_timeout_ms? : Int32,
-  options? : JsServeOptions,
 ) -> JsHttpServer
 ```
 
@@ -1799,8 +1847,8 @@ declare pub async fn serve(
 
 - **分发与零割裂双模自举（MoonBit `v1.0.0-rc1+` 原生方案）**：
   - CLI 入口 `unmbt/ciallo-gen/cmd/ciallo-gen` 编译支持线性内存 `wasm` 目标（使用标准库 `moonbitlang/core/async/fs` 的 `@fs.read_text` / `@fs.write_text` / `@fs.readdir(..., sort=true)` 与 `moonbitlang/core/env` 的 `@env.args()`，已实证在 `moonrun` / `moonx` 下跨平台通畅）；
-  - **外部下游 `moon.mod`**：声明 `rule(name: "ciallo_schema", command: "moonx unmbt/ciallo-gen/cmd/ciallo-gen@0.1.0 schema $input -o $output")`；
-  - **本仓库内部 `examples/*` `moon.mod`**：声明同名 `rule(name: "ciallo_schema", command: "moon -C ../../packages/gen run cmd/ciallo-gen -- schema $input -o $output")`；
+  - **外部下游 `moon.mod`**：声明 `rule(name: "ciallo_schema", command: "moonx unmbt/ciallo-gen/cmd/ciallo-gen@0.5.0 schema $input -o $output")`；
+  - **本仓库内部 `examples/*` `moon.mod`**：声明同名 `rule(name: "ciallo_schema", command: "moonrun ../../_build/wasm/debug/build/unmbt/ciallo-gen/cmd/ciallo-gen/ciallo-gen.wasm schema $input -o $output")`（直接运行工作区已编译 `wasm` 产物，避免嵌套 `moon run` 争抢根 `_build/.moon-lock`）；
   - **业务侧 `moon.pkg`（内外 100% 一致）**：
     ```moonbit
     dev_build(
@@ -1905,15 +1953,21 @@ pub(all) struct McpFilter {
 #derive(Debug, Eq)
 pub(all) struct McpTool {
   name : String
+  title : String?
   description : String
   input_schema : Json
   /// 从 OperationSpec.responses 主 2xx ResponseKind::Json 提取的 MCP outputSchema
   output_schema : Json?
+  annotations : ToolAnnotations?
+  icons : Array[McpIcon]
+  meta : Map[String, Json]?
   meth : @http.Method
   path : String
   param_names : Array[String]
   query_names : Array[String]
   body_is_wrapped : Bool
+  /// 包装请求体使用的顶层属性名（默认 `"body"`；与路径/查询参数撞名时依次避让为 `"request_body"`、`"__body1"`…）
+  body_wrapper_key : String
   body_fields : Array[String]
   bearer_auth : Bool
   is_streaming : Bool
@@ -2544,11 +2598,13 @@ declare pub fn InflateStreamDecoder::total_out(self : InflateStreamDecoder) -> I
 // --- unmbt/ciallo/core (packages/ciallo/core, 根包与双端适配器重导出 TrustProxyOptions/ProxyHeaderStrategy) ---
 declare pub fn Context::client_ip(self : Context) -> String?
 declare pub fn App::configure(self : App, f : (App) -> Unit raise AppBuildError) -> App raise AppBuildError
-declare pub fn[Req : FromJson + @schema.Schema] App::post_no_content(self : App, path : StringView, options~ : RouteOptions = RouteOptions::RouteOptions(), handler : async (Context, Req) -> Unit) -> App raise AppBuildError
-declare pub fn[Req : FromJson + @schema.Schema] App::put_no_content(self : App, path : StringView, options~ : RouteOptions = RouteOptions::RouteOptions(), handler : async (Context, Req) -> Unit) -> App raise AppBuildError
-declare pub fn[Req : FromJson + @schema.Schema] App::patch_no_content(self : App, path : StringView, options~ : RouteOptions = RouteOptions::RouteOptions(), handler : async (Context, Req) -> Unit) -> App raise AppBuildError
-declare pub fn App::post_no_content_unit(self : App, path : StringView, options~ : RouteOptions = RouteOptions::RouteOptions(), handler : async (Context) -> Unit) -> App raise AppBuildError
+declare pub fn App::post_no_content(self : App, path : StringView, options~ : RouteOptions = RouteOptions::RouteOptions(), handler : async (Context) -> Unit) -> App raise AppBuildError
+declare pub fn App::put_no_content(self : App, path : StringView, options~ : RouteOptions = RouteOptions::RouteOptions(), handler : async (Context) -> Unit) -> App raise AppBuildError
+declare pub fn App::patch_no_content(self : App, path : StringView, options~ : RouteOptions = RouteOptions::RouteOptions(), handler : async (Context) -> Unit) -> App raise AppBuildError
 declare pub fn App::delete_no_content(self : App, path : StringView, options~ : RouteOptions = RouteOptions::RouteOptions(), handler : async (Context) -> Unit) -> App raise AppBuildError
+declare pub fn[Req : FromJson + @schema.Schema] App::post_no_content_typed(self : App, path : StringView, options~ : RouteOptions = RouteOptions::RouteOptions(), handler : async (Context, Req) -> Unit) -> App raise AppBuildError
+declare pub fn[Req : FromJson + @schema.Schema] App::put_no_content_typed(self : App, path : StringView, options~ : RouteOptions = RouteOptions::RouteOptions(), handler : async (Context, Req) -> Unit) -> App raise AppBuildError
+declare pub fn[Req : FromJson + @schema.Schema] App::patch_no_content_typed(self : App, path : StringView, options~ : RouteOptions = RouteOptions::RouteOptions(), handler : async (Context, Req) -> Unit) -> App raise AppBuildError
 // App::guard_group 新增可选参数 tags? : Array[String]，按顺序去重合并至子路由 OpenAPI tags
 
 #non_exhaustive
@@ -2582,6 +2638,8 @@ declare pub async fn read_optional_text_file(path : StringView) -> String? raise
 // NativeServerOptions / JsServeOptions / to_fetch_handler / to_fetch_handler_with_ws 统一使用 proxy : TrustProxyOptions
 // @ciallo_js.serve(app, options~ : JsServeOptions = ..., env_mapper?, on_listen?) -> JsHttpServer
 ```
+
+> 注：Round 6 命名收敛——原 `post_no_content_unit` 已并入无 body 的 `post_no_content`；带 `Req` body 的 `post_no_content` / `put_no_content` / `patch_no_content` 更名为 `*_no_content_typed`；详见 §3.20 与 [ADR-028](../decisions/028-v05-round6-release-closeout.md)。
 
 ### 3.17 `v0.5` Round 4 Wave 3 契约增补（[ADR-021 §5](../decisions/021-cli-orchestration-and-npm-release.md#5-修订补充v05-round-4-wave-3--task-09--task-11)）
 
@@ -2647,3 +2705,84 @@ declare pub fn[T : @json.FromJson] req_json_field(obj : Map[String, @json.Json],
 declare pub fn[T : @json.FromJson] opt_json_field(obj : Map[String, @json.Json], key : String, path : @json.DecodeContext) -> T? raise @json.JsonDecodeError
 declare pub fn[T : @json.FromJson] opt_nullable_json_field(obj : Map[String, @json.Json], key : String, path : @json.DecodeContext) -> T? raise @json.JsonDecodeError
 ```
+
+### 3.20 `v0.5` Round 6 发版收口契约增补（[ADR-028](../decisions/028-v05-round6-release-closeout.md)）
+
+```moonbit
+// --- unmbt/ciallo/openapi & unmbt/ciallo/core ---
+// 新增 Bearer 安全需求便捷构造器（根包通过 pub using @openapi 重导出）
+declare pub fn bearer_security(
+  scheme_name~ : String = "bearerAuth",
+  bearer_format? : String,
+) -> @openapi.SecurityRequirement
+
+// OperationSpec / RouteOptions 移除 bearer_auth，security 成为唯一认证声明来源
+// AppBuildError 新增专用变体
+//   OpenApi(error~ : @openapi.OpenApiError)
+//   MissingLifecycleDependency(lifecycle~ : String, dependency~ : String, loc~ : SourceLoc?)
+
+// Context 新增只读请求局部访问器（不回退 providers / Env）
+declare pub fn[T] Context::get_local(self : Context, key : @runtime.ContextKey[T]) -> T?
+// BlobBundle / OrmBundle 在 Stage 2 on_parse 检查 get_local 后将每请求 Env 绑定（R2 / D1）播种进 locals
+// （on_parse 可经 guard_group（含无 prefix）干净传播）；OrmBundle 在 around 阶段对生效 Db 注入
+// traceparent / route / actor_id，路由级 before_handle 显式 ctx.set(db_key, ...) 的局部覆盖同样会被注入
+
+// unmbt/ciallo-mcp/protocol：McpTool 新增 body_wrapper_key : String（必填字段）
+//   - 可选 requestBody（required=false）始终包装为可选顶层 body 属性且不进入 required
+//   - 与路径/查询参数撞名时依次避让为 request_body、__body1…，服务端 tools/call 依据 tool.body_wrapper_key 取参
+pub(all) struct McpTool {
+  title : String?
+  annotations : ToolAnnotations?
+  icons : Array[McpIcon]
+  meta : Map[String, Json]?
+  body_is_wrapped : Bool
+  body_wrapper_key : String
+  body_fields : Array[String]
+  bearer_auth : Bool
+  is_streaming : Bool
+}
+
+// 路由构造器命名收敛：
+//   delete_typed_opt_body / delete_no_content_opt_body（可选 body DELETE，body_schema 走 Stage 3 可选校验）
+//   post_no_content_typed / put_no_content_typed / patch_no_content_typed（强类型 body -> 204）
+//   post_no_content / put_no_content / patch_no_content / delete_no_content（无 body -> 204）
+
+// --- unmbt/ciallo-native & unmbt/ciallo-js ---
+declare pub fn native_http_client(
+  timeout_ms~ : Int32 = 30_000,
+  follow_redirects~ : Bool = true,
+  max_response_bytes~ : Int64 = 16_777_216L,
+  max_redirects~ : Int32 = 5,
+  max_idle_per_origin~ : Int32 = 16,
+  idle_timeout_ms~ : Int64 = 60_000L,
+) -> NativeHttpClient
+
+declare pub fn fetch_http_client(
+  timeout_ms~ : Int32 = 30_000,
+  follow_redirects~ : Bool = true,
+  max_redirects~ : Int32 = 5,
+  max_response_bytes~ : Int64 = 16_777_216L,
+) -> FetchHttpClient
+
+// --- unmbt/ciallo-static/cf（packages/kit-static/cf，supported_targets = "-all+js"）---
+pub struct CfAssetsSource {
+  fetcher : @ciallo_js.JsFetcher
+}
+pub fn CfAssetsSource::CfAssetsSource(@ciallo_js.JsFetcher) -> CfAssetsSource { ... }
+pub fn CfAssetsSource::from_js_env(
+  env : @ciallo_js.JsEnv,
+  key~ : String = "ASSETS",
+) -> CfAssetsSource?
+pub impl @static.AssetSource for CfAssetsSource
+
+// `unmbt/ciallo-js` 不再 import `unmbt/ciallo-static`；`unmbt/ciallo-static` 新增 `unmbt/ciallo-js@0.5.0` 依赖
+```
+
+- **Context 查找链统一**：`Context::get` / `require` / `get_state` / `state` 统一走 `locals -> providers -> env`；新增 `Context::get_local` 仅读 `locals`（不回退），`require_key_guard(include_providers?)` 仅为源码兼容保留（恒忽略），不再存在只查 `locals -> env` 的分叉。
+- **Env 绑定播种与 ORM 上下文注入**：`BlobBundle` / `OrmBundle` 在 Stage 2 `on_parse(scope=Global)` 用 `get_local` 检查后把请求级 `Env` 绑定播种进 `locals`（`on_parse` 可经含无 prefix 的 `guard_group` 传播）；`OrmBundle` 在 around 阶段（所有 `before_handle` 之后）对生效 `Db` 注入 `traceparent` / `route` / `actor_id`（含路由级显式 local 覆盖）；`LogBundle::after_response` 亦通过 `get_local` 优先使用请求局部自定义 logger。
+- **MCP 可选 body 导出**：`export_mcp_tools` 将 `requestBody.required=false` 的 body 统一包装为可选顶层属性且不进入 `required`，撞名时按 `body -> request_body -> __bodyN` 避让并通过 `McpTool.body_wrapper_key` 告知服务端输入映射。
+- **Extractor 错误契约**：`param_as` / `query_as` / `json_as` / `json_as_opt` / `bytes` / `text` / `json` / `json_opt` 对外统一 `raise HttpError`（参数/Query 校验失败 422，畸形 JSON 400，Content-Type 不符 415）。
+- **可选 body Stage 3 校验**：`STAGE_BODY_OPTIONAL`（`0x2000U`）纳入 `STAGE_TRANSFORM_ANY`（`0x203EU`）；非法可选 body 在 `BeforeHandle` 之前返回 422。
+- **`TestClient` 受控错误**：`get` / `delete` / `post_json` / `put_json` / `patch_json` / `ws` 移除 `abort()`，非法路径以 `raise Error` 传播受控错误（非法 URL 时为 `@url.UrlError`）。
+- **CLI 非零退出**：`ciallo-migrate` 与 `ciallo-qjs-pack` 错误路径改为 `stderr` 输出 + `@env.exit(1)`。
+- **Eden TS 运行时资源化**：`packages/gen/eden_ts_runtime.mbt` 以 `#|` 原始多行字符串集中维护静态 TS 运行时（`eden_ts_stream_helpers` / `eden_ts_runtime_prologue`），生成输出保持字节级一致。

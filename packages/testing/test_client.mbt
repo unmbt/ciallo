@@ -245,10 +245,8 @@ pub async fn TestClient::get(
   self : TestClient,
   path : StringView,
   headers~ : @http.Headers = @http.Headers::Headers(),
-) -> @http.Response {
-  let req = @http.Request::Request(meth=@http.Method::Get, url=path, headers~) catch {
-    _ => abort("TestClient::get invalid path: \{path}")
-  }
+) -> @http.Response raise Error {
+  let req = @http.Request::Request(meth=@http.Method::Get, url=path, headers~)
   self.request(req)
 }
 
@@ -257,14 +255,12 @@ pub async fn TestClient::delete(
   self : TestClient,
   path : StringView,
   headers~ : @http.Headers = @http.Headers::Headers(),
-) -> @http.Response {
+) -> @http.Response raise Error {
   let req = @http.Request::Request(
     meth=@http.Method::Delete,
     url=path,
     headers~,
-  ) catch {
-    _ => abort("TestClient::delete invalid path: \{path}")
-  }
+  )
   self.request(req)
 }
 
@@ -274,7 +270,7 @@ pub async fn TestClient::post_json(
   path : StringView,
   body : Json,
   headers~ : @http.Headers = @http.Headers::Headers(),
-) -> @http.Response {
+) -> @http.Response raise Error {
   let h = headers.clone()
   if !h.has("content-type") {
     h.set("content-type", "application/json")
@@ -284,9 +280,7 @@ pub async fn TestClient::post_json(
     url=path,
     headers=h,
     body=@http.Body::Text(body.stringify()),
-  ) catch {
-    _ => abort("TestClient::post_json invalid path: \{path}")
-  }
+  )
   self.request(req)
 }
 
@@ -296,7 +290,7 @@ pub async fn TestClient::put_json(
   path : StringView,
   body : Json,
   headers~ : @http.Headers = @http.Headers::Headers(),
-) -> @http.Response {
+) -> @http.Response raise Error {
   let h = headers.clone()
   if !h.has("content-type") {
     h.set("content-type", "application/json")
@@ -306,9 +300,7 @@ pub async fn TestClient::put_json(
     url=path,
     headers=h,
     body=@http.Body::Text(body.stringify()),
-  ) catch {
-    _ => abort("TestClient::put_json invalid path: \{path}")
-  }
+  )
   self.request(req)
 }
 
@@ -318,7 +310,7 @@ pub async fn TestClient::patch_json(
   path : StringView,
   body : Json,
   headers~ : @http.Headers = @http.Headers::Headers(),
-) -> @http.Response {
+) -> @http.Response raise Error {
   let h = headers.clone()
   if !h.has("content-type") {
     h.set("content-type", "application/json")
@@ -328,9 +320,7 @@ pub async fn TestClient::patch_json(
     url=path,
     headers=h,
     body=@http.Body::Text(body.stringify()),
-  ) catch {
-    _ => abort("TestClient::patch_json invalid path: \{path}")
-  }
+  )
   self.request(req)
 }
 

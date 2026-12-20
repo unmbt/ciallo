@@ -127,7 +127,7 @@ fn build_cli() -> @cac.CAC {
     "ciallo-qjs-pack --server-dir dist/server --client-dir dist/client --out-dir cmd/server-native --c-prefix app_qjs --check",
   )
   |> ignore
-  cli.help().version("0.4.0", custom_flags="-V, --version") |> ignore
+  cli.help().version("0.5.0", custom_flags="-V, --version") |> ignore
   cli
 }
 
@@ -517,17 +517,25 @@ async fn execute_cli_action(
 }
 
 ///|
+async fn[T] cli_fail(msg : String) -> T {
+  @stdio.stderr.write(@utf8.encode("error: \{msg}\n")) catch {
+    _ => println("error: \{msg}")
+  }
+  @env.exit(1)
+}
+
+///|
 async fn main {
   @async.pause()
   let action = match parse_cli_args() {
     Ok(a) => a
-    Err(msg) => abort(msg)
+    Err(msg) => cli_fail(msg)
   }
   match execute_cli_action(action) {
     Ok(lines) =>
       for line in lines {
         println(line)
       }
-    Err(msg) => abort(msg)
+    Err(msg) => cli_fail(msg)
   }
 }

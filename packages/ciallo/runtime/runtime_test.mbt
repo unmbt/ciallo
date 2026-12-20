@@ -1,5 +1,5 @@
 ///|
-let user_key : @runtime.ContextKey[String] = @runtime.ContextKey::new(
+let user_key : @runtime.ContextKey[String] = @runtime.ContextKey::ContextKey(
   "auth_user",
   missing_status=401,
 )
@@ -125,11 +125,19 @@ async test "SystemClock returns real wall time and MemoryKv enforces TTL expirat
 
 ///|
 test "Lock-free ContextKey and immutable Env::with_binding overlay preserve base isolation" {
-  let k_str : @runtime.ContextKey[String] = @runtime.ContextKey::new("str_key")
-  let k_i32 : @runtime.ContextKey[Int32] = @runtime.ContextKey::new("i32_key")
-  let k_i64 : @runtime.ContextKey[Int64] = @runtime.ContextKey::new("i64_key")
-  let k_bool : @runtime.ContextKey[Bool] = @runtime.ContextKey::new("bool_key")
-  let k_dup_name : @runtime.ContextKey[String] = @runtime.ContextKey::new(
+  let k_str : @runtime.ContextKey[String] = @runtime.ContextKey::ContextKey(
+    "str_key",
+  )
+  let k_i32 : @runtime.ContextKey[Int32] = @runtime.ContextKey::ContextKey(
+    "i32_key",
+  )
+  let k_i64 : @runtime.ContextKey[Int64] = @runtime.ContextKey::ContextKey(
+    "i64_key",
+  )
+  let k_bool : @runtime.ContextKey[Bool] = @runtime.ContextKey::ContextKey(
+    "bool_key",
+  )
+  let k_dup_name : @runtime.ContextKey[String] = @runtime.ContextKey::ContextKey(
     "str_key",
   )
 

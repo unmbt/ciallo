@@ -11,7 +11,7 @@ Cross-runtime MoonBit web framework (`router`, `schema`, `openapi` across all 4 
 - Use canonical MoonBit `v1.0.0-rc1+` types: `Int32`, `UInt32`, `T?` (never legacy `Int`/`UInt`/`Option[T]`).
 - Use `Nullable[T]` for JSON `null | T` (and `field : Nullable[T]?` for PATCH tri-state); never implement `Schema` for `T?` or raw `Bytes` (use `Base64Bytes`).
 - `Int64`/`UInt64` encode as JSON strings (`Int64String` schema).
-- Prefer typed routes (`get_typed`, `post_typed`, `patch_typed`, `delete_typed`, `delete_typed_with_opt_body`, `delete_no_content_with_opt_body`, `get_sse_typed`, `post_sse_typed`, `post_ndjson_typed`), `ctx.json_opt()` / `ctx.json_as_opt()`, and `.with_query((None : QueryDto?))`.
+- Prefer typed routes (`get_typed`, `post_typed`, `patch_typed`, `delete_typed`, `delete_typed_opt_body`, `delete_no_content_opt_body`, `get_sse_typed`, `post_sse_typed`, `post_ndjson_typed`), `ctx.json_opt()` / `ctx.json_as_opt()`, and `.with_query((None : QueryDto?))`.
 - Use `ContextKey[T]` for request locals (`ctx.set`/`ctx.require`) and app providers (`app.provide`/`ctx.state`); build immutable `Env` via `EnvBuilder`.
 - `App` freezes on first `fetch()` or explicit `freeze() raise AppBuildError` (validating routes, topological `Lifecycle::depends_on`, and registered `OpenApiDocsBundle` specs fail-fast); mutations afterward raise `AppBuildError::AlreadyFrozen`.
 - `KvDistributedLock` requires a `&KvStore` with `supports_atomic_cas() == true` (`MemoryKv`, `RedisKvStore`); non-atomic backends fail closed with `RuntimeError::Unavailable`.

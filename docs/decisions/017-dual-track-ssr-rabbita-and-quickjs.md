@@ -2,7 +2,7 @@
 
 - **状态**：Accepted
 - **日期**：2026-12-05
-- **关联文档**：[ADR-002](002-core-async-and-multi-target-matrix.md)、[ADR-003](003-staged-lifecycle-and-scoped-encapsulation.md)、[ADR-005](005-workspace-multi-module-and-moonset-release.md)、[ADR-008](008-compile-time-di-lifecycle-bundles-and-enterprise-kit.md)、[ADR-012](012-int32-nullable-cancel-safety-and-v01-slimming.md)、[ciallo_optimization_and_ssr_plan.md](../ciallo_optimization_and_ssr_plan.md)
+- **关联文档**：[ADR-002](002-core-async-and-multi-target-matrix.md)、[ADR-003](003-staged-lifecycle-and-scoped-encapsulation.md)、[ADR-005](005-workspace-multi-module-and-moonset-release.md)、[ADR-008](008-compile-time-di-lifecycle-bundles-and-enterprise-kit.md)、[ADR-012](012-int32-nullable-cancel-safety-and-v01-slimming.md)、[需求规格矩阵](../spec/requirements.md)
 
 ## 1. 背景与决策动机
 
@@ -51,4 +51,4 @@
 
 ## 3. 验收与演进追踪
 
-本 ADR 通过 [`docs/spec/requirements.md`](../spec/requirements.md) 中 `REQ-LIFE-06` 与 `REQ-SSR-01` ~ `REQ-SSR-07` 追踪落地，按 [`docs/ciallo_optimization_and_ssr_plan.md`](../ciallo_optimization_and_ssr_plan.md) `PHASE-1` ~ `PHASE-6` 串行验收交付。
+本 ADR 通过 [`docs/spec/requirements.md`](../spec/requirements.md) 中 `REQ-LIFE-06` 与 `REQ-SSR-01` ~ `REQ-SSR-07` 追踪落地，按 `PHASE-1` ~ `PHASE-6` 串行验收交付（原 SSR 分阶段计划文档已随历史计划清理完成，现行计划见 [`docs/next-plan.md`](../next-plan.md)）。

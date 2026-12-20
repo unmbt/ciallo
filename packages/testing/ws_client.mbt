@@ -120,7 +120,7 @@ pub async fn TestClient::ws(
   path : StringView,
   headers~ : @http.Headers = @http.Headers::Headers(),
   on_open : async (TestWsSession) -> Unit,
-) -> @http.Response {
+) -> @http.Response raise Error {
   let h = headers.clone()
   if !h.has("upgrade") {
     h.set("upgrade", "websocket")
@@ -132,9 +132,7 @@ pub async fn TestClient::ws(
     meth=@http.Method::Get,
     url=path,
     headers=h,
-  ) catch {
-    _ => abort("TestClient::ws invalid path: \{path}")
-  }
+  )
   let enriched = self.prepare_request(raw_req)
   let slot = @runtime.WsUpgradeSlot::WsUpgradeSlot()
   let ws_env = self.env.with_binding(@runtime.ws_upgrade_slot_key, slot)

@@ -171,6 +171,30 @@ async test "TestClient RFC 6265 Cookie Jar respects Path, Secure, empty values, 
 }
 
 ///|
+async test "TestClient request builders reject invalid URLs with @url.UrlError" {
+  let app = @core.App::App().get("/", _ctx => @http.Response::text("ok"))
+  let client = @ciallo_testing.TestClient::TestClient(app)
+  let mut raised_relative = false
+  ignore(client.get("not a url")) catch {
+    @url.UrlError::InvalidUrl(_) => raised_relative = true
+    _ => ()
+  }
+  assert_true(raised_relative)
+  let mut raised_empty = false
+  ignore(client.post_json("", { "a": 1 })) catch {
+    @url.UrlError::InvalidUrl(_) => raised_empty = true
+    _ => ()
+  }
+  assert_true(raised_empty)
+  let mut raised_ws = false
+  ignore(client.ws("not a url", _sess => ())) catch {
+    @url.UrlError::InvalidUrl(_) => raised_ws = true
+    _ => ()
+  }
+  assert_true(raised_ws)
+}
+
+///|
 async test "TestClient::ws exits cleanly with push-only server and RFC 6265 Jar isolates host-only/IPv6/ws cookies" {
   // 1. Push-only server WsHandler must terminate without deadlock when client on_open exits
   let ws_app = @core.App::App().ws("/ticker", (_ctx, peer) => {

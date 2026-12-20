@@ -75,6 +75,7 @@ pub using @openapi {
   type OperationSpec,
   type OpenApiDocument,
   build_document,
+  bearer_security,
   scalar_html,
 }
 

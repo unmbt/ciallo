@@ -1,0 +1,25 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-static/cf"
+
+import {
+  "unmbt/ciallo-js",
+  "unmbt/ciallo-static",
+  "unmbt/ciallo-static/vfs",
+  "unmbt/webstd/http",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+pub struct CfAssetsSource {
+  fetcher : @ciallo-js.JsFetcher
+}
+pub fn CfAssetsSource::CfAssetsSource(@ciallo-js.JsFetcher) -> Self
+pub fn CfAssetsSource::from_js_env(@ciallo-js.JsEnv, key? : String) -> Self?
+pub impl @ciallo-static.AssetSource for CfAssetsSource
+
+// Type aliases
+
+// Traits

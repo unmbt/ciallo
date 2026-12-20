@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Ciallo + Nuxt 4 Fullstack Demo API",
-    "version": "0.4.0",
+    "version": "0.5.0",
     "description": "Interactive Ciallo API consumed by Nuxt 4 SSR (http://ciallo.internal loopback) and browser Vue 3.5 hydration"
   },
   "paths": {

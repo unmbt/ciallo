@@ -238,3 +238,155 @@ async test "TASK-02: SqlHealthCheck executes SELECT 1 and records dialect on suc
   assert_true(err_status.detail.unwrap_or("").contains("sqlite"))
   assert_true(err_status.detail.unwrap_or("").contains("disk locked"))
 }
+
+///|
+async test "OrmBundle Env binding overrides singleton for route hooks and handler, explicit locals win" {
+  let singleton_mock = @driver.MemoryMockDriver::MemoryMockDriver(
+    dialect=@dialect.DialectKind::Postgres,
+  )
+  let singleton_db = @query.Db::Db(singleton_mock)
+  let env_mock = @driver.MemoryMockDriver::MemoryMockDriver(
+    dialect=@dialect.DialectKind::Sqlite,
+  )
+  let env_db = @query.Db::Db(env_mock)
+  let local_mock = @driver.MemoryMockDriver::MemoryMockDriver(
+    dialect=@dialect.DialectKind::MySql,
+  )
+  let local_db = @query.Db::Db(local_mock)
+  let local_route : Ref[String?] = { val: None, }
+  let local_trace : Ref[String?] = { val: None, }
+  let app = @core.App::App()
+    .use_bundle(@orm_plugin.bundle(singleton_db))
+    .get(
+      "/hook",
+      options=@core.RouteOptions::RouteOptions(before_handle=[
+        ctx => {
+          let hook_db = ctx.require(@orm_plugin.db_key)
+          env_mock.push_query_result([])
+          singleton_mock.push_query_result([])
+          let _rows : Array[@orm_schema.SqlRow] = @query.raw_query(
+            hook_db, "SELECT 'hook'",
+          )
+          None
+        },
+      ]),
+      ctx => {
+        let req_db = ctx.require(@orm_plugin.db_key)
+        env_mock.push_query_result([])
+        singleton_mock.push_query_result([])
+        let _rows : Array[@orm_schema.SqlRow] = @query.raw_query(
+          req_db, "SELECT 'handler'",
+        )
+        @http.Response::text("ok")
+      },
+    )
+    .get(
+      "/local",
+      options=@core.RouteOptions::RouteOptions(before_handle=[
+        ctx => {
+          ctx.set(@orm_plugin.db_key, local_db)
+          None
+        },
+      ]),
+      ctx => {
+        let req_db = ctx.require(@orm_plugin.db_key)
+        let dctx = req_db.default_context()
+        local_route.val = dctx.route
+        local_trace.val = dctx.traceparent
+        local_mock.push_query_result([])
+        singleton_mock.push_query_result([])
+        let _rows : Array[@orm_schema.SqlRow] = @query.raw_query(
+          req_db, "SELECT 'local'",
+        )
+        @http.Response::text("ok")
+      },
+    )
+  let env = @runtime.EnvBuilder::EnvBuilder()
+    .bind(@orm_plugin.db_key, env_db)
+    .build()
+
+  let r_hook = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/hook"),
+    env~,
+  )
+  assert_eq(r_hook.status, 200)
+  let env_qs = env_mock.recorded_queries()
+  assert_eq(env_qs.length(), 2)
+  assert_true(env_qs[0].sql.contains("hook"))
+  assert_true(env_qs[1].sql.contains("handler"))
+  assert_eq(singleton_mock.recorded_queries().length(), 0)
+
+  // A route hook setting a request-local Db overrides the seeded Env binding; the
+  // global around hook enriches that local Db before the handler runs.
+  let local_headers = @http.Headers::Headers()
+  local_headers.set(
+    "traceparent", "00-22223333444455556666777788889999-00f067aa0ba902b7-01",
+  )
+  let r_local = app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="/local",
+      headers=local_headers,
+    ),
+    env~,
+  )
+  assert_eq(r_local.status, 200)
+  assert_eq(local_mock.recorded_queries().length(), 1)
+  assert_true(local_mock.recorded_queries()[0].sql.contains("local"))
+  assert_eq(env_mock.recorded_queries().length(), 2)
+  assert_eq(singleton_mock.recorded_queries().length(), 0)
+  assert_eq(local_route.val, Some("/local"))
+  assert_true(
+    local_trace.val.unwrap_or("").contains("22223333444455556666777788889999"),
+  )
+}
+
+///|
+async test "OrmBundle Env binding survives prefixless guard_group and enriches handler" {
+  let req_mock = @driver.MemoryMockDriver::MemoryMockDriver(
+    dialect=@dialect.DialectKind::Sqlite,
+  )
+  let req_db = @query.Db::Db(
+    req_mock,
+    telemetry=@telemetry.TelemetryConfig::TelemetryConfig(sql_commenter=true),
+  )
+  let seen_route : Ref[String?] = { val: None, }
+  let seen_trace : Ref[String?] = { val: None, }
+  let app = @core.App::App().guard_group(sub => {
+    ignore(
+      sub
+      .use_bundle(@orm_plugin.bundle_per_request())
+      .get("/grouped/:id", ctx => {
+        let req_db = ctx.require(@orm_plugin.db_key)
+        let dctx = req_db.default_context()
+        seen_route.val = dctx.route
+        seen_trace.val = dctx.traceparent
+        req_mock.push_query_result([])
+        let _rows : Array[@orm_schema.SqlRow] = @query.raw_query(
+          req_db, "SELECT 'grouped'",
+        )
+        @http.Response::text("ok")
+      }),
+    )
+  })
+  let env = @runtime.EnvBuilder::EnvBuilder()
+    .bind(@orm_plugin.db_key, req_db)
+    .build()
+  let h = @http.Headers::Headers()
+  h.set(
+    "traceparent", "00-aaaaaaaabbbbbbbbccccccccdddddddd-00f067aa0ba902b7-01",
+  )
+  let resp = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="/grouped/42", headers=h),
+    env~,
+  )
+  assert_eq(resp.status, 200)
+  assert_eq(seen_route.val, Some("/grouped/:id"))
+  assert_true(
+    seen_trace.val.unwrap_or("").contains("aaaaaaaabbbbbbbbccccccccdddddddd"),
+  )
+  let qs = req_mock.recorded_queries()
+  assert_eq(qs.length(), 1)
+  assert_true(qs[0].sql.contains("grouped"))
+  assert_true(qs[0].sql.contains("traceparent="))
+}

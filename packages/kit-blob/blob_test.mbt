@@ -251,7 +251,8 @@ async test "BlobBundle singleton, per-request Env binding, override, missing 503
   assert_eq(ok_resp.status, 200)
   assert_eq(ok_resp.body.read_all_text(), "image/png")
 
-  // 3. Per-request Env overrides singleton when both are present
+  // 3. Per-request Env binding overrides the singleton provider when both are present
+  // (BlobBundle promotes the Env binding into request locals before the unified lookup)
   let override_resp = app1.fetch(
     @http.Request::Request(
       meth=@http.Method::Get,
@@ -262,4 +263,130 @@ async test "BlobBundle singleton, per-request Env binding, override, missing 503
   assert_eq(override_resp.status, 200)
   assert_eq(override_resp.headers.get("content-type"), Some("image/png"))
   assert_eq(override_resp.body.read_all_bytes(), b"\x89PNG")
+}
+
+///|
+async test "BlobBundle Env override reaches route hooks and explicit locals win" {
+  let singleton = @blob.MemoryBlobStore::MemoryBlobStore()
+  (singleton as &@blob.BlobStore).put(
+    key="k1",
+    content_type="image/png",
+    data=b"single",
+  )
+  let request_store = @blob.MemoryBlobStore::MemoryBlobStore()
+  (request_store as &@blob.BlobStore).put(
+    key="k1",
+    content_type="application/json",
+    data=b"env",
+  )
+  let local_store = @blob.MemoryBlobStore::MemoryBlobStore()
+  (local_store as &@blob.BlobStore).put(
+    key="k1",
+    content_type="text/plain",
+    data=b"local",
+  )
+  let env = @runtime.EnvBuilder::EnvBuilder()
+    .bind(@blob.blob_store_key, request_store as &@blob.BlobStore)
+    .build()
+  let hook_seen : Ref[String] = { val: "", }
+  let app = @core.App::App()
+    .use_bundle(@blob.bundle(singleton as &@blob.BlobStore))
+    .get(
+      "/hook",
+      options=@core.RouteOptions::RouteOptions(before_handle=[
+        ctx => {
+          let store = ctx.require(@blob.blob_store_key)
+          match store.get(key="k1") {
+            Some(obj) => hook_seen.val = obj.content_type
+            None => hook_seen.val = "missing"
+          }
+          None
+        },
+      ]),
+      ctx => {
+        let store = ctx.require(@blob.blob_store_key)
+        match store.get(key="k1") {
+          Some(obj) => ctx.text_response(obj.content_type)
+          None => ctx.text_response("missing")
+        }
+      },
+    )
+    .get(
+      "/local",
+      options=@core.RouteOptions::RouteOptions(before_handle=[
+        ctx => {
+          ctx.set(@blob.blob_store_key, local_store as &@blob.BlobStore)
+          None
+        },
+      ]),
+      ctx => {
+        let store = ctx.require(@blob.blob_store_key)
+        match store.get(key="k1") {
+          Some(obj) => ctx.text_response(obj.content_type)
+          None => ctx.text_response("missing")
+        }
+      },
+    )
+
+  // Route-level before_handle sees the per-request Env binding, not the singleton provider
+  let r_hook = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="http://localhost/hook"),
+    env~,
+  )
+  assert_eq(r_hook.status, 200)
+  assert_eq(hook_seen.val, "application/json")
+  assert_eq(r_hook.body.read_all_text(), "application/json")
+
+  // A request-local set by a route hook overrides the seeded Env binding
+  let r_local = app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="http://localhost/local"),
+    env~,
+  )
+  assert_eq(r_local.status, 200)
+  assert_eq(r_local.body.read_all_text(), "text/plain")
+
+  // An earlier request hook setting the local is preserved (Env seeding is skipped)
+  let early_app = @core.App::App()
+    .on_request(ctx => {
+      ctx.set(@blob.blob_store_key, local_store as &@blob.BlobStore)
+      None
+    })
+    .use_bundle(@blob.bundle(singleton as &@blob.BlobStore))
+    .get("/early", ctx => {
+      let store = ctx.require(@blob.blob_store_key)
+      match store.get(key="k1") {
+        Some(obj) => ctx.text_response(obj.content_type)
+        None => ctx.text_response("missing")
+      }
+    })
+  let r_early = early_app.fetch(
+    @http.Request::Request(meth=@http.Method::Get, url="http://localhost/early"),
+    env~,
+  )
+  assert_eq(r_early.status, 200)
+  assert_eq(r_early.body.read_all_text(), "text/plain")
+
+  // Bundle installed inside a prefixless guard_group still builds and honors Env overrides
+  let grouped_app = @core.App::App().guard_group(sub => {
+    ignore(
+      sub
+      .use_bundle(@blob.bundle(singleton as &@blob.BlobStore))
+      .get("/grouped", ctx => {
+        let store = ctx.require(@blob.blob_store_key)
+        match store.get(key="k1") {
+          Some(obj) => ctx.text_response(obj.content_type)
+          None => ctx.text_response("missing")
+        }
+      }),
+    )
+  })
+  let r_grouped = grouped_app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="http://localhost/grouped",
+    ),
+    env~,
+  )
+  assert_eq(r_grouped.status, 200)
+  assert_eq(r_grouped.body.read_all_text(), "application/json")
 }

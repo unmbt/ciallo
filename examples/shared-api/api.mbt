@@ -1,5 +1,5 @@
 ///|
-pub let kv_key : @ciallo.ContextKey[&@ciallo.KvStore] = @ciallo.ContextKey::new(
+pub let kv_key : @ciallo.ContextKey[&@ciallo.KvStore] = @ciallo.ContextKey::ContextKey(
   "shared.kv",
 )
 
@@ -7,7 +7,7 @@ pub let kv_key : @ciallo.ContextKey[&@ciallo.KvStore] = @ciallo.ContextKey::new(
 pub fn api_info() -> @ciallo.OpenApiInfo {
   @ciallo.OpenApiInfo::OpenApiInfo(
     title="Ciallo Shared API",
-    version="0.1.0",
+    version="0.5.0",
     description="Cross-runtime shared API running identically on Native and Cloudflare Workers",
   )
 }

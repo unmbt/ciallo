@@ -56,6 +56,7 @@ async test "fetch_http_client performs real loopback GET, POST, and timeout agai
 ///|
 async test "fetch_http_client send_with_options: streaming upload/download, early cancel, idle timeout, and max_response_bytes" {
   let seen_accept_encoding : Ref[String] = { val: "", }
+  let loop_hits : Ref[Int32] = { val: 0, }
   let app = @core.App::App()
     .post("/upload", ctx => {
       let body = ctx.bytes(max_bytes=1_048_576L)
@@ -113,7 +114,10 @@ async test "fetch_http_client send_with_options: streaming upload/download, earl
         @http.Response::text("page:\{page}")
       }
     })
-    .get("/loop", _ctx => @http.Response::redirect("/loop", status=302))
+    .get("/loop", _ctx => {
+      loop_hits.val = loop_hits.val + 1
+      @http.Response::redirect("/loop", status=302)
+    })
 
   let srv = @ciallo_js.serve(
     app,
@@ -326,4 +330,45 @@ async test "fetch_http_client send_with_options: streaming upload/download, earl
   )
   assert_eq(loop_resp.status, 302)
   assert_eq(loop_hops.val, 2)
+  assert_eq(loop_hits.val, 3)
+
+  // 10. max_redirects is enforced even without an on_redirect hook (initial + N requests),
+  // default cap is 5, max_redirects=0 performs no follow, and factory max_response_bytes caps buffered responses
+  loop_hits.val = 0
+  let capped_no_hook = @runtime.HttpClient::send(
+    @ciallo_js.fetch_http_client(timeout_ms=5000, max_redirects=2),
+    @http.Request::Request(meth=@http.Method::Get, url="\{base}/loop"),
+  )
+  assert_eq(capped_no_hook.status, 302)
+  assert_eq(loop_hits.val, 3)
+
+  loop_hits.val = 0
+  let zero_resp = @runtime.HttpClient::send(
+    @ciallo_js.fetch_http_client(timeout_ms=5000, max_redirects=0),
+    @http.Request::Request(meth=@http.Method::Get, url="\{base}/loop"),
+  )
+  assert_eq(zero_resp.status, 302)
+  assert_eq(loop_hits.val, 1)
+
+  loop_hits.val = 0
+  let default_loop = @runtime.HttpClient::send(
+    @ciallo_js.fetch_http_client(timeout_ms=5000),
+    @http.Request::Request(meth=@http.Method::Get, url="\{base}/loop"),
+  )
+  assert_eq(default_loop.status, 302)
+  assert_eq(loop_hits.val, 6)
+
+  let small_cap = try {
+    ignore(
+      @runtime.HttpClient::send(
+        @ciallo_js.fetch_http_client(timeout_ms=5000, max_response_bytes=1024L),
+        @http.Request::Request(meth=@http.Method::Get, url="\{base}/download"),
+      ),
+    )
+    false
+  } catch {
+    @runtime.RuntimeError::IoFailure(msg) => msg.contains("max_response_bytes")
+    _ => false
+  }
+  assert_true(small_cap)
 }
