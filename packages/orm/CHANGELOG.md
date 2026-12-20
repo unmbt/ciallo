@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.4.0 - 2026-12-20
+
+### Minor Changes
+
+- [`b2058f1`](https://github.com/unmbt/ciallo/commit/b2058f186bcd2e8de4b3d5e9415c07d90e001ab8) Thanks [@Wyatex](https://github.com/Wyatex)! - v0.5 Round 4 Wave 1 (security encapsulation & foundational helpers):
+  - `unmbt/ciallo-config`: make `Secret[T].value` private (requiring explicit `.expose()`); enhance `coerce_env_json` to trim `Boolean`/`Integer`/`Number` strings, split CSV strings into `Array(String)` for `.env`/process env layers, and treat blank `.env`/env strings as omitted for optional fields or `null` for required `Nullable` fields while preserving required non-empty `String` checks.
+  - `unmbt/ciallo-actuator`, `unmbt/ciallo-orm`, `unmbt/ciallo-redis-plugin`: deduplicate readiness probes in `run_readiness_probes` / `/readyz` by `check_name()` (last-registered wins, preserving first-seen order); export built-in `SqlHealthCheck` (recording dialect and `elapsed_micros`) and `RedisHealthCheck`.
+  - `unmbt/webstd`: add incremental streaming `Sha256State` and `Sha512State` (`Sha256State`/`Sha512State`, `update`, `finalize`, `finalize_hex`, `reset`, `clone`) aligned with `Poly1305State`.
+  - `unmbt/ciallo-problem` & `unmbt/ciallo-redis`: add `#callsite`-annotated HTTP status builders (`bad_request`, `unauthorized`, `forbidden`, `not_found`, `unprocessable_entity`, `too_many_requests`, `internal`); add `RedisConfig::from_url` supporting `redis://`/`rediss://`, percent-encoded credentials via `unmbt/webstd/url`, bracketed IPv6 hosts, `/db`, and default RESP2 (`protocol_version = 2`).
+- [`aa6f4bc`](https://github.com/unmbt/ciallo/commit/aa6f4bc52b0535eef18e20067c3c01d5fce77a56) Thanks [@Wyatex](https://github.com/Wyatex)! - v0.5 Round 4 Wave 4 (ORM query DSL, unified `DistributedLock` contract & atomic `KvStore` CAS, and `CronRunner` lease renewal — ADR-027):
+  - `unmbt/ciallo-orm` (`orm/ast`, `orm/query`, `orm/plugin`, and root facade):
+    - Add lightweight zero-reflection `Expr` DSL builders (`col`, `val`, `Expr::{eq, ne, gt, ge, lt, le, like, ilike, in_, not_in, is_null, is_not_null, eq_expr, asc, desc}`, `and_opt`, `or_opt`) plus `escape_like_literal` and `like_contains` aligned with the dialect compiler's `ESCAPE` clauses (re-exported from `unmbt/ciallo-orm`).
+    - Add optional `now_ms? : Int64` to `QueryContext::QueryContext` (`now_micros` takes precedence when both are supplied), and document clearly on `raw_query` / `raw_exec` that they bypass `QueryHook`s (`SoftDeleteHook`, `TenantHook`, `AuditHook`, `BlockAttackHook`).
+    - Add `SqlLeaseLock` and `SqlLeaseLockLease` in `unmbt/ciallo-orm/plugin` implementing `@runtime.DistributedLock` across PostgreSQL, MySQL (5.7/8.0), and SQLite lease tables (with `create_table_sql` / `ensure_table`, optional `seed?`, and `raw_exec` hook bypass).
+  - `unmbt/ciallo` (`ciallo/runtime` and root facade):
+    - Add backwards-compatible default methods `KvStore::compare_and_swap` and `KvStore::expire_if_equals` (implemented atomically before `@async.pause()` in `MemoryKv`, with non-positive `ttl_sec` deleting on match).
+    - Define and re-export `DistributedLock`, `DistributedLockLease`, `KvDistributedLock`, `KvDistributedLockLease`, `acquire_distributed_lock`, and cancel-safe `with_distributed_lock` (releasing via a bounded non-shielded child task inside `defer @async.protect_from_cancel`).
+  - `unmbt/ciallo-redis-plugin`:
+    - Implement atomic `RedisKvStore::compare_and_swap` and `expire_if_equals` using cached `EVALSHA` Lua scripts (Redis 2.6.12+ compatible; `ttl_sec <= 0` delegates to `delete_if_equals`).
+    - Add `RedisDistributedLock`, `RedisDistributedLockLease`, and `distributed_lock_key` (registered alongside `lock_key` in `bundle_client`), keeping `unmbt/ciallo-redis` free of `unmbt/ciallo` dependencies.
+  - `unmbt/ciallo-queue`:
+    - Expose `CronExpr::parse_auto` dispatching 5-field and 6-field expressions by whitespace-delimited field count.
+    - Add optional `extend_fn?`, `CronLockGuard::extend_ttl`, and `CronLockGuard::from_lease(&@runtime.DistributedLockLease, ttl_ms~)`.
+    - Add optional `lock_renew_interval_ms?` to `CronRunner` for periodic background lease renewal that stops cleanly on completion, error, cancellation, or `extend_fn` returning `false`, and harden lock release inside `defer @async.protect_from_cancel` with a bounded non-shielded child task.
+- [`64fe86c`](https://github.com/unmbt/ciallo/commit/64fe86c19c7c04e075aa3f138375ac21d69a8b96) Thanks [@Wyatex](https://github.com/Wyatex)! - v0.5 Round 3 Wave 1 & Wave 2 (ADR-022):
+  - `ciallo-gen`: add struct `#ciallo.serde(rename_all="camelCase"|"snake_case"|"kebab-case"|"PascalCase")` and field-level `#ciallo.rename(...)` generating matching `Schema`, `ToJson`, and `FromJson`; enhance `eden --target ts --with-runtime` with `CialloOperations` / `OpParams` / `OpQuery` / `OpBody` / `OpResponse`, OpenAPI tag-grouped namespaces, `getAuthToken`, `filterQueryValue`, `timeoutMs`, `meta`, `onError`, and `shouldRetry`.
+  - `@unmbt/ciallo-cli`: add multi-app Monorepo `apps` configuration, `gen.eden` array targets, and `--app <name>` filtering.
+  - `ciallo-driver-mysql`: add official MySQL 5.7/8.0 pure MoonBit wire protocol driver across Native, Node.js/Bun (zero-npm dynamic `node:net`/`node:tls` + optional `JsMysqlDriver` `mysql2` bridge), and Wasm.
+  - `ciallo-orm`, `ciallo-migrate`, `ciallo-queue-outbox`, `ciallo-data`: complete MySQL production DDL/diff/advisory-lock/outbox support, add `DataError::{ConstraintViolation, QueryRejected}`, extend `AuditHook` with `created_by_col`/`updated_by_col`/`TimestampUnit`, add `BlockAttackHook`, and extend `SoftDeleteHook` with `SoftDeleteStrategy::ZeroOrId`.
+- [`027153a`](https://github.com/unmbt/ciallo/commit/027153aebbab9d936090e312779ad758cc151ddb) Thanks [@Wyatex](https://github.com/Wyatex)! - v0.5 Wave 1 fullstack DX enhancements (`TASK-01`..`TASK-06`):
+  - `unmbt/ciallo-ssr` (`TASK-01`, `TASK-05`): add idempotent `AsyncLocalStorage`-scoped `globalThis.fetch` loopback interception to `JsNativeModuleEngine::from_esm_handler(patch_global_fetch~ = true)` with clean outer ALS restoration; add optional `lifecycle` / `health_check` auto-registration and per-request `asset_source_key` support to `SsrBundle`.
+  - `unmbt/ciallo-ssr-qjs` (`TASK-05`): add `QjsSsrEngine::ssr_bundle(...)` convenience helper wiring `SsrEngine`, `Lifecycle`, and `HealthCheck` in one call.
+  - `unmbt/ciallo-orm` (`TASK-02`, `TASK-03`, `TASK-06`): add `D1GuardDriver` to `unmbt/ciallo-orm/testing` enforcing Cloudflare D1's 100 bind-parameter cap, buffered-batch transactions, no write/RETURNING queries in tx, no interactive write-then-read, and savepoint watermark rollback; extend `unmbt/ciallo-orm/plugin` with dual-mode `OrmBundle` (`bundle`, `bundle_per_request`, `actor_id_extractor`) supporting both singleton DB and per-request Cloudflare D1 `Env` bindings; add `chunk_by_bind_limit` and `sql_placeholders` to `unmbt/ciallo-orm/query` (re-exported at root).
+  - `unmbt/ciallo-js` & `unmbt/ciallo-driver-d1` (`TASK-04`): add `JsEnv::{has, get_var, copy_vars, get_fetcher, get_binding_raw}`, `JsFetcher`, and `CfAssetsSource` (`impl @static.AssetSource`) to `unmbt/ciallo-js`; add zero-dependency `D1Database::from_env` and `D1Driver::from_env` to `unmbt/ciallo-driver-d1`.
+  - `unmbt/ciallo-driver-sqlite` (`TASK-06`): add `SqliteConfig::create_parent_dirs` (default `true`) and `sqlite_parent_dir` to automatically create missing parent directories for file-backed SQLite databases on Native and JS (Node/Bun).
+- [`28774b5`](https://github.com/unmbt/ciallo/commit/28774b5696164633cfc22e3a0708da818dd561ca) Thanks [@Wyatex](https://github.com/Wyatex)! - v0.5 Round 2 fullstack DX enhancements (`TASK-01`..`TASK-05`):
+  - `unmbt/ciallo-gen` (`TASK-01`): enhance `generate_eden_ts(..., with_runtime=true)` with `ApiResult<T>` & `client.safe.<op>(...)` Result-style callers, `ClientOptions.{csrfEndpoint, csrfTokenField}` concurrent-deduplicated auto-fetch + `setCachedCsrfToken`, and binary/non-JSON (`Promise<Response>`) + `FormData` / binary body support while keeping `with_runtime=false` backwards-compatible.
+  - `unmbt/ciallo-security` (`TASK-02`): add `CsrfIssuer`, `csrf_issuer_key`, `ensure_csrf`, `rotate_csrf`, and `CsrfOptions.{cookie_secure, cookie_same_site}` wired automatically by `CsrfBundle::install`; add `derive_session_key` and `host_cookie_name` helpers.
+  - `unmbt/ciallo` (`TASK-03`): add `Context::require_param`, `UploadedFile` + `Context::read_uploaded_file`, `Context::attachment_response`, and `require_key_guard` (exported from `unmbt/ciallo/core` and re-exported at `unmbt/ciallo`).
+  - `unmbt/ciallo-orm` (`TASK-04`): add `to_sql_values`, `named_in_params`, and `named_in_chunks` to `unmbt/ciallo-orm/query` (re-exported at `unmbt/ciallo-orm`).
+  - `unmbt/ciallo-ssr` & `unmbt/ciallo-migrate` (`TASK-05`): add cross-target `MockSsrEngine::{from_fn, static_html}` to `unmbt/ciallo-ssr` and Native/JS `with_memory_migrated_db` test fixture helper to `unmbt/ciallo-migrate`.
+
+### Patch Changes
+
+- Updated dependencies [[`b2058f1`](https://github.com/unmbt/ciallo/commit/b2058f186bcd2e8de4b3d5e9415c07d90e001ab8), [`b878ab3`](https://github.com/unmbt/ciallo/commit/b878ab398175992b343a9a2a8f9f447dc133115e), [`aa6f4bc`](https://github.com/unmbt/ciallo/commit/aa6f4bc52b0535eef18e20067c3c01d5fce77a56), [`4ec41aa`](https://github.com/unmbt/ciallo/commit/4ec41aaa8c9f61b79d2cb6827b9aadb31d6fa1f5), [`64fe86c`](https://github.com/unmbt/ciallo/commit/64fe86c19c7c04e075aa3f138375ac21d69a8b96), [`0a90590`](https://github.com/unmbt/ciallo/commit/0a90590999a00930870e20c00349757cfa5392ae), [`255d259`](https://github.com/unmbt/ciallo/commit/255d2595b1051de1e5d3ca029ef4c37236963ceb), [`28774b5`](https://github.com/unmbt/ciallo/commit/28774b5696164633cfc22e3a0708da818dd561ca)]:
+  - unmbt/ciallo@0.5.0
+  - unmbt/webstd@0.4.0
+  - unmbt/ciallo-data@0.4.0
+
 ## 0.3.0 - 2026-12-08
 
 ### Minor Changes

@@ -1,6 +1,6 @@
 name = "unmbt/ciallo-driver-mysql"
 
-version = "0.0.0"
+version = "0.4.0"
 
 readme = "README.mbt.md"
 
@@ -17,7 +17,7 @@ preferred_target = "native"
 supported_targets = "-all+native+js+wasm+wasm-gc"
 
 import {
-  "unmbt/webstd@0.3.0",
-  "unmbt/ciallo-data@0.2.1",
-  "unmbt/ciallo-orm@0.3.0",
+  "unmbt/webstd@0.4.0",
+  "unmbt/ciallo-data@0.4.0",
+  "unmbt/ciallo-orm@0.4.0",
 }

@@ -1,6 +1,6 @@
 name = "unmbt/ciallo-resilience"
 
-version = "0.3.1"
+version = "0.5.0"
 
 readme = "README.mbt.md"
 
@@ -24,6 +24,6 @@ preferred_target = "native"
 supported_targets = "-all+native+js+wasm"
 
 import {
-  "unmbt/webstd@0.3.0",
-  "unmbt/ciallo@0.4.0",
+  "unmbt/webstd@0.4.0",
+  "unmbt/ciallo@0.5.0",
 }
