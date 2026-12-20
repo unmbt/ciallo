@@ -1,170 +1,219 @@
-# unmbt/ciallo v0.5.0 架构加固、规范对齐与 DX 闭环计划（v0.5 Round 5 / Next Plan）
+# ciallo v0.5.0 Round 6 改进计划
 
-> **版本归属**：归入 **`v0.5.0` 统一发版轨道**（作为 `v0.5.0` Round 5 合入，随 `v0.5.0` 一并发布，不单开 `v0.6`）  
-> **基线状态**：承接 `v0.5` Round 1–4（`4ec41aa` 已完成 Round 4 Wave 1–5；34 个公开 MoonBit 模块 + `js/` 伴生 pnpm 工作区，`ADR-001` ~ `ADR-027`）  
-> **驱动场景**：基于 `ciallo` 框架源码深度审计与 `ciallo-admin`、`flow-board` 两个下游项目的实证核验，优先修复运行时并发/停机/路由边界缺陷，恢复版本治理与文档规范一致性，并补齐下游共性 DX 能力短板。  
-> **当前状态**：`Completed`（Wave 1–3 共 14 项任务已全部落地、同步更新 `docs/spec/` / ADR / `SKILL.md` 并通过多轮对抗审查与全量验证）
-
----
-
-## 0. 问题分级与下游反哺映射
-
-| 来源 / 实证场景 | 经源码核验的根因 | 目标模块 | 对应任务 | 优先级 |
-| :--- | :--- | :--- | :---: | :---: |
-| 父应用同路径其他方法导致子应用 `mount` 返回 `405`；`freeze` 重建路由表吞错 | `pipeline.mbt` 先判 `allowed_methods` 再查 `compiled_mounts`；`app.mbt` `r.add(...) catch { _ => () }` | `packages/ciallo/core` | `TASK-01` | P1 |
-| `adapter-native` 绑定端口失败泄露已启动资源；后台任务异常无声死亡 | `serve_with_ws` 先 `start_lifecycles()` 后 bind 且 `defer` 注册过晚；`spawn_lifecycle_tasks` `allow_failure=true` 无回调 | `packages/adapter-native`、`packages/ciallo/core` | `TASK-02` | P1 |
-| 第三方 `KvStore` 接入 `KvDistributedLock` 静默退化为非原子 CAS | `KvStore` 默认 `put_if_absent`/`compare_and_swap` 等为非原子 `get`+`put`（仅官方 `MemoryKv`/`RedisKvStore` 覆写原子实现） | `packages/ciallo/runtime`、`packages/redis-plugin` | `TASK-03` | P1 |
-| Bun/Node 存在活跃 WS 时优雅停机必卡满超时；Bun 缺 ping/pong；`JsHttpServer` 丢配置 | Bun(144) 与 Node(408) 均将 WS `onUpgrade` 纳入 `inFlight`；Bun 未接 `ws.ping/pong` 且写死 `idleTimeout: 255`；Node 写死 `MAX_WS_PAYLOAD` | `packages/adapter-js` | `TASK-04` | P1 |
-| `AfterHandle` 改写 Body 后 `FieldMask` 触发二次 JSON 解析；`OpenApiDocsBundle` 强引用环与错误晚暴露 | `STAGE_RESP_SCHEMA` 仍比对旧 `ast_normalized_body`；`cached_specs : Array[(App, Bytes)]` 形成 `App` 引用环且首次请求才组装 OpenAPI | `packages/ciallo/core` | `TASK-05` | P1/P2 |
-| 主仓包版本四散，下游依赖 `0.4.0`/`0.3.1`/`0.0.0` 混杂 | `.changeset/config.json` 在 `0ab19e4c` 被清空为 `"linked": []`，违背 `AGENTS.md` / `architecture-and-contracts.md`；`driver-mysql` 与 `kit-blob` 停在 `0.0.0` | `.changeset/`、工作区配置 | `TASK-06` | P1 |
-| 文档宣称“拓扑 `Lifecycle`”而实现仅注册序；`NativeServerOptions` 与 `JsServeOptions` 漂移 | `Lifecycle` trait 无 `depends_on`；`JsServeOptions` 仅 5 项且 `install_signal_handlers` 默认值与 Native 相反 | `packages/ciallo/{runtime,core}`、`packages/adapter-{native,js}` | `TASK-07` | P1/P2 |
-| `flow-board` 沿用弱 PBKDF2 默认迭代数且生产默认密钥未拦截；非法 Cookie 静默丢失 | `Pbkdf2Hasher` 默认 `iterations=10000`、`Argon2idHasher` 默认 `memory_kib=1024`、`CsrfOptions.secret` 无强度校验；`Cookie` 序列化非法返空串被静默丢弃 | `packages/kit-security`、`packages/webstd/http`、`packages/adapter-*` | `TASK-08` | P1/P2 |
-| `README.mbt.md` 与 `architecture-and-contracts.md` 滞后于现状 | 仍标注 `25 Modules`、`ADR-001 ~ ADR-016`、MySQL 孵化、缺 `unmbt/ciallo-id` 依赖及 Node 运行时/CLI 版本区分 | `README.mbt.md`、`docs/spec/`、`AGENTS.md` | `TASK-09` | P2 |
-| `ciallo-admin` `priv struct` 配置手写 `Schema`；`ciallo-gen` 大量 `abort()` 且未知方言静默回退 | `schema_gen` 忽略 `td.vis` 恒生成 `pub impl`；`main.mbt` 有 17 处 `abort()`、`parse_dialect_arg` `_ => Postgres`、读盘未预过滤测试/生成文件 | `packages/gen` | `TASK-10` | P1/P2 |
-| `ciallo-admin` 关联表/登录态更新被迫写裸 SQL 绕过 `AuditHook` | `AuditHook` 缺少表排除名单与查询/操作级 opt-out | `packages/orm/query` | `TASK-11` | P2 |
-| `flow-board` `DELETE` 可选 JSON Body 手写解析致 OpenAPI 割裂 | `delete_typed` 仅支持无 Body 签名的 handler；`Context` 缺 `json_opt` / `json_as_opt` | `packages/ciallo/core` | `TASK-12` | P2 |
-| `ciallo-admin` 防 SSRF 代理无法安全开启重定向跟随 | `HttpSendOptions` 仅支持 `follow_redirects : Bool`，无逐跳 `on_redirect` 回调 | `packages/ciallo/runtime`、`packages/adapter-{native,js}` | `TASK-13` | P2 |
-| `ciallo-admin` PC/H5 重复手写 401 防重弹窗逻辑 | `eden_ts.mbt` 仅有统一 `onError`，缺 `onUnauthorized` 与错误抑制协同机制 | `packages/gen` | `TASK-14` | P2 |
+> 依据：2026-12-20 对 `ciallo`、`ciallo-admin`、`flow-board` 三仓源码/接口契约/配置的静态核验。
+> 验证边界：当前环境未安装 `moon` 与 `pnpm`，本计划中的编译、测试与发版演练结论均为静态核验；执行 round 6 时须补齐真机构建与全目标 CI。
+> 定位：Round 6 是 **v0.5.0 发版前的最后一次收口**。原则是只做「发版阻塞项 + 对外稳定后改造成本极高的 Breaking 债务」，其余 DX 能力全部留给 `v0.5.x` 的 Additive 迭代。
 
 ---
 
-## Wave 1：运行时正确性与并发安全加固（P1 优先）
+## 0. 结论
 
-### - [x] `TASK-01` [P1] 修复 `App::mount` 被父级 `405` 拦截与 `freeze` 路由重建吞错
-- **定位**：`packages/ciallo/core/pipeline.mbt`（`414-472`）、`packages/ciallo/core/app.mbt`（`136-138`、`234-236`）
-- **改造内容**：
-  1. 在 `App::fetch_internal` 中，当父路由 `router.match_route` 未命中时，先尝试匹配 `compiled_mounts`（保留子应用自身路由匹配结果）；仅当子应用也未命中（或返回未匹配信号）时，再回退返回父级的 `OPTIONS 204` 或 `405 Method Not Allowed`（若父子同路径各自注册了不同方法，合并 `Allow` 头）。
-  2. 保持 `compiled_fallback` 仍严格位于 `405` 判定之后（延续 `app_routes.mbt:174-176` 契约）。
-  3. 移除 `App::freeze` 与 `App::rebuild_validate_router` 中 `r.add(...) catch { _ => () }` 的静默吞错，改为显式返回 `AppBuildError`（确保内部不变量异常时 fail-fast 而非静默丢路由）。
-- **验收标准**：
-  - 单测覆盖：父应用注册 `GET /sub/users`、子应用挂载于 `/sub` 注册 `POST /users` 时，`POST /sub/users` 正常命中子应用，`DELETE /sub/users` 返回 `405` 且 `Allow` 包含正确方法；`compiled_fallback` 不抢占 `405`。
+核心运行时设计成立，不需要推倒重做；但不建议按当前状态直接发版。建议按本计划完成一次外科手术式收口后发布 `v0.5.0`。
 
-### - [x] `TASK-02` [P1] 修复 `adapter-native` `Lifecycle` 泄露与 `spawn_lifecycle_tasks` 静默吞错
-- **定位**：`packages/adapter-native/server.mbt`（`1190-1241`）、`packages/ciallo/core/app.mbt`（`774-778`、`AppOptions`）
-- **改造内容**：
-  1. 在 `adapter-native` `serve_with_ws` 中，先解析并绑定监听地址（或紧接在 `app.start_lifecycles()` 后立即注册符合 ADR-012 非屏蔽子任务超时的 `errdefer` 回收已启动的 `Lifecycle`），确保 `Addr::parse` 失败或 `EADDRINUSE` 端口冲突时不会泄露连接池/Redis/Cron 资源。
-  2. 在 `AppOptions`（或 `spawn_lifecycle_tasks`）新增 `on_background_error : ((String, Error) -> Unit)?` 回调（默认输出结构化错误到 `stderr`）；`App::spawn_lifecycle_tasks` 包裹 `lc.run_background()` 捕获异常并调用该回调，同时保留 `allow_failure=true` 语义避免单个后台协程拖垮主服务。
-- **验收标准**：
-  - 单测验证：`serve_with_ws` 端口占用失败时已启动 `Lifecycle::on_stop` 被逆序调用；`run_background()` 抛错时 `on_background_error` 收到正确的 `lifecycle_name` 与错误对象且主服务继续运行。
+核验结果：原审计中 `ciallo` 部分绝大多数结论属实（版本分裂、changeset 格式混用、状态查找双轨、`AppBuildError` 语义失真、双端工厂不对称、`delete_*_with_opt_body` 绕过 Stage 3 校验、适配器包边界倒挂、多处 `abort()` 等），有两处口径需修正：
 
-### - [x] `TASK-03` [P1] 收紧 `KvStore` 原子 CAS 契约，防止 `KvDistributedLock` 静默降级
-- **定位**：`packages/ciallo/runtime/runtime.mbt`（`344-379`、`829-950`）、`packages/ciallo/runtime/lock.mbt`（`124,132,149`）、`packages/redis-plugin/plugin.mbt`（`90-270`）、`docs/decisions/027-distributed-lock-contract-and-kv-cas.md`
-- **现状核验**：官方 `MemoryKv` 与 `RedisKvStore` 已提供原子覆写，但 `KvStore` 默认 `= _` 实现仍为非原子 `get`→`put/delete`（ADR-027 当初为兼容测试替身保留），导致外部/自定义 `KvStore`（如 Cloudflare Workers KV）接入 `KvDistributedLock` 时静默存在 TOCTOU 竞态。
-- **改造内容**：
-  1. 为 `KvStore` 新增默认方法 `supports_atomic_cas(Self) -> Bool = _`（默认返回 `false`），在 `MemoryKv` 与 `RedisKvStore` 覆写返回 `true`（或结合 ADR-027 评估拆出 `AtomicKvStore` 并在 `KvStore` 默认 CAS 返回 `RuntimeError::Unavailable`）。
-  2. `KvDistributedLock` 在构造或 `acquire`/`renew`/`release` 时强制校验 `store.supports_atomic_cas()`，不支持时立即 fail-closed 返回 `RuntimeError::Unavailable`，禁止在非原子 KV 上运行分布式锁。
-  3. 同步更新 ADR-027 与 `SKILL.md` 说明。
-- **验收标准**：使用仅实现基础 `get`/`put`/`delete` 的自定义 `KvStore` 构造或调用 `KvDistributedLock` 时明确返回 `RuntimeError::Unavailable`；现有 `MemoryKv`/`RedisKvStore` 与测试替身回归全绿。
-
-### - [x] `TASK-04` [P1] 修复 `adapter-js` Bun/Node WebSocket 停机阻塞、Ping/Pong 与配置硬编码
-- **定位**：`packages/adapter-js/server.mbt`（`81-168,205,243-252,408,644-715,768-774`）、`packages/adapter-js/websocket.mbt`（`38-43`）
-- **现状核验**：不仅 Bun（144 行），Node 路径（408 行）也将 WS `onUpgrade` 放入 `inFlight`，两者在存在空闲长连接时优雅停机都会卡满整个 `shutdown_timeout_ms`。
-- **改造内容**：
-  1. **Bun & Node 优雅停机分离 WS 追踪**：将活跃 WebSocket 连接从 HTTP `inFlight` 集合中独立出来（改为 `activeWebSockets` 集合）；`close()` 阶段先向活跃 WS 发送 `1001 Going Away` close 帧并等待短暂宽限，再排空普通 HTTP `inFlight`，避免空闲长连接阻塞停机超时。
-  2. **Bun Ping/Pong 补齐**：在 Bun WS adapter 实现 `__cialloPing` / `__cialloPong`（转发至 `ws.ping(data)` / `ws.pong(data)`）；对 Cloudflare Workers 平台限制（标准 WebSocket API 无底层 ping/pong 控制帧）在文档中明确标注。
-  3. **消除硬编码配置**：在 `JsServeOptions` 增加 `idle_timeout_seconds`（Bun `idleTimeout`）与 `max_ws_message_bytes`（替换 Node 硬编码 `16 MiB`）；在 `JsHttpServer` 结构体持久化 `shutdown_timeout_ms`，使手动 `srv.close()` 默认沿用启动时的超时配置而非回退 `5000ms`。
-- **验收标准**：
-  - Node 与 Bun 集成测试验证：存在空闲 WS 连接时 `srv.close()` 在百毫秒级完成而非卡满 `shutdown_timeout_ms`；Bun ping/pong 生效；`srv.close()` 遵守启动传入的 `shutdown_timeout_ms`。
-
-### - [x] `TASK-05` [P1/P2] 修复 `Stage 7` `FieldMask` 二次解析与 `OpenApiDocsBundle` 引用环/延迟报错
-- **定位**：`packages/ciallo/core/pipeline.mbt`（`728-765`）、`packages/ciallo/core/openapi_docs.mbt`（`29-32,120-161`）、`packages/ciallo/core/app.mbt`
-- **现状核验**：当 handler 在 Stage 5 走快速路径设置了 `ast_normalized_body`，而 `AfterHandle`/`AroundHook` 改写了 `response.body` 时，Stage 7 `STAGE_SPARSE_FIELDS` 投影完成后，`STAGE_RESP_SCHEMA` 仍拿旧引用做 `physical_equal` 导致重复 `parse + normalize + stringify`。
-- **改造内容**：
-  1. 在 Stage 7 记录 `projected_in_stage7 : Bool`（或在投影成功后更新/跳过 `STAGE_RESP_SCHEMA`），确保已通过 `apply_sparse_field_mask_parsed` 结合 `route_resp_schema` 投影的响应不再触发 Track 2 二次遍历。
-  2. 移除 `OpenApiDocsBundle` 闭包中捕获 `cached_specs : Array[(App, Bytes)]` 形成的 `App` 强引用环：改为在 `App` 上挂载按需/freeze 缓存槽或注册 freeze 校验钩子，在保持“允许先装 `OpenApiDocsBundle` 后注册业务路由”的前提下，使 `DuplicateOperationId` / `InvalidPattern` 在 `App::freeze()` 阶段即 fail-fast 暴露，并消除测试/热重建时的 `App` 内存驻留。
-- **验收标准**：
-  - 单测验证：`AfterHandle` 改写 JSON Body + `?fields=...` 时不再触发 Track 2 重复解析；含重复 `operation_id` 且启用 `OpenApiDocsBundle` 的 `App` 在 `freeze()` 阶段即报错。
+1. 原文称「4 个发版工程阻塞项」，但正文只列了 3 项；本计划将文档/死链/版本示例清理明确为第 4 项。
+2. 原文称「8 个核心文件超过 1,300 行」；实际非测试 `.mbt` 超过 1,300 行的文件有 12 个（含 `mcp/protocol/types.mbt` 1856 行、`ssr/swr.mbt` 1717 行、`ssr-qjs/ssr_qjs.mbt` 1680 行、`mcp/http/http_mount.mbt` 1630 行、`ciallo/schema/compiled_schema.mbt` 1577 行等）。属于可维护性债，不阻塞发版。
 
 ---
 
-## Wave 2：版本治理、规范一致性与安全默认加固
+## 1. 发版阻塞项（Release Blockers，必须全部完成）
 
-### - [x] `TASK-06` [P1] 恢复 `.changeset/config.json` 联动组并统一 `v0.5.0` 发版基线
-- **定位**：`.changeset/config.json`、`docs/spec/architecture-and-contracts.md`（`127-135`）、`AGENTS.md`（`59`）
-- **现状核验**：`0ab19e4c` 意外将 `.changeset/config.json:7` 清空为 `"linked": []`，导致 34 个模块分裂在 `0.4.0` / `0.3.1` / `0.3.0` / `0.2.1` / `0.0.0` 五档，其中 `driver-mysql` 与 `kit-blob` 仍为 `0.0.0`。
-- **改造内容**：
-  1. 恢复 `.changeset/config.json` 的无环 `linked` 联动分组（基于 `76c24d02` 方案并补入 `unmbt/ciallo-driver-mysql` 与 `unmbt/ciallo-blob`），或在文档中同步明确分层联动策略。
-  2. 在 `v0.5.0` 发版前将 `driver-mysql`、`kit-blob` 与全仓联动包收口至统一兼容版本基线，彻底消除下游依赖 `@0.0.0` 的现象。
-  3. 同步增强 `@unmbt/ciallo-cli` 脚手架/诊断（可选提供兼容版本检查或本地工作区对齐辅助）。
-- **验收标准**：`.changeset/config.json` 与 `AGENTS.md`/`architecture-and-contracts.md` 完全一致；全仓无未纳入治理的公开包；`v0.5.0` changeset 演练无环且版本对齐。
+### B1. 统一 34 个公开包版本并修复内部依赖锁定
 
-### - [x] `TASK-07` [P1/P2] 补齐真正的拓扑 `Lifecycle` 与跨平台 `ServerOptions` 对齐
-- **定位**：`packages/ciallo/runtime/runtime.mbt`（`456-462`）、`packages/ciallo/core/app.mbt`（`688-695,741-801`）、`packages/adapter-native/server.mbt`（`3-47`）、`packages/adapter-js/server.mbt`（`698-715`）、`docs/decisions/008-compile-time-di-lifecycle-bundles-and-enterprise-kit.md`、`docs/decisions/026-adapter-serve-options-and-trust-proxy.md`
-- **改造内容**：
-  1. 为 `Lifecycle` trait 新增默认方法 `depends_on(Self) -> Array[String] = _`（默认返回 `[]`，保持零破坏兼容）。
-  2. 在 `App::freeze()` 对去重后的 `lifecycles` 执行稳定的 Kahn 拓扑排序：无依赖边时保持注册顺序，存在环依赖或缺失前置依赖（可选严格校验）时返回 `AppBuildError`，启动按拓扑序、停机按拓扑逆序。
-  3. 对齐 `NativeServerOptions` 与 `JsServeOptions` 公共配置项：统一 `install_signal_handlers` 默认值语义（或在 ADR-026 明确并记录合理差异），为 `JsServeOptions` 补齐 `public_origin`、`max_ws_message_bytes`、`idle_timeout_seconds` 等运行时可支持选项。
-- **验收标准**：
-  - 单测覆盖：乱序注册 `A(depends_on=["B"])`、`B` 时按 `B -> A` 启动、`A -> B` 停止；环依赖 `A <-> B` 在 `freeze()` 报错；无依赖时严格保持注册序。
+核验事实（`packages/*/moon.mod`）：
 
-### - [x] `TASK-08` [P1/P2] `kit-security` 默认强度、密钥防呆与 `Cookie` 非法配置校验
-- **定位**：`packages/kit-security/password.mbt`（`278-335,581-584`）、`packages/kit-security/session.mbt`（`5-14,383-409`）、`packages/kit-security/http_guards.mbt`（`756-774`）、`packages/webstd/http/cookie.mbt`（`132-135`）、`packages/adapter-{js,native}/`
-- **现状核验**：`Pbkdf2Hasher` 默认 `iterations = 10000`、`Argon2idHasher` 默认 `memory_kib = 1024, iterations = 2` 均偏低；`CsrfBundle::install` 未校验 `opts.secret` 长度；`Cookie::to_set_cookie_header()` 对非法配置（如本地 HTTP 下误用 `__Host-`）静默返 `""` 并被适配器静默丢弃。
-- **改造内容**：
-  1. 提高 `Pbkdf2Hasher` 默认迭代数（如 `100_000`–`600_000`，同时提供 `Pbkdf2Hasher::edge_worker()` 适配 CF Workers CPU 预算与 `testing()` 预设）；评估并提高 `Argon2idHasher` 生产默认参数并补充 OWASP 选型文档与 `SKILL.md` 指引。
-  2. 在 `CsrfBundle::install` 中校验 `Some(secret)` 非空且长度满足最小安全阈值（如 `>= 32` 字节）；提供统一的生产密钥强度校验 helper（校验最小长度、非全零/低熵及禁止 `derive_session_key(b"")`）。
-  3. 在 `webstd/http/cookie.mbt` 提供显式 `Cookie::validate(self) -> Result[Unit, CookieError]`（或说明违反 `__Host-`/`__Secure-`/非法字符原因）；适配器层在丢弃无效 Cookie 时保留防注入兜底并支持诊断告警钩子/日志。
-- **验收标准**：单测覆盖弱/空 CSRF 密钥拒绝、密钥防呆 helper、`Cookie::validate` 错误分类，以及新默认密码哈希的向后验证兼容性（旧哈希仍可 `verify`）。
+- 34 个包当前分裂为 5 档版本：`0.4.0` / `0.3.1` / `0.3.0` / `0.2.1` / `0.0.0`。
+- `packages/driver-mysql/moon.mod`、`packages/kit-blob/moon.mod` 仍为 `0.0.0`。
+- `js/ciallo-cli`、`js/ciallo-testing`、`js/vite-plugin-ciallo` 已标为 `0.5.0`，与 MoonBit 包不一致。
+- `packages/kit-log/moon.mod`、`packages/kit-problem/moon.mod` 锁定 `unmbt/webstd@0.2.0` / `unmbt/ciallo@0.3.0` 等旧版本。
+- 8 个 `examples/*/moon.mod` 全部停在 `0.1.0`。
 
-### - [x] `TASK-09` [P2] 文档、规范与版本边界全量同步
-- **定位**：`README.mbt.md`、`docs/spec/architecture-and-contracts.md`（`190-192`）、`AGENTS.md`（`28`）、`packages/adapter-js/SKILL.md`、`js/ciallo-cli/README.md`
-- **改造内容**：
-  1. 更新 `README.mbt.md`：同步为 **34 个公开模块**、`ADR-001 ~ ADR-027`，将 `driver-mysql` 从“独立孵化”改为已落地模块，补齐 `v0.4`/`v0.5` 新增模块（`ssr`/`ssr-rabbita`/`ssr-qjs`、`kit-blob`、`kit-compress`、`kit-static`、`kit-queue-{redis,outbox}`、`js/` 伴生工作区）。
-  2. 更新 `docs/spec/architecture-and-contracts.md`：`packages/ciallo` 依赖图补入 `unmbt/ciallo-id`（Tier 0）；更新 `AGENTS.md:28` 为 `ADR-001 ~ ADR-027`。
-  3. 明确区分 **运行时 Node.js 18+**（`adapter-js`）与 **开发期 CLI / `node:sqlite` 工具链 Node.js >= 22.5.0**（`js/ciallo-cli`）的版本要求。
-- **验收标准**：文档中的模块数、ADR 编号、依赖矩阵与仓库实况 100% 一致。
+动作：
 
----
+- 用 `moonset version`（修复 changeset 后）统一计算所有受影响包到 `0.5.0`；检查每个 `moon.mod` 的 `deps` 版本区间均指向本轮实际版本或兼容区间。
+- 将 `driver-mysql`、`kit-blob` 从 `0.0.0` 纳入正式发版序列。
+- 对齐 `js/*` 版本为 `0.5.0`；examples 可保留示例版本，但依赖须指向 `0.5.0` 或改为本地 workspace 依赖。
+- 复核 `kit-log` / `kit-problem` 升级后与 `webstd 0.3.0` / `ciallo 0.4.0` 的编译兼容性（注意这两个包本身版本也会升到 0.5.0）。
 
-## Wave 3：下游反哺核心 DX 能力升级
+验收：`grep` 全仓 `moon.mod` 不再出现旧版锁死依赖；`moon check --deny-warn` 全通。
 
-### - [x] `TASK-10` [P1/P2] `ciallo-gen` 支持 `priv struct` Schema、严格方言校验与友好 CLI 诊断
-- **定位**：`packages/gen/schema_gen_parse.mbt`（`574-703`）、`packages/gen/schema_gen.mbt`（`211-225,550-610`）、`packages/gen/cmd/ciallo-gen/main.mbt`（`101-107,214-228` 及 17 处 `abort()`）
-- **改造内容**：
-  1. **`priv struct` Schema 派生**：在 `schema_gen_parse.mbt` 解析 `td.vis`；对非 `pub` 结构体在 `schema_gen.mbt` 生成包内可见的 `impl @schema.Schema for <Type>`（及对应 `ToJson`/`FromJson`，不输出 `pub impl` / `pub extend`），消除 `ciallo-admin` 等下游为内部配置结构体手写 `Schema` 的样板。
-  2. **严格方言解析**：`parse_dialect_arg` 显式匹配 `"pg" | "postgres" | "postgresql" | "sqlite" | "d1" | "mysql"`，遇到未知/拼写错误方言（如 `msyql`）返回 `Err(...)` 并以非零退出码终止。
-  3. **消除 `abort()`**：将 `cmd/ciallo-gen/main.mbt` 的 17 处 `abort(...)` 替换为清晰的 `stderr` 诊断输出 + 非零退出码（不再像运行时 panic）。
-  4. **输入文件预过滤**：在 `read_mbt_input_files` 与 `Wire` 扫描阶段即跳过 `*_test.mbt`、`*_wbtest.mbt`、`*.gen.mbt`，减少无效磁盘读取 I/O。
-- **验收标准**：新增 `priv struct` + `#ciallo.schema` 单测与端到端生成验证；未知 `--dialect` 稳定返回非零退出码与可读错误消息；全文件无 `abort()`。
+### B2. 统一 `.changeset/` 包 ID 格式并实测 moonset 流程
 
-### - [x] `TASK-11` [P2] `ciallo-orm` `AuditHook` 支持表级排除与操作级 opt-out
-- **定位**：`packages/orm/query/hooks_tenant_audit.mbt`（`301-447`）、`packages/orm/query/db.mbt`（`QueryContext` / `Db`）
-- **改造内容**：
-  1. 为 `AuditHook` 新增可选配置 `exclude_tables : Array[String]`（或检查表元信息是否存在审计列），使关联表/控制表/日志表无需再绕过 `Db` 写裸 SQL。
-  2. 提供操作级 opt-out 能力（如 `QueryContext` 增加 `skip_audit : Bool` 或 `Db::without_audit()` / `Db::without_hooks()` 轻量派生），支持“登录更新 `last_login_at` 不覆写 `updated_at`/`updated_by`”等细粒度业务场景。
-- **验收标准**：单测覆盖表级排除、`skip_audit` 跳过审计列注入、默认行为保持不变。
+核验事实（`.changeset/` 共 11 个未消费 changeset）：
 
-### - [x] `TASK-12` [P2] `ciallo/core` 支持 `delete_typed` 可选 JSON Body 与 `Context::json_opt`
-- **定位**：`packages/ciallo/core/app_typed.mbt`（`145-161,267`）、`packages/ciallo/core/context_request.mbt`（`219-254,495-514`）
-- **改造内容**：
-  1. 在 `Context` 新增 `json_opt(self) -> Json?` 与 `json_as_opt[T : @json.FromJson + @schema.Schema](self) -> T?`：当请求体为空（且未强制要求 JSON Content-Type）时返回 `None`，非空时按既有 Schema 校验与反序列化规则解析。
-  2. 新增支持可选 JSON Body 的 `DELETE` 类型化注册接口（如 `delete_typed_with_opt_body` / `delete_no_content_with_opt_body` 或扩展 `delete_typed`），同步将可选 `requestBody`（`required: false`）写入 OpenAPI 元数据，消除代码与 OpenAPI 文档割裂。
-- **验收标准**：单测覆盖 `DELETE` 空体、合法 JSON 体、非法 JSON 体（400/422）及生成的 OpenAPI `requestBody.required == false`。
+- 早期 4 个（`v05-wave1~3-*`、`v05-round2-*`）使用 `"moonbit:unmbt/..."`。
+- 后期 7 个（`v05-round3-*`、`v05-round4-wave1~5`）使用 `"unmbt/..."`。
+- 两种前缀混用会导致 `moonset version` / `pub` 匹配不到包或漏改版本。
 
-### - [x] `TASK-13` [P2] `HttpClient` 支持重定向逐跳拦截钩子 `on_redirect`
-- **定位**：`packages/ciallo/runtime/runtime.mbt`（`385-423`）、`packages/adapter-native/http_client.mbt`、`packages/adapter-js/http_client.mbt`
-- **改造内容**：
-  1. 在 `HttpSendOptions` 增加 `on_redirect : ((Int, String, String) -> Result[Unit, String])?`（或结构化 `RedirectDecision`：允许/中止/拒绝，入参含跳数、当前 URL、目标 `Location` URL）。
-  2. 在 `adapter-native` 与 `adapter-js` 实现：当 `follow_redirects == true` 且配置了 `on_redirect` 时，底层使用手动重定向模式逐跳回调校验，一旦回调拒绝立即中止请求并向上返回明确错误，支撑下游反向代理安全防 SSRF 跳转。
-- **验收标准**：Native 与 JS 双端单测覆盖合法重定向放行、回调拦截内网跳转、超过 `max_redirects` 终止。
+动作：
 
-### - [x] `TASK-14` [P2] `ciallo-gen eden` TS 客户端增强 `onUnauthorized` 与错误抑制协同
-- **定位**：`packages/gen/eden_ts.mbt`（`700-729`）、`js/` 运行时辅助包（如适用）
-- **改造内容**：
-  1. 在 Eden TS `ClientOptions` 新增可选 `onUnauthorized?: (ctx: ErrorContext) => void | Promise<void>`（或为 `ErrorContext` 增加 `handled` / `suppressError` 标记，以及 `suppressOnErrorWhenUnauthorized?: boolean` 默认 `true`）。
-  2. 约定当收到 `401` 且用户配置了 `onUnauthorized` 时，优先执行 `onUnauthorized` 并默认抑制通用 `onError` 的 UI 提示，避免下游多端应用各自编写 `status === 401` 防重逻辑。
-- **验收标准**：生成的 TS 客户端通过 `tsc` 与 Vitest 测试，覆盖 `401` 仅触发 `onUnauthorized` 不重复触发错误提示、显式关闭抑制时两者均触发。
+- 统一为仓库当前约定的包 ID 前缀（结合 `moonset` 实际识别格式，先在一份 changeset 上验证），批量改写 4 个旧文件。
+- 新增 Round 6 的 changeset（包含本计划所有 Breaking API 变更，标 `minor`；v0.5.0 阶段按 `minor` 走）。
+- 实测：`moonset status --verbose`、`moonset publish-plan --pretty`、`moonset version`（可用临时分支验证后回滚）、`moonset publish --dry-run`。
+
+### B3. 全目标 CI 实测
+
+必须在具备 `moon` + Node `>=22.5` + `pnpm` 的环境跑通：
+
+- 全目标 `moon check --deny-warn`
+- 全目标 `moon test`
+- `js/` 工作区 lint / build / test 门禁
+- `moonset publish --dry-run` 确认包拓扑发布顺序正确（`webstd` → `data-core` → `kit-*` → `ciallo` → 适配器 → 上层 kit/ssr 等）
+
+### B4. 文档与示例清理
+
+- 删除/修复 `AGENTS.md:14` 指向的不存在文件 `./docs/ciallo_optimization_and_ssr_plan.md`（改为实际 ADR/规划文档，或移除死链）。
+- `README.mbt.md:145,333` 将硬编码 `unmbt/ciallo-gen/cmd/ciallo-gen@0.1.0` 更新为 `@0.5.0` 或改为变量说明。
+- 核对 README / examples 中 `0.1.0`、`0.3.0`、`0.4.0` 等旧版本示例与当前发版一致。
 
 ---
 
-## 推进顺序与验证清单
+## 2. Round 6 必须收口的 Breaking API 债务
 
-1. **Wave 1 → Wave 2 → Wave 3** 按序推进，每完成一个 Wave 更新对应单测、`docs/spec/` 与受影响的 `SKILL.md`。
-2. 全量验证基线（需具备 `moon`、Node >= 22.5、`pnpm`）：
-   - `moon check --all` / `moon test --all`（覆盖 `native`、`js`、`wasm` 目标）
-   - `pnpm -C js test` / `pnpm -C js build`
-   - 若涉及 `ciallo-gen` 与 `eden_ts` 变更，在下游 `ciallo-admin` 与 `flow-board` 回归 `ciallo-gen --check` 与类型检查。
-3. **审计核验备注**（已核实无需误改的细微差异）：
-   - `KvStore` 官方实现 `MemoryKv` 与 `RedisKvStore` 已具备原子 CAS，本轮 `TASK-03` 重点是防止第三方/自定义 `KvStore` 静默降级，而非重写已有官方实现。
-   - `Stage 7` `FieldMask` 二次解析仅在 `AfterHandle`/`AroundHook` 改写过 Stage 5 响应体时触发，正常直出路径已走快速通路。
-   - `ciallo-gen` 三个下游生成器已内部跳过 `*_test.mbt`/`*_wbtest.mbt`/`*.gen.mbt`，`TASK-10` 预过滤旨在消除多余磁盘读取而非修复错误生成。
+以下均为「一旦对外稳定后改造成本极高」的变更，建议在 v0.5.0 一次做完；每项都须同步更新 `.mbti`、README、examples、下游迁移说明。
+
+### 2.1 统一 Context 状态查找语义（最高优先级）
+
+核验事实：
+
+- `packages/ciallo/core/context.mbt:289-363`：`get` / `require` 只查 `locals -> env`，不查 `providers`；`get_state` / `state` 才查 `locals -> providers -> env`。
+- 下游在路由中写 `ctx.require(db_key)`（db 由 `app.provide()` 注入）会莫名失败，是最高频 DX 坑。
+- `ContextKey::new` 与 `ContextKey` 构造器重复暴露（`packages/ciallo/runtime/pkg.generated.mbti:34,38`）。
+
+动作：
+
+- `Context::get` / `require` 的查找链与 `get_state` / `state` 合并为同一实现（`locals -> providers -> env`），保留两者的错误文案/状态码差异（`require` 保持 HttpError 契约，`state` 保持 provider 语义或统一后给出迁移说明）。
+- 移除重复的 `ContextKey::new`，仅保留 `ContextKey::ContextKey`；更新全部调用点。
+- 补测试：通过 `app.provide()` 注入的 key 用 `require` 可取到；`ContextKey` 缺失时分别命中 missing_status / missing_detail。
+
+### 2.2 修复 `AppBuildError` 语义失真与 Extractor 错误契约
+
+核验事实：
+
+- `packages/ciallo/core/app_typed.mbt:601-606`：除 `DuplicateOperationId` 外，所有 `@openapi.OpenApiError` 被覆写为 `InvalidPattern(pattern="", reason="OpenAPI generation error")`。
+- `packages/ciallo/core/app.mbt:170-175`：缺失前置 Lifecycle 依赖被报成 `InvalidGuardConfig`。
+- Extractor 错误类型分裂：`param_as` 抛 `@schema.ValidationError`；`require_param` / `query` / `require` / `state` 抛 `HttpError`；`query_as` 为无类型 `raise`；`json_as` 等隐式可能抛 `StreamError::StreamAlreadyConsumed`。
+
+动作：
+
+- `AppBuildError` 增加专用变体，例如 `OpenApi(@openapi.OpenApiError)`（或按错误细分）与 `MissingLifecycleDependency(lifecycle, dependency)`，不再复用 `InvalidPattern` / `InvalidGuardConfig`。
+- 统一 Extractor 错误契约：明确所有 extractor 对外抛 `HttpError`（`param_as` / `query_as` 将 `ValidationError` 转换为 422 ProblemDetails；`json_as` 明确文档化并捕获 `StreamError` 映射为 400/415 等），并在 `.mbti` 中显式标注 `raise HttpError`。
+- 补测试断言具体错误变体。
+
+### 2.3 修复 `delete_*_with_opt_body` 绕过 Stage 3 校验
+
+核验事实：
+
+- `packages/ciallo/core/app_typed.mbt:179-186`（`delete_typed_with_opt_body`）与 `311-334`（`delete_no_content_with_opt_body`）将 `body_schema` 置为 `None`，仅填 OpenAPI `request_body`。
+- 结果请求体解析与 Schema 校验退化到 Stage 5 (`Handle`) 的 `ctx.json_as_opt()`，无法在 `before_handle` 之前拦截非法载荷，偏离 9 阶段管线承诺。
+
+动作：
+
+- 两者保持 `request_body` 的 `required=false` 描述，同时设置 `body_schema = Some(@schema.Schema::schema_ref((None : Req?)))`，让 Stage 3 对可选 body 做校验。
+- 核对 `post/put/patch_typed` 的 NoContent 分支（`app_typed.mbt:99-105,217-223`）中 `@json.from_json(Json::null()) catch { _ => ctx.json_as() }` 的冗余回退，移除非必要 catch 或明确其只用于 NoContent 哨兵。
+- 补管线测试：非法 body 必须在 `before_handle` 之前返回 422。
+
+### 2.4 对齐双端工厂与 Server Options
+
+核验事实：
+
+- `packages/adapter-native/pkg.generated.mbti:13`：`native_http_client` 有 `max_response_bytes`、`max_redirects`，缺 `follow_redirects`。
+- `packages/adapter-js/pkg.generated.mbti:16`：`fetch_http_client` 有 `follow_redirects`、`max_redirects`，缺 `max_response_bytes`。
+- `NativeServerOptions` 与 `JsServeOptions` 字段集合与命名不一致（如 `keep_alive_timeout_ms` / `idle_timeout_seconds`）。
+
+动作：
+
+- 补齐两端 HTTP client 选项并保持语义一致；另一端不支持的选项需在文档中明确或统一忽略/报错策略。
+- 统一 Server Options 命名（建议以 `NativeServerOptions` 为基线补全 JS 端字段，或抽出公共字段约定）；这是 Breaking，需同步下游。
+
+### 2.5 路由 API 命名与 `RouteOptions` 收口
+
+核验事实：
+
+- `post_no_content_unit`（无 body）与 `delete_no_content`（无 body，但命名未区分 typed 版本）不对称；`delete_typed_with_opt_body` / `delete_no_content_with_opt_body` 命名风格不统一。
+- `RouteOptions` 平铺 22 个字段（`packages/ciallo/core/core.mbt:610-634`），其中 `bearer_auth : Bool` 与 `security : Array[SecurityRequirement]` 语义重叠。
+
+动作：
+
+- 定一套一致命名并在 0.5.0 落地，例如：无 body 用 `*_no_content`（确保 `delete_no_content` 语义一致）、必填 typed body 用 `*_no_content_typed`、可选 body 用 `*_no_content_opt_body` / `*_typed_with_opt_body`；给出迁移表。
+- 评估将 `RouteOptions` 按职责分组（如 `OpenApiOptions`、`ExecutionOptions`）或至少移除与 `security` 重叠的 `bearer_auth`（保留兼容辅助函数至下个版本或直接 Breaking）。Round 6 内若时间不足，至少移除 `bearer_auth` 并明确 `security` 为唯一来源。
+- `SchemaNode` 的 `Union` / `OneOf` 与 `any_of` 别名关系需在文档与类型层面澄清；`HttpError` 变体风格统一（位置参数 vs 标签参数）列入同一 Breaking 批次或明确记为 v0.6。
+
+### 2.6 解耦 `adapter-js` 对 `ciallo-static` 的反向依赖
+
+核验事实：
+
+- `packages/adapter-js/pkg.generated.mbti` 直接依赖 `unmbt/ciallo-static` 与 `unmbt/ciallo-static/vfs`；`adapter-native` 无此耦合。
+- 纯 API 的 JS 服务会被迫引入静态资源包。
+
+动作：
+
+- 将 `CfAssetsSource` 相关能力拆到 `ciallo-static` 的 JS/CF 适配模块（或独立包），`adapter-js` 恢复纯适配层边界。
+- 迁移 `examples/cf-worker` 与 `packages/adapter-js` 测试引用。
+
+### 2.7 建议同批完成的低成本清理
+
+- 清理 `packages/migrate/cmd/ciallo-migrate/main.mbt:207,711,714`、`packages/ssr-qjs/cmd/ciallo-qjs-pack/main.mbt:524,531`、`packages/testing/test_client.mbt`、`packages/testing/ws_client.mbt` 中的 `abort(...)`：CLI 入口改为打印错误并返回非零退出码；测试辅助抛受控错误/断言。
+- 拆分超长文件与内联 TS 字符串（可放 v0.5.x，但建议顺手处理 `packages/gen/eden_ts.mbt:740` 附近的 200+ 行内联 TS 运行时，至少抽成独立资源构建，便于维护）。
+
+---
+
+## 3. 明确不纳入 Round 6（留给 v0.5.x，Additive）
+
+以下均为向后兼容增强，不得挤占发版窗口：
+
+1. `ciallo-config`：内置默认值、trim、字段别名。
+2. 路由 query 类型单点声明（handler 与 OpenAPI 自动共享 `Query` 类型，消除 `ctx.query_as()` + `with_query((None: Foo?))` 双写）。
+3. 跨平台 CSPRNG 随机令牌 API；`kit-id/ulid.mbt` 文档增加醒目警告「单调 ULID 仅用于排序 ID，禁止用作安全令牌」。
+4. Cloudflare 分布式 `KvStore` 适配器（KV / Durable Objects / Rate Limiting binding）与声明式 `Env` binding 映射。
+5. `HttpClient` pre-connect resolved-IP hook（支撑 SSRF 防护抗 DNS rebinding）。
+6. `@security.require_safe_once` 两阶段机制（`peek` + `commit`），避免业务校验失败或事务回滚误烧令牌。
+7. `@orm_ast.SelectAst` 便捷 JOIN 分页构建器。
+8. JS Dev Host 热重载。
+9. Eden TS 客户端 401 hook 执行顺序默认值优化（文档写明 `suppressOnErrorWhenUnauthorized: false` + `ctx.handled = true`，或提供更安全默认）。
+10. `ciallo-cli` 降低 Node 版本门槛（运行时支持 Node 18+，CLI 目前 `engines.node >=22.5.0`）与跨目录路径归一化内置。
+
+---
+
+## 4. 核验证据速查
+
+| 结论 | 证据位置 | 核验结果 |
+| :--- | :--- | :--- |
+| 包版本 5 档分裂 | `packages/*/moon.mod` | 属实（34 包） |
+| `driver-mysql` / `kit-blob` 为 `0.0.0` | 同上 | 属实 |
+| `kit-log` / `kit-problem` 锁旧版 | `packages/kit-log/moon.mod:20-21`、`kit-problem/moon.mod:20-21` | 属实（`webstd@0.2.0`、`ciallo@0.3.0`） |
+| changeset 前缀混用 | `.changeset/v05-*.md` | 属实（4 个 `moonbit:unmbt/...`，7 个 `unmbt/...`） |
+| Context 双轨查找 | `packages/ciallo/core/context.mbt:289-363` | 属实 |
+| `ContextKey::new` 重复 | `packages/ciallo/runtime/pkg.generated.mbti:34,38` | 属实 |
+| `AppBuildError` 错误归类失真 | `app_typed.mbt:601-606`、`app.mbt:170-175` | 属实 |
+| Extractor 错误分裂 | `packages/ciallo/core/pkg.generated.mbti:166-195` | 属实 |
+| `delete_*_with_opt_body` 绕过 Stage 3 | `app_typed.mbt:179-186,311-334` | 属实（`body_schema: None`） |
+| 双端 client 选项不对称 | `adapter-native/pkg.generated.mbti:13`、`adapter-js/pkg.generated.mbti:16` | 属实 |
+| `RouteOptions` 22 字段 | `core.mbt:610-634` | 属实（`bearer_auth` 与 `security` 重叠） |
+| `adapter-js` 反向依赖 `ciallo-static` | `packages/adapter-js/pkg.generated.mbti:8-9,40` | 属实 |
+| CLI 仍用 `abort()` | migrate/qjs-pack/testing | 属实 |
+| 死链与旧版本示例 | `AGENTS.md:14`、`README.mbt.md:145,333` | 属实 |
+| `Require_safe_once` 提前消费 | `packages/kit-security/token_session.mbt:722+` | 属实（`require_safe_once` 返回 `EarlyHook`，在 `before_handle` 即 `consume_safe_token`） |
+| ULID 单调自增 | `packages/kit-id/ulid.mbt:167-177` | 属实（同时间戳仅对 80-bit 随机数 `+1`） |
+
+---
+
+## 5. Round 6 验收清单
+
+- [ ] 34 个包版本与内部依赖一致，`driver-mysql` / `kit-blob` 不再是 `0.0.0`。
+- [ ] 11+1 个 changeset 包 ID 前缀统一，`moonset status/publish-plan/version` 正常。
+- [ ] `moon check --deny-warn`、`moon test` 全目标通过（native + js + wasm/wasm-gc 适用目标）。
+- [ ] `js/` 工作区 lint / build / test 通过。
+- [ ] `moonset publish --dry-run` 按拓扑顺序通过。
+- [ ] Breaking 变更全部有迁移说明，README/examples 同步。
+- [ ] 下游 `ciallo-admin`、`flow-board` 按第 6 节方式适配后编译通过。
+
+## 6. 下游联动
+
+Round 6 合入后，`ciallo-admin` 与 `flow-board` 需同步把 `moon.mod` 依赖从 `@0.4.0` / `@0.3.1` 等升级到 `@0.5.0`（本地 workspace 使用 `moon.work` 路径依赖），并处理：
+
+- `ctx.require(provider_key)` 语义统一后的调用点复查（之前误用 `require` 查 provider 的地方现在会成功，但应统一改为 `ctx.state` / `ctx.require` 中约定的一种写法，避免风格漂移）。
+- Server/Client options 命名变化。
+- 路由 API 命名迁移。
+- `adapter-js` 拆包后 CF worker 的静态资源挂载方式。
