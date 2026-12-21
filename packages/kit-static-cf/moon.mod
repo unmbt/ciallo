@@ -1,6 +1,6 @@
 name = "unmbt/ciallo-static-cf"
 
-version = "0.5.0"
+version = "0.6.0"
 
 readme = "README.mbt.md"
 
@@ -18,7 +18,7 @@ supported_targets = "-all+js"
 
 import {
   "unmbt/webstd@0.5.0",
-  "unmbt/ciallo@0.5.0",
-  "unmbt/ciallo-static@0.5.0",
-  "unmbt/ciallo-js@0.5.0",
+  "unmbt/ciallo@0.6.0",
+  "unmbt/ciallo-static@0.6.0",
+  "unmbt/ciallo-js@0.5.1",
 }

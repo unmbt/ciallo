@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.1 - 2026-12-21
+
+### Patch Changes
+
+- [`3501e43`](https://github.com/unmbt/ciallo/commit/3501e432dceb6dbf091ba9a42c9d5b46ee0a7f20) Thanks [@Wyatex](https://github.com/Wyatex)! - Fix JS adapter streaming timeout and Node.js keep-alive `headersTimeout`:
+  - `unmbt/ciallo-js`: decouple per-hop redirect/connect timeout from explicit `HttpSendOptions::total_timeout_ms` in `FetchHttpClient` so default `follow_redirects=true` SSE and streaming responses are not aborted at `timeout_ms` once response headers arrive.
+  - `unmbt/ciallo-js`: ensure Node.js `server.headersTimeout` is raised above `server.keepAliveTimeout` (`keepAliveTimeout + 1000`) when `keep_alive_timeout_ms` exceeds Node's default 60s `headersTimeout`.
+- Updated dependencies [[`1c7e6a1`](https://github.com/unmbt/ciallo/commit/1c7e6a1b4e8873282bdc5455ae50a23b43dfa546)]:
+  - unmbt/ciallo@0.6.0
+
 ## 0.5.0 - 2026-12-20
 
 ### Minor Changes
