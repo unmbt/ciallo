@@ -151,7 +151,7 @@ pub fn SsrOptions::SsrOptions(
 
 ///|
 /// Per-request static asset source binding key (e.g. Cloudflare Workers `env.ASSETS`
-/// wrapped in `@cf.CfAssetsSource` from `unmbt/ciallo-static/cf`) used when `SsrBundle` has no static `assets`.
+/// wrapped in `@cf.CfAssetsSource` from `unmbt/ciallo-static-cf`) used when `SsrBundle` has no static `assets`.
 pub let asset_source_key : @runtime.ContextKey[&@static.AssetSource] = @runtime.ContextKey::ContextKey(
   "ciallo.ssr.asset_source",
   missing_status=404,

@@ -17,4 +17,4 @@ Cross-runtime MoonBit web framework (`router`, `schema`, `openapi` across all 4 
 - `KvDistributedLock` requires a `&KvStore` with `supports_atomic_cas() == true` (`MemoryKv`, `RedisKvStore`); non-atomic backends fail closed with `RuntimeError::Unavailable`.
 - Outbound `HttpClient::send_with_options` supports per-hop `on_redirect` returning `RedirectDecision::Follow | Stop | Reject(reason)`.
 - Mount `OpenApiDocsBundle` (`OpenApiDocsOptions(info~, enabled~)`) via `app.use_bundle(...)` to expose freeze-cached `GET /openapi.json` and Scalar `GET /docs` regardless of route/mount registration order.
-- Use `ctx.require_param("id")`, `ctx.read_uploaded_file(...)` (`UploadedFile`), `ctx.attachment_response(...)` (sanitized filename + `nosniff`), and `require_key_guard(key, cache_control?)` for common route boilerplate.
+- Use `ctx.require_param("id")`, `ctx.read_uploaded_file(...)` (`UploadedFile`), `ctx.attachment_response(...)` (sanitized filename + `nosniff`), and `require_key_guard(key, cache_control?, local_only?)` for common route boilerplate.

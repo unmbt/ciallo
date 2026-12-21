@@ -29,7 +29,7 @@ pub fn project_json(@json.Json, @schema.SchemaNode, @schema.FieldMask) -> @json.
 
 pub let remote_addr_key : @runtime.ContextKey[String]
 
-pub fn[T] require_key_guard(@runtime.ContextKey[T], cache_control? : String, include_providers? : Bool) -> async (@core.Context) -> @http.Response?
+pub fn[T] require_key_guard(@runtime.ContextKey[T], cache_control? : String, local_only? : Bool) -> async (@core.Context) -> @http.Response?
 
 pub fn sanitize_filename(StringView) -> String
 

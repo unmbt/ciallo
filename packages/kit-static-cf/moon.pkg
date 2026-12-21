@@ -10,7 +10,7 @@ import {
   "moonbitlang/core/encoding/utf8",
   "unmbt/webstd/http",
   "unmbt/ciallo/core",
-  "unmbt/ciallo-static/cf",
+  "unmbt/ciallo-static-cf" @cf,
 } for "test"
 
 supported_targets = "-all+js"

@@ -130,7 +130,7 @@ async fn main {
   @async.pause()
   let suites = [
     ("unmbt/ciallo-js", "ciallo-js"),
-    ("unmbt/ciallo-static/cf", "cf"),
+    ("unmbt/ciallo-static-cf", "ciallo-static-cf"),
     ("unmbt/ciallo-driver-sqlite", "ciallo-driver-sqlite"),
     ("unmbt/ciallo-migrate", "ciallo-migrate"),
     ("unmbt/ciallo-blob", "ciallo-blob"),

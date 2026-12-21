@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "unmbt/ciallo-static/cf"
+package "unmbt/ciallo-static-cf"
 
 import {
   "unmbt/ciallo-js",

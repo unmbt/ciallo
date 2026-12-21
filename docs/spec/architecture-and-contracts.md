@@ -1791,8 +1791,8 @@ declare pub fn JsEnv::copy_vars(
 declare pub fn JsEnv::get_fetcher(self : JsEnv, key : String) -> JsFetcher?
 declare pub fn[T] JsEnv::get_binding_raw(self : JsEnv, key : String) -> T?
 
-// `CfAssetsSource` 已于 Round 6 迁移至 `unmbt/ciallo-static/cf`（`packages/kit-static/cf`，`-all+js`），
-// 通过 `import { "unmbt/ciallo-static/cf" @cf }` 使用 `@cf.CfAssetsSource`；`adapter-js` 不再依赖 `ciallo-static`。
+// `CfAssetsSource` 位于独立 `--target js` 包 `unmbt/ciallo-static-cf`（`packages/kit-static-cf`，`-all+js`），
+// 通过 `import { "unmbt/ciallo-static-cf" @cf }` 使用 `@cf.CfAssetsSource`；`adapter-js` 与 `ciallo-static` 互不依赖。
 
 #derive(Debug, Eq)
 pub(all) struct JsServeOptions {
@@ -2336,7 +2336,7 @@ declare pub fn Context::attachment_response(
 declare pub fn[T] require_key_guard(
   key : @runtime.ContextKey[T],
   cache_control? : String,
-  include_providers~ : Bool = false,
+  local_only~ : Bool = false,
 ) -> EarlyHook
 
 // --- unmbt/ciallo-ssr (packages/ssr, -all+native+js+wasm) ---
@@ -2764,7 +2764,7 @@ declare pub fn fetch_http_client(
   max_response_bytes~ : Int64 = 16_777_216L,
 ) -> FetchHttpClient
 
-// --- unmbt/ciallo-static/cf（packages/kit-static/cf，supported_targets = "-all+js"）---
+// --- unmbt/ciallo-static-cf（packages/kit-static-cf，supported_targets = "-all+js"）---
 pub struct CfAssetsSource {
   fetcher : @ciallo_js.JsFetcher
 }
@@ -2775,10 +2775,10 @@ pub fn CfAssetsSource::from_js_env(
 ) -> CfAssetsSource?
 pub impl @static.AssetSource for CfAssetsSource
 
-// `unmbt/ciallo-js` 不再 import `unmbt/ciallo-static`；`unmbt/ciallo-static` 新增 `unmbt/ciallo-js@0.5.0` 依赖
+// `unmbt/ciallo-js` 与 `unmbt/ciallo-static` 互不依赖；`unmbt/ciallo-static-cf` 单独依赖二者
 ```
 
-- **Context 查找链统一**：`Context::get` / `require` / `get_state` / `state` 统一走 `locals -> providers -> env`；新增 `Context::get_local` 仅读 `locals`（不回退），`require_key_guard(include_providers?)` 仅为源码兼容保留（恒忽略），不再存在只查 `locals -> env` 的分叉。
+- **Context 查找链统一**：`Context::get` / `require` / `get_state` / `state` 统一走 `locals -> providers -> env`；新增 `Context::get_local` 仅读 `locals`（不回退），`require_key_guard` 移除空置 `include_providers` 并提供 `local_only~ : Bool = false`（`true` 时仅查 `ctx.get_local`）。
 - **Env 绑定播种与 ORM 上下文注入**：`BlobBundle` / `OrmBundle` 在 Stage 2 `on_parse(scope=Global)` 用 `get_local` 检查后把请求级 `Env` 绑定播种进 `locals`（`on_parse` 可经含无 prefix 的 `guard_group` 传播）；`OrmBundle` 在 around 阶段（所有 `before_handle` 之后）对生效 `Db` 注入 `traceparent` / `route` / `actor_id`（含路由级显式 local 覆盖）；`LogBundle::after_response` 亦通过 `get_local` 优先使用请求局部自定义 logger。
 - **MCP 可选 body 导出**：`export_mcp_tools` 将 `requestBody.required=false` 的 body 统一包装为可选顶层属性且不进入 `required`，撞名时按 `body -> request_body -> __bodyN` 避让并通过 `McpTool.body_wrapper_key` 告知服务端输入映射。
 - **Extractor 错误契约**：`param_as` / `query_as` / `json_as` / `json_as_opt` / `bytes` / `text` / `json` / `json_opt` 对外统一 `raise HttpError`（参数/Query 校验失败 422，畸形 JSON 400，Content-Type 不符 415）。

@@ -324,21 +324,54 @@ async test "require_key_guard enforces ContextKey presence with declared missing
   assert_eq(r_svc.status, 503)
   assert_true(r_svc.body.read_all_text().contains("service unavailable"))
 
-  // include_providers=true allows keys registered via app.provide(...)
+  // Default require_key_guard resolves app.provide(...) providers via ctx.get(key),
+  // while local_only=true requires a request-scoped ctx.set(key, ...) value.
   let prov_app = @core.App::App()
     .provide(svc_key, "ready")
+    .on_before_handle(scope=@core.Scope::Global, ctx => {
+      match ctx.header("x-local-svc") {
+        Some(v) if !v.is_empty() => ctx.set(svc_key, v)
+        _ => ()
+      }
+      None
+    })
     .get(
       "/prov",
       options=@core.RouteOptions::RouteOptions(before_handle=[
-        @core.require_key_guard(svc_key, include_providers=true),
+        @core.require_key_guard(svc_key),
       ]),
       ctx => ctx.text_response(ctx.state(svc_key)),
+    )
+    .get(
+      "/local-only",
+      options=@core.RouteOptions::RouteOptions(before_handle=[
+        @core.require_key_guard(svc_key, local_only=true),
+      ]),
+      ctx => ctx.text_response(ctx.require(svc_key)),
     )
   let r_prov = prov_app.fetch(
     @http.Request::Request(meth=@http.Method::Get, url="http://localhost/prov"),
   )
   assert_eq(r_prov.status, 200)
   assert_eq(r_prov.body.read_all_text(), "ready")
+
+  let r_local_missing = prov_app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="http://localhost/local-only",
+    ),
+  )
+  assert_eq(r_local_missing.status, 503)
+
+  let r_local_ok = prov_app.fetch(
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="http://localhost/local-only",
+      headers=@http.Headers::Headers(entries=[("x-local-svc", "req-scoped")]),
+    ),
+  )
+  assert_eq(r_local_ok.status, 200)
+  assert_eq(r_local_ok.body.read_all_text(), "req-scoped")
 }
 
 ///|
