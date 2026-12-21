@@ -626,6 +626,9 @@ extern "js" fn js_start_http_server(
   #|     trackPromise(reqTask);
   #|   });
   #|   server.keepAliveTimeout = keepAliveTimeoutMs < 0 ? 0 : keepAliveTimeoutMs;
+  #|   if (server.keepAliveTimeout > 0 && server.headersTimeout <= server.keepAliveTimeout) {
+  #|     server.headersTimeout = server.keepAliveTimeout + 1000;
+  #|   }
   #|
   #|   server.on("upgrade", (nodeReq, socket, head) => {
   #|     const upTask = (async () => {

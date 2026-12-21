@@ -372,3 +372,42 @@ async test "fetch_http_client send_with_options: streaming upload/download, earl
   }
   assert_true(small_cap)
 }
+
+///|
+async test "fetch_http_client default follow_redirects does not kill long-lived SSE stream at timeout_ms" {
+  let app = @core.App::App(
+    options=@core.AppOptions::AppOptions(default_sse_heartbeat_ms=None),
+  ).get("/sse-slow", ctx => {
+    let step : Ref[Int32] = { val: 0, }
+    ctx.sse_events(() => {
+      let cur = step.val
+      step.val = cur + 1
+      if cur == 0 {
+        Some(@http.SseEvent::SseEvent(data="first"))
+      } else if cur == 1 {
+        @async.sleep(150)
+        Some(@http.SseEvent::SseEvent(data="second"))
+      } else {
+        None
+      }
+    })
+  })
+  let srv = @ciallo_js.serve(
+    app,
+    options=@ciallo_js.JsServeOptions::JsServeOptions(host="127.0.0.1", port=0),
+  )
+  defer @async.protect_from_cancel(() => srv.close())
+  let base = "http://127.0.0.1:\{srv.port()}"
+  // timeout_ms=80 is shorter than the 150ms inter-event delay; with default
+  // follow_redirects=true and no explicit total_timeout_ms, the SSE stream
+  // must stay alive past timeout_ms once response headers arrive.
+  let client = @ciallo_js.fetch_http_client(timeout_ms=80)
+  let resp = @runtime.HttpClient::send(
+    client,
+    @http.Request::Request(meth=@http.Method::Get, url="\{base}/sse-slow"),
+  )
+  assert_eq(resp.status, 200)
+  let body = resp.body.read_all_text()
+  assert_true(body.contains("data: first"))
+  assert_true(body.contains("data: second"))
+}

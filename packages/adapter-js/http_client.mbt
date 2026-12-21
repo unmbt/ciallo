@@ -392,6 +392,7 @@ async fn FetchHttpClient::send_impl(
   self : FetchHttpClient,
   req : @http.Request,
   options : @runtime.HttpSendOptions,
+  hop_timeout_ms? : Int32,
 ) -> @http.Response raise @runtime.RuntimeError {
   let effective_follow_redirects = options.follow_redirects &&
     self.follow_redirects
@@ -407,9 +408,13 @@ async fn FetchHttpClient::send_impl(
     Some(limit) => limit
     None => self.max_response_bytes
   }
-  let effective_timeout_ms = match options.total_timeout_ms {
+  let effective_timeout_ms = match hop_timeout_ms {
     Some(t) => t
-    None => self.timeout_ms
+    None =>
+      match options.total_timeout_ms {
+        Some(t) => t
+        None => self.timeout_ms
+      }
   }
   let stream_deadline_ms : Int64? = match options.total_timeout_ms {
     Some(t) if t > 0 => Some(@async.now() + t.to_int64())
@@ -673,6 +678,7 @@ async fn FetchHttpClient::send_following_redirects(
   let mut cur_headers = req.headers.clone()
   let mut cur_body = req.body
   let mut redirects_done = 0
+  let has_explicit_total_timeout = options.total_timeout_ms is Some(_)
   let effective_total_ms = match options.total_timeout_ms {
     Some(t) => t
     None => self.timeout_ms
@@ -683,7 +689,7 @@ async fn FetchHttpClient::send_following_redirects(
     None
   }
   for ;; {
-    let hop_total_timeout : Int32? = match overall_deadline_ms {
+    let hop_rem_timeout : Int32? = match overall_deadline_ms {
       Some(dl) => {
         let rem = dl - @async.now()
         if rem <= 0L {
@@ -693,12 +699,20 @@ async fn FetchHttpClient::send_following_redirects(
         }
         Some(if rem > 2_147_483_647L { 2_147_483_647 } else { rem.to_int() })
       }
-      None => options.total_timeout_ms
+      None => None
+    }
+    let manual_total_timeout : Int32? = if has_explicit_total_timeout {
+      match hop_rem_timeout {
+        Some(t) => Some(t)
+        None => options.total_timeout_ms
+      }
+    } else {
+      None
     }
     let manual_opts : @runtime.HttpSendOptions = {
       ..options,
       follow_redirects: false,
-      total_timeout_ms: hop_total_timeout,
+      total_timeout_ms: manual_total_timeout,
       on_redirect: None,
     }
     let cur_parsed = @url.Url::parse(cur_url) catch {
@@ -713,7 +727,11 @@ async fn FetchHttpClient::send_following_redirects(
       headers: cur_headers,
       body: cur_body,
     }
-    let resp = self.send_impl(hop_req, manual_opts)
+    let resp = self.send_impl(
+      hop_req,
+      manual_opts,
+      hop_timeout_ms?=hop_rem_timeout,
+    )
     let switches_to_get = resp.status == 303 ||
       (
         (resp.status == 301 || resp.status == 302) &&
