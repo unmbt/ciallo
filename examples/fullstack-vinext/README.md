@@ -2,10 +2,10 @@
 
 Interactive full-stack demo combining **`unmbt/ciallo`** (MoonBit backend + SWR + OpenAPI 3.1 + Scalar `/docs`) with real **Vinext (`vinext@1.4.7`, React 19.3.1 `renderToReadableStream`, `<Suspense>`, `"use client"` hydration, and `next/headers` `headers()`/`cookies()`)**, running from the **exact same source** on:
 
-1. **Native Single Binary (`unmbt/ciallo-ssr-qjs` + `ciallo-qjs-pack`)** — precompiles all 56+ Vinext RSC & SSR modules into `rom_data=true` C `.rodata` bytecode and embeds precompressed `/_next/static/*` assets directly into the native executable.
+1. **Native V8 15.9 JIT (`unmbt/ciallo-ssr-v8` + `unmbt/v8`)** — loads all Vite-built Vinext RSC & SSR ESM modules (`dist/server/`) directly into V8 Isolates with process-local WinterTC Heap Snapshot + ESM Module Code Cache warm-up, while embedding precompressed `/_next/static/*` assets into the native executable.
 2. **Bun / Edge (`unmbt/ciallo-ssr` `JsNativeModuleEngine`)** — runs the exact same `dist/server/index.js` natively on Bun / Cloudflare Workers.
 
-> This example is intentionally **not** registered in the root `moon.work` so the main 3-OS pure-MoonBit CI stays zero-npm; it has its own local `moon.work` pointing directly at `../../packages/*`.
+> This example is intentionally **not** registered in the root `moon.work` so the main 3-OS pure-MoonBit CI stays zero-npm and zero-V8; it has its own local `moon.work` pointing directly at `../../packages/*`. For a single-binary QuickJS-NG `.rodata` bytecode showcase, see [`examples/fullstack-nuxt`](../fullstack-nuxt/).
 
 ## Quickstart
 
@@ -17,13 +17,13 @@ pnpm --dir js -r build
 cd examples/fullstack-vinext
 pnpm install
 
-# Option 1: Build, pack C .rodata bytecode & launch Native HTTP server (http://127.0.0.1:8081)
+# Option 1: Build, fetch/link V8 dynamically & launch Native V8 HTTP server (http://127.0.0.1:8081)
 pnpm run serve:native
 
 # Option 2: Run the exact same app on Bun + JsNativeModuleEngine (http://127.0.0.1:8081)
 pnpm run serve:bun
 
-# Option 3: Run full automated Native QuickJS + Bun E2E verification
+# Option 3: Run full automated Native V8 + Bun E2E verification
 pnpm run e2e
 ```
 

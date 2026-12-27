@@ -23,6 +23,7 @@ import {
   "unmbt/ciallo-static@0.5.0",
   "unmbt/ciallo-compress@0.5.0",
   "unmbt/ciallo-ssr@0.5.0",
+  "unmbt/ciallo-ssr-wintertc@0.5.0",
   "unmbt/quickjs@0.4.0",
-  "unmbt/cac@0.1.1",
+  "unmbt/cac@0.1.2",
 }

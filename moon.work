@@ -32,6 +32,7 @@ members = [
   "./packages/mcp",
   "./packages/adapter-wasi",
   "./packages/ssr",
+  "./packages/ssr-wintertc",
   "./packages/ssr-rabbita",
   "./packages/ssr-qjs",
   "./examples/shared-api",

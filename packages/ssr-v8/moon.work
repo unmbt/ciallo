@@ -1,0 +1,11 @@
+members = [
+  "../../packages/webstd",
+  "../../packages/kit-id",
+  "../../packages/ciallo",
+  "../../packages/testing",
+  "../../packages/data-core",
+  "../../packages/kit-static",
+  "../../packages/ssr",
+  "../../packages/ssr-wintertc",
+  ".",
+]

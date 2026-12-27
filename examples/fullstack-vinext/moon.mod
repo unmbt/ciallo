@@ -12,7 +12,7 @@ import {
   "unmbt/ciallo-compress@0.5.0",
   "unmbt/ciallo-static@0.5.0",
   "unmbt/ciallo-ssr@0.5.0",
-  "unmbt/ciallo-ssr-qjs@0.5.0",
+  "unmbt/ciallo-ssr-v8@0.5.0",
   "unmbt/ciallo-native@0.5.0",
   "unmbt/ciallo-js@0.5.0",
   "unmbt/ciallo-testing@0.5.0",

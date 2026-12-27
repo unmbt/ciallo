@@ -1,0 +1,132 @@
+name: V8 SSR Engine (3-OS Native)
+
+on:
+  push:
+    paths:
+      - 'packages/webstd/**'
+      - 'packages/kit-id/**'
+      - 'packages/ciallo/**'
+      - 'packages/testing/**'
+      - 'packages/data-core/**'
+      - 'packages/kit-static/**'
+      - 'packages/ssr/**'
+      - 'packages/ssr-wintertc/**'
+      - 'packages/ssr-v8/**'
+      - '.github/workflows/ssr-v8.yml'
+  pull_request:
+    paths:
+      - 'packages/webstd/**'
+      - 'packages/kit-id/**'
+      - 'packages/ciallo/**'
+      - 'packages/testing/**'
+      - 'packages/data-core/**'
+      - 'packages/kit-static/**'
+      - 'packages/ssr/**'
+      - 'packages/ssr-wintertc/**'
+      - 'packages/ssr-v8/**'
+      - '.github/workflows/ssr-v8.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  verify-ssr-v8:
+    name: Test & Bench packages/ssr-v8 (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            os: ubuntu-24.04
+          - target: darwin-arm64
+            os: macos-15
+          - target: win32-x64
+            os: windows-2022
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup MSVC developer environment (Windows)
+        if: matrix.target == 'win32-x64'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Clang++ & LLD (Linux)
+        if: matrix.target == 'linux-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm
+
+      - name: Ensure llvm-objcopy for simdutf symbol isolation (macOS)
+        if: matrix.target == 'darwin-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v llvm-objcopy >/dev/null 2>&1 && [ ! -x /opt/homebrew/opt/llvm/bin/llvm-objcopy ]; then
+            brew install llvm
+          fi
+
+      - uses: hustcer/setup-moonbit@v1
+        with:
+          version: '1.0.0-rc1+3c0520448'
+          core-version: '1.0.0-rc1+3c0520448'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify packages/ssr-v8/moon.pkg is clean and platform-neutral
+        shell: bash
+        run: |
+          set -euo pipefail
+          if grep -E 'v8_monolith|cc-link-flags' packages/ssr-v8/moon.pkg; then
+            echo "packages/ssr-v8/moon.pkg must not contain committed machine-local V8 link paths"
+            exit 1
+          fi
+
+      - name: Update registry, check packages/ssr-v8 (--deny-warn) & verify .mbti
+        shell: bash
+        working-directory: packages/ssr-v8
+        run: |
+          set -euo pipefail
+          moon update
+          moon check --target native --deny-warn .
+          moon info
+
+      - name: Cache prebuilt libv8_monolith (V8 15.9.128.73)
+        uses: actions/cache@v4
+        with:
+          path: packages/ssr-v8/.mooncakes/unmbt/v8/third_party/v8
+          key: ciallo-v8-15.9.128.73-${{ matrix.target }}-v1
+
+      - name: Fetch prebuilt V8 & patch consumer link config
+        shell: bash
+        working-directory: packages/ssr-v8
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          moonx .mooncakes/unmbt/v8/scripts/fetch_v8.mbtx --consumer
+
+      - name: Run packages/ssr-v8 native tests (Debug & Release) and verify benchmarks compile
+        shell: bash
+        working-directory: packages/ssr-v8
+        run: |
+          set -euo pipefail
+          moon test --target native -v .
+          moon test --target native --release .
+          moon bench --build-only --target native --deny-warn .
+          moon fmt --check
+
+      - name: Verify clean working tree (excluding dynamic consumer moon.pkg)
+        shell: bash
+        run: |
+          set -euo pipefail
+          git checkout -- packages/ssr-v8/moon.pkg
+          git diff --exit-code

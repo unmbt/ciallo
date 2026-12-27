@@ -346,8 +346,8 @@ fn is_private_manifest(mod_text : String) -> Bool {
 }
 
 ///|
-fn extract_manifest_import_names(mod_text : String) -> Array[String] {
-  let out : Array[String] = []
+fn extract_manifest_imports(mod_text : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
   let mut in_import = false
   let mut seen_brace = false
   for raw in mod_text.replace_all(old="\r\n", new="\n").split("\n") {
@@ -402,11 +402,11 @@ fn extract_manifest_import_names(mod_text : String) -> Array[String] {
         }
         if i < len {
           let spec = slice[start:i].to_owned()
-          let pkg_name = match spec.find("@") {
-            Some(at) => spec[:at].to_owned()
-            None => spec
+          match spec.find("@") {
+            Some(at) =>
+              out.push((spec[:at].to_owned(), spec[at + 1:].to_owned()))
+            None => out.push((spec, ""))
           }
-          out.push(pkg_name)
         }
       }
       i += 1
@@ -415,6 +415,15 @@ fn extract_manifest_import_names(mod_text : String) -> Array[String] {
       in_import = false
       seen_brace = false
     }
+  }
+  out
+}
+
+///|
+fn extract_manifest_import_names(mod_text : String) -> Array[String] {
+  let out : Array[String] = []
+  for pair in extract_manifest_imports(mod_text) {
+    out.push(pair.0)
   }
   out
 }
@@ -449,6 +458,7 @@ async fn check_public_package_changelogs() -> (Int32, Map[String, String]) {
   let members = extract_quoted_members(@fs.read_text(work_path))
   let workspace_pkg_dirs : Array[String] = []
   let name_to_dir : Map[String, String] = Map([])
+  let name_to_version : Map[String, String] = Map([])
   let mut public_count = 0
   for entry in members {
     let stripped = strip_trailing_slashes(entry)
@@ -478,7 +488,10 @@ async fn check_public_package_changelogs() -> (Int32, Map[String, String]) {
         )
     }
     match extract_manifest_string_field(mod_text, "name") {
-      Some(name) if name != "" => name_to_dir.set(name, rel)
+      Some(name) if name != "" => {
+        name_to_dir.set(name, rel)
+        name_to_version.set(name, version)
+      }
       _ => ()
     }
     public_count += 1
@@ -505,12 +518,97 @@ async fn check_public_package_changelogs() -> (Int32, Map[String, String]) {
     for dir_name in @fs.readdir("packages", sort=true) {
       let rel = "packages/" + dir_name
       let mod_path = rel + "/moon.mod"
-      if @fs.exists(mod_path) &&
-        !is_private_manifest(@fs.read_text(mod_path)) &&
-        !workspace_pkg_dirs.contains(rel) {
+      if @fs.exists(mod_path) {
+        let mod_text = @fs.read_text(mod_path)
+        if !is_private_manifest(mod_text) && !workspace_pkg_dirs.contains(rel) {
+          // Optional heavy native engine packages (e.g. packages/ssr-v8) may live
+          // under their own standalone `moon.work` + dedicated CI workflow so the
+          // root workspace stays zero-V8-cost, while still enforcing CHANGELOG,
+          // internal dependency version alignment, and clean platform-neutral
+          // moon.pkg governance.
+          let standalone_work = rel + "/moon.work"
+          if !@fs.exists(standalone_work) {
+            fail_lint(
+              work_path,
+              "public package `" + rel + "` is not listed in root moon.work",
+            )
+          }
+          let version = match extract_manifest_string_field(mod_text, "version") {
+            Some(v) if v != "" => v
+            _ =>
+              fail_lint(
+                mod_path,
+                "standalone public package `" + rel + "` is missing version field",
+              )
+          }
+          match extract_manifest_string_field(mod_text, "name") {
+            Some(name) if name != "" => {
+              name_to_dir.set(name, rel)
+              name_to_version.set(name, version)
+            }
+            _ => ()
+          }
+          // Enforce internal workspace dependency version alignment so `moonset`
+          // release PRs cannot leave standalone packages pinned to stale/unpublished
+          // workspace coordinates.
+          for pair in extract_manifest_imports(mod_text) {
+            let (dep_name, dep_ver) = pair
+            match name_to_version.get(dep_name) {
+              Some(ws_ver) =>
+                if dep_ver != ws_ver {
+                  fail_lint(
+                    mod_path,
+                    "standalone package `" +
+                    rel +
+                    "` pins `" +
+                    dep_name +
+                    "@" +
+                    dep_ver +
+                    "` but workspace version is `" +
+                    ws_ver +
+                    "`; sync " +
+                    mod_path +
+                    " and CHANGELOG.md with the release",
+                  )
+                }
+              None => ()
+            }
+          }
+          public_count += 1
+          let changelog_path = rel + "/CHANGELOG.md"
+          if !@fs.exists(changelog_path) {
+            fail_lint(
+              changelog_path,
+              "standalone public package `" + rel + "` is missing CHANGELOG.md",
+            )
+          }
+          let text = @fs.read_text(changelog_path)
+          if !changelog_has_version_heading(text, version) {
+            fail_lint(
+              changelog_path,
+              "standalone public package `" +
+              rel +
+              "` CHANGELOG.md is missing a `## " +
+              version +
+              "` release heading",
+            )
+          }
+        }
+      }
+    }
+  }
+  let v8_consumer_pkgs = [
+    "packages/ssr-v8/moon.pkg",
+    "examples/fullstack-vinext/cmd/server-native/moon.pkg",
+  ]
+  for v8_pkg in v8_consumer_pkgs {
+    if @fs.exists(v8_pkg) {
+      let v8_pkg_text = @fs.read_text(v8_pkg)
+      if v8_pkg_text.contains("v8_monolith") ||
+        v8_pkg_text.contains("cc-link-flags") {
         fail_lint(
-          work_path,
-          "public package `" + rel + "` is not listed in root moon.work",
+          v8_pkg,
+          "must remain platform-neutral without machine-local `--consumer` link paths (run fetch_v8.mbtx --consumer dynamically in CI/local dev)",
         )
       }
     }
@@ -731,6 +829,78 @@ async fn check_ssr_e2e_workflow_paths(
 }
 
 ///|
+async fn check_ssr_v8_workflow_paths(
+  name_to_dir : Map[String, String],
+) -> Unit {
+  let wf_path = ".github/workflows/ssr-v8.yml"
+  let work_path = "packages/ssr-v8/moon.work"
+  if !@fs.exists(work_path) {
+    return
+  }
+  if !@fs.exists(wf_path) {
+    fail_lint(wf_path, "missing V8 SSR workflow for packages/ssr-v8")
+  }
+  let wf_text = @fs.read_text(wf_path)
+  let push_paths = parse_trigger_paths(wf_text, "push")
+  let pr_paths = parse_trigger_paths(wf_text, "pull_request")
+  let required : Array[String] = ["packages/ssr-v8/**", wf_path]
+  let work_dirs : Array[String] = []
+  for entry in extract_quoted_members(@fs.read_text(work_path)) {
+    let stripped = strip_trailing_slashes(entry)
+    if stripped.has_prefix("../../packages/") {
+      let pkg_dir = stripped[6:].to_owned()
+      work_dirs.push(pkg_dir)
+      let glob = pkg_dir + "/**"
+      if !required.contains(glob) {
+        required.push(glob)
+      }
+    }
+  }
+  let mod_path = "packages/ssr-v8/moon.mod"
+  if @fs.exists(mod_path) {
+    let mod_text = @fs.read_text(mod_path)
+    for dep_name in extract_manifest_import_names(mod_text) {
+      match name_to_dir.get(dep_name) {
+        Some(pkg_dir) => {
+          if !work_dirs.contains(pkg_dir) {
+            fail_lint(
+              work_path,
+              "packages/ssr-v8 imports local package `" +
+              dep_name +
+              "` (`" +
+              pkg_dir +
+              "`) which is missing from " +
+              work_path,
+            )
+          }
+          let glob = pkg_dir + "/**"
+          if !required.contains(glob) {
+            required.push(glob)
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  for req in required {
+    if !push_paths.contains(req) {
+      fail_lint(
+        wf_path,
+        "push.paths is missing required V8 SSR dependency `" + req + "`",
+      )
+    }
+    if !pr_paths.contains(req) {
+      fail_lint(
+        wf_path,
+        "pull_request.paths is missing required V8 SSR dependency `" +
+        req +
+        "`",
+      )
+    }
+  }
+}
+
+///|
 async fn main {
   check_gitattributes()
   let dir = ".github/workflows"
@@ -752,6 +922,7 @@ async fn main {
   }
   let (public_count, name_to_dir) = check_public_package_changelogs()
   check_ssr_e2e_workflow_paths(name_to_dir)
+  check_ssr_v8_workflow_paths(name_to_dir)
   println(
     "Workflow, gitattributes & release governance lint passed (" +
     workflows.length().to_string() +

@@ -1,28 +1,65 @@
 ///|
 const WINTERTC_BOOTSTRAP_CORE_JS : String =
   #|(function () {
-  #|  const rawHost = globalThis.__ciallo_host;
-  #|  const host = Object.freeze({
-  #|    utf8_encode: rawHost.utf8_encode,
-  #|    utf8_decode: rawHost.utf8_decode,
-  #|    parse_url: rawHost.parse_url,
-  #|    random_bytes: rawHost.random_bytes,
-  #|    random_uuid: rawHost.random_uuid,
-  #|    digest: rawHost.digest,
-  #|    hmac_sha256: rawHost.hmac_sha256,
-  #|    ct_equal: rawHost.ct_equal,
-  #|    base64_encode: rawHost.base64_encode,
-  #|    base64_decode: rawHost.base64_decode,
-  #|    now_ms: rawHost.now_ms,
-  #|    console_log: rawHost.console_log,
-  #|  });
-  #|  delete globalThis.__ciallo_host;
+  #|  let host = null;
+  #|  let __hostInitialized = false;
+  #|
+  #|  // --- Capture Primordial Intrinsics in a single null-prototype frozen table ---
+  #|  // (1 closure binding instead of ~40 keeps QuickJS/V8 memory & snapshot compact)
+  #|  const P = Object.create(null);
+  #|  P.oc = Object.create;
+  #|  P.odp = Object.defineProperty;
+  #|  P.ofz = Object.freeze;
+  #|  P.ok = Object.keys;
+  #|  P.jp = JSON.parse;
+  #|  P.js = JSON.stringify;
+  #|  P.ceil = Math.ceil;
+  #|  P.max = Math.max;
+  #|  P.Num = Number;
+  #|  P.Str = String;
+  #|  P.slc = String.prototype.toLowerCase;
+  #|  P.Err = Error;
+  #|  P.TErr = TypeError;
+  #|  P.RErr = RangeError;
+  #|  P.U8 = Uint8Array;
+  #|  P.Pr = Promise;
+  #|  P.then = Promise.prototype.then;
+  #|  P.pcatch = Promise.prototype.catch;
+  #|  P.pres = Promise.resolve.bind(Promise);
+  #|  P.prej = Promise.reject.bind(Promise);
+  #|  P.apply = Reflect.apply;
+  #|  P.isArr = Array.isArray;
+  #|  P.apush = Array.prototype.push;
+  #|  P.asplice = Array.prototype.splice;
+  #|  P.aslice = Array.prototype.slice;
+  #|  P.afilter = Array.prototype.filter;
+  #|  P.alastIdx = Array.prototype.lastIndexOf;
+  #|  P.ajoin = Array.prototype.join;
+  #|  P.amap = Array.prototype.map;
+  #|  P.iter = Symbol.iterator;
+  #|  P.Map = Map;
+  #|  P.mget = Map.prototype.get;
+  #|  P.mset = Map.prototype.set;
+  #|  P.mhas = Map.prototype.has;
+  #|  P.mdel = Map.prototype.delete;
+  #|  P.mclr = Map.prototype.clear;
+  #|  P.mvals = Map.prototype.values;
+  #|  P.ment = Map.prototype.entries;
+  #|  P.msz = Object.getOwnPropertyDescriptor(Map.prototype, "size").get;
+  #|  P.mit = P.apply(P.mvals, new Map(), []).next;
+  #|  P.Set = Set;
+  #|  P.sadd = Set.prototype.add;
+  #|  P.sdel = Set.prototype.delete;
+  #|  P.sclr = Set.prototype.clear;
+  #|  P.svals = Set.prototype.values;
+  #|  P.ssz = Object.getOwnPropertyDescriptor(Set.prototype, "size").get;
+  #|  P.sit = P.apply(P.svals, new Set(), []).next;
   #|
   #|  // --- AsyncLocalStorage (strict synchronous restore + async-run fallback + snapshot/bind) ---
   #|  const ALS_EXIT = Symbol("ciallo.als.exit");
   #|  let __alsSnapshot = null;
   #|  let __alsRunSeq = 1;
-  #|  const __alsWithActiveAsync = new Set();
+  #|  const __alsWithActiveAsync = new P.Set();
   #|
   #|  function topArmedAsyncStore(als) {
   #|    const stack = als._activeAsyncStack;
@@ -33,36 +70,44 @@ const WINTERTC_BOOTSTRAP_CORE_JS : String =
   #|  }
   #|
   #|  function effectiveAlsSnapshot() {
-  #|    if (__alsWithActiveAsync.size === 0) {
+  #|    if (P.apply(P.ssz, __alsWithActiveAsync, []) === 0) {
   #|      return __alsSnapshot;
   #|    }
-  #|    const merged = new Map();
-  #|    for (const als of __alsWithActiveAsync) {
+  #|    const merged = new P.Map();
+  #|    const setIter = P.apply(P.svals, __alsWithActiveAsync, []);
+  #|    for (let step = P.apply(P.sit, setIter, []); !step.done; step = P.apply(P.sit, setIter, [])) {
+  #|      const als = step.value;
   #|      const top = topArmedAsyncStore(als);
   #|      if (top !== null) {
-  #|        merged.set(als, top.store);
+  #|        P.apply(P.mset, merged, [als, top.store]);
   #|      }
   #|    }
   #|    if (__alsSnapshot) {
-  #|      for (const [k, v] of __alsSnapshot.entries()) {
+  #|      const mapIter = P.apply(P.ment, __alsSnapshot, []);
+  #|      for (let step = P.apply(P.mit, mapIter, []); !step.done; step = P.apply(P.mit, mapIter, [])) {
+  #|        const k = step.value[0];
+  #|        const v = step.value[1];
   #|        if (v === ALS_EXIT) {
-  #|          merged.delete(k);
+  #|          P.apply(P.mdel, merged, [k]);
   #|        } else {
-  #|          merged.set(k, v);
+  #|          P.apply(P.mset, merged, [k, v]);
   #|        }
   #|      }
   #|    }
-  #|    return merged.size > 0 ? merged : null;
+  #|    return P.apply(P.msz, merged, []) > 0 ? merged : null;
   #|  }
   #|
   #|  function clearAllActiveAsyncAls() {
-  #|    for (const als of __alsWithActiveAsync) {
-  #|      als._activeAsyncStack.length = 0;
+  #|    const setIter = P.apply(P.svals, __alsWithActiveAsync, []);
+  #|    for (let step = P.apply(P.sit, setIter, []); !step.done; step = P.apply(P.sit, setIter, [])) {
+  #|      const als = step.value;
+  #|      if (als && als._activeAsyncStack) {
+  #|        als._activeAsyncStack.length = 0;
+  #|      }
   #|    }
-  #|    __alsWithActiveAsync.clear();
+  #|    P.apply(P.sclr, __alsWithActiveAsync, []);
   #|  }
   #|
-  #|  const _origThen = Promise.prototype.then;
   #|  Promise.prototype.then = function (onFulfilled, onRejected) {
   #|    const captured = effectiveAlsSnapshot();
   #|    const wrap = (fn) =>
@@ -72,12 +117,12 @@ const WINTERTC_BOOTSTRAP_CORE_JS : String =
   #|            const prev = __alsSnapshot;
   #|            __alsSnapshot = captured;
   #|            try {
-  #|              return fn.apply(this, args);
+  #|              return P.apply(fn, this, args);
   #|            } finally {
   #|              __alsSnapshot = prev;
   #|            }
   #|          };
-  #|    return _origThen.call(this, wrap(onFulfilled), wrap(onRejected));
+  #|    return P.apply(P.then, this, [wrap(onFulfilled), wrap(onRejected)]);
   #|  };
   #|
   #|  class AsyncLocalStorage {
@@ -85,8 +130,8 @@ const WINTERTC_BOOTSTRAP_CORE_JS : String =
   #|      this._activeAsyncStack = [];
   #|    }
   #|    getStore() {
-  #|      if (__alsSnapshot && __alsSnapshot.has(this)) {
-  #|        const v = __alsSnapshot.get(this);
+  #|      if (__alsSnapshot && P.apply(P.mhas, __alsSnapshot, [this])) {
+  #|        const v = P.apply(P.mget, __alsSnapshot, [this]);
   #|        return v === ALS_EXIT ? undefined : v;
   #|      }
   #|      const top = topArmedAsyncStore(this);
@@ -94,16 +139,18 @@ const WINTERTC_BOOTSTRAP_CORE_JS : String =
   #|    }
   #|    run(store, callback, ...args) {
   #|      const prev = __alsSnapshot;
-  #|      const next = new Map(prev || undefined);
-  #|      next.set(this, store);
+  #|      const next = new P.Map(prev || undefined);
+  #|      P.apply(P.mset, next, [this, store]);
   #|      __alsSnapshot = next;
   #|      // Queue arming microtask BEFORE invoking callback so it runs strictly
   #|      // AFTER the synchronous caller returns (preventing sync leak outside run())
   #|      // and strictly BEFORE any `await` continuation queued inside callback.
   #|      const token = { id: __alsRunSeq++, store, armed: false };
-  #|      _origThen.call(Promise.resolve(), () => {
-  #|        token.armed = true;
-  #|      });
+  #|      P.apply(P.then, P.pres(), [
+  #|        () => {
+  #|          token.armed = true;
+  #|        },
+  #|      ]);
   #|      let res;
   #|      try {
   #|        res = callback(...args);
@@ -111,22 +158,22 @@ const WINTERTC_BOOTSTRAP_CORE_JS : String =
   #|        __alsSnapshot = prev;
   #|      }
   #|      if (res && typeof res.then === "function") {
-  #|        this._activeAsyncStack.push(token);
-  #|        __alsWithActiveAsync.add(this);
+  #|        P.apply(P.apush, this._activeAsyncStack, [token]);
+  #|        P.apply(P.sadd, __alsWithActiveAsync, [this]);
   #|        const als = this;
   #|        const release = () => {
-  #|          const idx = als._activeAsyncStack.lastIndexOf(token);
-  #|          if (idx !== -1) als._activeAsyncStack.splice(idx, 1);
-  #|          if (als._activeAsyncStack.length === 0) __alsWithActiveAsync.delete(als);
+  #|          const idx = P.apply(P.alastIdx, als._activeAsyncStack, [token]);
+  #|          if (idx !== -1) P.apply(P.asplice, als._activeAsyncStack, [idx, 1]);
+  #|          if (als._activeAsyncStack.length === 0) P.apply(P.sdel, __alsWithActiveAsync, [als]);
   #|        };
-  #|        _origThen.call(res, release, release);
+  #|        P.apply(P.then, res, [release, release]);
   #|      }
   #|      return res;
   #|    }
   #|    exit(callback, ...args) {
   #|      const prev = __alsSnapshot;
-  #|      const next = new Map(prev || undefined);
-  #|      next.set(this, ALS_EXIT);
+  #|      const next = new P.Map(prev || undefined);
+  #|      P.apply(P.mset, next, [this, ALS_EXIT]);
   #|      __alsSnapshot = next;
   #|      try {
   #|        return callback(...args);
@@ -135,16 +182,16 @@ const WINTERTC_BOOTSTRAP_CORE_JS : String =
   #|      }
   #|    }
   #|    enterWith(store) {
-  #|      const next = new Map(__alsSnapshot || undefined);
-  #|      next.set(this, store);
+  #|      const next = new P.Map(__alsSnapshot || undefined);
+  #|      P.apply(P.mset, next, [this, store]);
   #|      __alsSnapshot = next;
   #|    }
   #|    disable() {
   #|      this._activeAsyncStack.length = 0;
-  #|      __alsWithActiveAsync.delete(this);
+  #|      P.apply(P.sdel, __alsWithActiveAsync, [this]);
   #|      if (__alsSnapshot) {
-  #|        const next = new Map(__alsSnapshot);
-  #|        next.set(this, ALS_EXIT);
+  #|        const next = new P.Map(__alsSnapshot);
+  #|        P.apply(P.mset, next, [this, ALS_EXIT]);
   #|        __alsSnapshot = next;
   #|      }
   #|    }
@@ -162,14 +209,14 @@ const WINTERTC_BOOTSTRAP_CORE_JS : String =
   #|    }
   #|    static bind(fn) {
   #|      if (typeof fn !== "function") {
-  #|        throw new TypeError("AsyncLocalStorage.bind requires a function");
+  #|        throw new P.TErr("AsyncLocalStorage.bind requires a function");
   #|      }
   #|      const captured = effectiveAlsSnapshot();
   #|      return function (...args) {
   #|        const prev = __alsSnapshot;
   #|        __alsSnapshot = captured;
   #|        try {
-  #|          return fn.apply(this, args);
+  #|          return P.apply(fn, this, args);
   #|        } finally {
   #|          __alsSnapshot = prev;
   #|        }
@@ -215,99 +262,104 @@ const WINTERTC_BOOTSTRAP_CORE_JS : String =
   #|
   #|  class EventTarget {
   #|    constructor() {
-  #|      this._etListeners = new Map();
+  #|      this._etListeners = new P.Map();
   #|    }
   #|    addEventListener(type, listener, options) {
   #|      if (typeof listener !== "function") return;
-  #|      const t = String(type);
-  #|      let list = this._etListeners.get(t);
+  #|      const t = P.Str(type);
+  #|      let list = P.apply(P.mget, this._etListeners, [t]);
   #|      if (!list) {
   #|        list = [];
-  #|        this._etListeners.set(t, list);
+  #|        P.apply(P.mset, this._etListeners, [t, list]);
   #|      }
   #|      const once = Boolean(options && typeof options === "object" && options.once);
-  #|      for (const item of list) {
-  #|        if (item.listener === listener) return;
+  #|      for (let i = 0; i < list.length; i++) {
+  #|        if (list[i].listener === listener) return;
   #|      }
-  #|      list.push({ listener, once });
+  #|      P.apply(P.apush, list, [{ listener, once }]);
   #|    }
   #|    removeEventListener(type, listener) {
-  #|      const t = String(type);
-  #|      const list = this._etListeners.get(t);
+  #|      const t = P.Str(type);
+  #|      const list = P.apply(P.mget, this._etListeners, [t]);
   #|      if (!list) return;
-  #|      const next = list.filter((item) => item.listener !== listener);
-  #|      if (next.length === 0) this._etListeners.delete(t);
-  #|      else this._etListeners.set(t, next);
+  #|      const next = P.apply(P.afilter, list, [(item) => item.listener !== listener]);
+  #|      if (next.length === 0) P.apply(P.mdel, this._etListeners, [t]);
+  #|      else P.apply(P.mset, this._etListeners, [t, next]);
   #|    }
   #|    dispatchEvent(event) {
   #|      if (!event || typeof event.type !== "string") {
-  #|        throw new TypeError("dispatchEvent requires an Event");
+  #|        throw new P.TErr("dispatchEvent requires an Event");
   #|      }
   #|      event.target = this;
   #|      event.currentTarget = this;
-  #|      const list = this._etListeners.get(event.type);
+  #|      const list = P.apply(P.mget, this._etListeners, [event.type]);
   #|      if (list) {
-  #|        for (const item of list.slice()) {
-  #|          if (item.once) this.removeEventListener(event.type, item.listener);
-  #|          item.listener.call(this, event);
+  #|        const snapshot = P.apply(P.aslice, list, []);
+  #|        for (let i = 0; i < snapshot.length; i++) {
+  #|          const item = snapshot[i];
+  #|          if (item.once) P.apply(P.etRem, this, [event.type, item.listener]);
+  #|          P.apply(item.listener, this, [event]);
   #|          if (event._stoppedImmediate) break;
   #|        }
   #|      }
   #|      return !event.defaultPrevented;
   #|    }
   #|  }
+  #|  P.etRem = EventTarget.prototype.removeEventListener;
   #|  globalThis.EventTarget = EventTarget;
   #|
   #|  // --- Microtask & Host-Pumped Timers (bounded to prevent timer-flood DoS) ---
   #|  globalThis.queueMicrotask = function queueMicrotask(fn) {
   #|    if (typeof fn !== "function") {
-  #|      throw new TypeError("queueMicrotask requires a function");
+  #|      throw new P.TErr("queueMicrotask requires a function");
   #|    }
   #|    const captured = effectiveAlsSnapshot();
-  #|    Promise.resolve().then(() => {
-  #|      const prev = __alsSnapshot;
-  #|      __alsSnapshot = captured;
-  #|      try {
-  #|        fn();
-  #|      } finally {
-  #|        __alsSnapshot = prev;
-  #|      }
-  #|    });
+  #|    P.apply(P.then, P.pres(), [
+  #|      () => {
+  #|        const prev = __alsSnapshot;
+  #|        __alsSnapshot = captured;
+  #|        try {
+  #|          fn();
+  #|        } finally {
+  #|          __alsSnapshot = prev;
+  #|        }
+  #|      },
+  #|    ]);
   #|  };
   #|
   #|  const MAX_TIMERS = 1024;
   #|  let __nextTimerId = 1;
-  #|  const __timers = new Map();
+  #|  const __timers = new P.Map();
   #|  function scheduleTimer(fn, delay, args, repeat) {
   #|    if (typeof fn !== "function") {
-  #|      throw new TypeError("Timer callback must be a function");
+  #|      throw new P.TErr("Timer callback must be a function");
   #|    }
-  #|    if (__timers.size >= MAX_TIMERS) {
-  #|      throw new RangeError("Too many active timers in SSR request");
+  #|    if (P.apply(P.msz, __timers, []) >= MAX_TIMERS) {
+  #|      throw new P.RErr("Too many active timers in SSR request");
   #|    }
   #|    const id = __nextTimerId++;
-  #|    const ms = Math.max(0, Number(delay) || 0);
+  #|    const ms = P.max(0, P.Num(delay) || 0);
   #|    const dueAt = host.now_ms() + ms;
-  #|    __timers.set(id, { id, fn, args, dueAt, intervalMs: repeat ? Math.max(1, ms) : 0, als: effectiveAlsSnapshot() });
+  #|    P.apply(P.mset, __timers, [id, { id, fn, args, dueAt, intervalMs: repeat ? P.max(1, ms) : 0, als: effectiveAlsSnapshot() }]);
   #|    return id;
   #|  }
   #|  globalThis.setTimeout = function setTimeout(fn, delay, ...args) {
   #|    return scheduleTimer(fn, delay, args, false);
   #|  };
   #|  globalThis.clearTimeout = function clearTimeout(id) {
-  #|    __timers.delete(id);
+  #|    P.apply(P.mdel, __timers, [id]);
   #|  };
   #|  globalThis.setInterval = function setInterval(fn, delay, ...args) {
   #|    return scheduleTimer(fn, delay, args, true);
   #|  };
   #|  globalThis.clearInterval = function clearInterval(id) {
-  #|    __timers.delete(id);
+  #|    P.apply(P.mdel, __timers, [id]);
   #|  };
   #|  globalThis.setImmediate = function setImmediate(fn, ...args) {
   #|    return scheduleTimer(fn, 0, args, false);
   #|  };
   #|  globalThis.clearImmediate = function clearImmediate(id) {
-  #|    __timers.delete(id);
+  #|    P.apply(P.mdel, __timers, [id]);
   #|  };
   #|
   #|  // --- MessageChannel / MessagePort (macrotask yielding for React 19 scheduler / RSC) ---
@@ -353,7 +405,7 @@ const WINTERTC_BOOTSTRAP_CORE_JS : String =
   #|          evt.data = data;
   #|          evt.ports = [];
   #|          if (typeof target._onmessage === "function") {
-  #|            target._onmessage.call(target, evt);
+  #|            P.apply(target._onmessage, target, [evt]);
   #|          }
   #|          target.dispatchEvent(evt);
   #|        }, 0);

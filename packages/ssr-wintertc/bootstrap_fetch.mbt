@@ -371,65 +371,77 @@ const WINTERTC_BOOTSTRAP_FETCH_JS : String =
   #|  }
   #|
   #|  // --- Per-Request Fetch Queue & Host Runtime Bridge ---
+  #|  P.acAbort = AbortController.prototype.abort;
+  #|  P.rsGetReader = ReadableStream.prototype.getReader;
+  #|  P.rdrRead = ReadableStreamDefaultReader.prototype.read;
+  #|  P.rdrCancel = ReadableStreamDefaultReader.prototype.cancel;
+  #|  P.ofz(P);
+  #|
   #|  let __nextFetchId = 1;
   #|  const __pendingFetches = [];
-  #|  const __inflightFetches = new Map();
-  #|  const __requestAborts = new Map();
+  #|  const __inflightFetches = new P.Map();
+  #|  const __requestAborts = new P.Map();
   #|
   #|  globalThis.fetch = function fetch(input, init) {
   #|    const req = input instanceof Request ? (init ? new Request(input, init) : input) : new Request(input, init);
   #|    if (req.signal && req.signal.aborted) {
-  #|      return Promise.reject(req.signal.reason || new Error("AbortError"));
+  #|      return P.prej(req.signal.reason || new P.Err("AbortError"));
   #|    }
   #|    const id = __nextFetchId++;
   #|    const capturedAls = effectiveAlsSnapshot();
-  #|    return new Promise((resolve, reject) => {
+  #|    return new P.Pr((resolve, reject) => {
   #|      const onAbort = () => {
-  #|        const entry = __inflightFetches.get(id);
+  #|        const entry = P.apply(P.mget, __inflightFetches, [id]);
   #|        if (entry) {
-  #|          __inflightFetches.delete(id);
+  #|          P.apply(P.mdel, __inflightFetches, [id]);
   #|          const prev = __alsSnapshot;
   #|          __alsSnapshot = entry.als;
   #|          try {
-  #|            entry.reject(req.signal.reason || new Error("AbortError"));
+  #|            entry.reject(req.signal.reason || new P.Err("AbortError"));
   #|          } finally {
   #|            __alsSnapshot = prev;
   #|          }
   #|        }
   #|      };
   #|      if (req.signal) req.signal.addEventListener("abort", onAbort);
-  #|      __inflightFetches.set(id, { resolve, reject, als: capturedAls, signal: req.signal, onAbort });
+  #|      P.apply(P.mset, __inflightFetches, [id, { resolve, reject, als: capturedAls, signal: req.signal, onAbort }]);
   #|      const enqueue = (bodyBytes) => {
-  #|        if (!__inflightFetches.has(id)) return;
-  #|        __pendingFetches.push({
-  #|          id,
-  #|          method: req.method,
-  #|          url: req.url,
-  #|          headersJson: JSON.stringify(req.headers._allEntries()),
-  #|          bodyBytes: bodyBytes || new Uint8Array(0),
-  #|        });
+  #|        if (!P.apply(P.mhas, __inflightFetches, [id])) return;
+  #|        const rec = P.oc(null);
+  #|        rec.id = id;
+  #|        rec.method = P.Str(req.method);
+  #|        rec.url = P.Str(req.url);
+  #|        rec.headersJson = P.js(P.apply(P.hdrEnt, req.headers, []));
+  #|        rec.bodyBytes = bodyBytes || new P.U8(0);
+  #|        P.apply(P.apush, __pendingFetches, [rec]);
   #|      };
   #|      if (req._stream) {
-  #|        readAllFromStream(req._stream).then(enqueue, (err) => {
-  #|          const entry = __inflightFetches.get(id);
-  #|          if (entry) {
-  #|            __inflightFetches.delete(id);
-  #|            entry.reject(err);
-  #|          }
-  #|        });
+  #|        P.apply(P.then, readAllFromStream(req._stream), [
+  #|          enqueue,
+  #|          (err) => {
+  #|            const entry = P.apply(P.mget, __inflightFetches, [id]);
+  #|            if (entry) {
+  #|              P.apply(P.mdel, __inflightFetches, [id]);
+  #|              entry.reject(err);
+  #|            }
+  #|          },
+  #|        ]);
   #|      } else {
   #|        enqueue(req._rawBytes);
   #|      }
   #|    });
   #|  };
   #|
-  #|  globalThis.__ciallo_runtime = {
+  #|  const __cialloRuntime = {
   #|    invokeFetch(entryFetch, entryThis, method, url, headersJson, bodyBytes, reqId, envJson) {
   #|      __alsSnapshot = null;
   #|      clearAllActiveAsyncAls();
+  #|      P.apply(P.mclr, __timers, []);
+  #|      __pendingFetches.length = 0;
+  #|      P.apply(P.mclr, __inflightFetches, []);
   #|      const ac = new AbortController();
-  #|      __requestAborts.set(reqId, ac);
-  #|      const headers = new Headers(headersJson ? JSON.parse(headersJson) : []);
+  #|      P.apply(P.mset, __requestAborts, [reqId, ac]);
+  #|      const headers = new Headers(headersJson ? P.jp(headersJson) : []);
   #|      const hasBody =
   #|        bodyBytes &&
   #|        bodyBytes.byteLength > 0 &&
@@ -441,32 +453,32 @@ const WINTERTC_BOOTSTRAP_FETCH_JS : String =
   #|        body: hasBody ? bodyBytes : null,
   #|        signal: ac.signal,
   #|      });
-  #|      const env = envJson ? JSON.parse(envJson) : {};
+  #|      const env = envJson ? P.jp(envJson) : {};
   #|      const ctx = {
   #|        waitUntil(_promise) {},
   #|        passThroughOnException() {},
   #|      };
   #|      try {
-  #|        return Promise.resolve(entryFetch.call(entryThis, req, env, ctx));
+  #|        return P.pres(P.apply(entryFetch, entryThis, [req, env, ctx]));
   #|      } catch (err) {
-  #|        return Promise.reject(err);
+  #|        return P.prej(err);
   #|      }
   #|    },
   #|    takePendingFetches() {
   #|      if (__pendingFetches.length === 0) return [];
-  #|      return __pendingFetches.splice(0, __pendingFetches.length);
+  #|      return P.apply(P.asplice, __pendingFetches, [0, __pendingFetches.length]);
   #|    },
   #|    // Resolves a single fetch while leaving its captured ALS snapshot active
-  #|    // so the host can drain native QuickJS `async`/`await` microtasks under that
+  #|    // so the host can drain native async/await microtasks under that
   #|    // exact snapshot, then call `clearAls()`.
   #|    resolveFetch(id, status, headersJson, bodyBytes) {
-  #|      const entry = __inflightFetches.get(id);
+  #|      const entry = P.apply(P.mget, __inflightFetches, [id]);
   #|      if (!entry) return false;
-  #|      __inflightFetches.delete(id);
+  #|      P.apply(P.mdel, __inflightFetches, [id]);
   #|      if (entry.signal && entry.onAbort) {
-  #|        entry.signal.removeEventListener("abort", entry.onAbort);
+  #|        P.apply(P.etRem, entry.signal, ["abort", entry.onAbort]);
   #|      }
-  #|      const headers = new Headers(headersJson ? JSON.parse(headersJson) : []);
+  #|      const headers = new Headers(headersJson ? P.jp(headersJson) : []);
   #|      const resp = new Response(bodyBytes && bodyBytes.byteLength > 0 ? bodyBytes : null, {
   #|        status,
   #|        headers,
@@ -476,14 +488,14 @@ const WINTERTC_BOOTSTRAP_FETCH_JS : String =
   #|      return true;
   #|    },
   #|    rejectFetch(id, message) {
-  #|      const entry = __inflightFetches.get(id);
+  #|      const entry = P.apply(P.mget, __inflightFetches, [id]);
   #|      if (!entry) return false;
-  #|      __inflightFetches.delete(id);
+  #|      P.apply(P.mdel, __inflightFetches, [id]);
   #|      if (entry.signal && entry.onAbort) {
-  #|        entry.signal.removeEventListener("abort", entry.onAbort);
+  #|        P.apply(P.etRem, entry.signal, ["abort", entry.onAbort]);
   #|      }
   #|      __alsSnapshot = entry.als;
-  #|      entry.reject(new Error(String(message)));
+  #|      entry.reject(new P.Err(P.Str(message)));
   #|      return true;
   #|    },
   #|    clearAls() {
@@ -491,80 +503,96 @@ const WINTERTC_BOOTSTRAP_FETCH_JS : String =
   #|    },
   #|    inspectResponse(resp) {
   #|      if (!(resp instanceof Response)) {
-  #|        throw new TypeError("SSR fetch handler must return a Response instance");
+  #|        throw new P.TErr("SSR fetch handler must return a Response instance");
   #|      }
   #|      const status = resp.status | 0;
-  #|      const headersJson = JSON.stringify(resp.headers._allEntries());
+  #|      const headersJson = P.js(P.apply(P.hdrEnt, resp.headers, []));
+  #|      const out = P.oc(null);
+  #|      out.status = status;
+  #|      out.headersJson = headersJson;
   #|      if (resp._isStream && resp._stream) {
-  #|        return {
-  #|          kind: "stream",
-  #|          status,
-  #|          headersJson,
-  #|          reader: resp._stream.getReader(),
-  #|        };
+  #|        out.kind = "stream";
+  #|        out.reader = resp._stream instanceof ReadableStream
+  #|          ? P.apply(P.rsGetReader, resp._stream, [])
+  #|          : resp._stream.getReader();
+  #|        return out;
   #|      }
   #|      if (resp._rawBytes && resp._rawBytes.byteLength > 0) {
-  #|        return {
-  #|          kind: "bytes",
-  #|          status,
-  #|          headersJson,
-  #|          bodyBytes: resp._rawBytes,
-  #|        };
+  #|        out.kind = "bytes";
+  #|        out.bodyBytes = resp._rawBytes;
+  #|        return out;
   #|      }
-  #|      return {
-  #|        kind: "empty",
-  #|        status,
-  #|        headersJson,
-  #|      };
+  #|      out.kind = "empty";
+  #|      return out;
   #|    },
   #|    readStreamChunk(reader) {
   #|      if (reader && reader._stream) {
   #|        __alsSnapshot = reader._stream._als;
   #|      }
-  #|      return reader.read().then((res) => {
-  #|        if (res.done) return { done: true };
-  #|        return { done: false, value: toUint8Array(res.value) };
-  #|      });
+  #|      const readP = reader instanceof ReadableStreamDefaultReader
+  #|        ? P.apply(P.rdrRead, reader, [])
+  #|        : reader.read();
+  #|      return P.apply(P.then, P.pres(readP), [
+  #|        (res) => {
+  #|          const rec = P.oc(null);
+  #|          if (res && res.done) {
+  #|            rec.done = true;
+  #|            return rec;
+  #|          }
+  #|          rec.done = false;
+  #|          rec.value = toUint8Array(res ? res.value : undefined);
+  #|          return rec;
+  #|        },
+  #|      ]);
   #|    },
   #|    cancelStream(reader, reason) {
   #|      try {
   #|        if (reader) {
-  #|          const p = reader.cancel(reason);
-  #|          if (p && typeof p.catch === "function") p.catch(() => {});
+  #|          const p = reader instanceof ReadableStreamDefaultReader
+  #|            ? P.apply(P.rdrCancel, reader, [reason])
+  #|            : reader.cancel(reason);
+  #|          if (p && typeof p.then === "function") {
+  #|            P.apply(P.pcatch, P.pres(p), [() => {}]);
+  #|          }
   #|        }
   #|      } catch (_) {}
   #|    },
   #|    abortRequest(reqId, reason) {
-  #|      const ac = __requestAborts.get(reqId);
+  #|      const ac = P.apply(P.mget, __requestAborts, [reqId]);
   #|      if (ac) {
-  #|        __requestAborts.delete(reqId);
-  #|        ac.abort(new Error(String(reason || "Client disconnected")));
+  #|        P.apply(P.mdel, __requestAborts, [reqId]);
+  #|        P.apply(P.acAbort, ac, [new P.Err(P.Str(reason || "Client disconnected"))]);
   #|      }
   #|    },
   #|    nextTimerDelayMs() {
-  #|      if (__timers.size === 0) return -1;
+  #|      if (P.apply(P.msz, __timers, []) === 0) return -1;
   #|      const now = host.now_ms();
   #|      let minDelay = Infinity;
-  #|      for (const t of __timers.values()) {
+  #|      const iter = P.apply(P.mvals, __timers, []);
+  #|      for (let step = P.apply(P.mit, iter, []); !step.done; step = P.apply(P.mit, iter, [])) {
+  #|        const t = step.value;
   #|        const d = t.dueAt - now;
   #|        if (d < minDelay) minDelay = d;
   #|      }
-  #|      return minDelay <= 0 ? 0 : Math.ceil(minDelay);
+  #|      return minDelay <= 0 ? 0 : P.ceil(minDelay);
   #|    },
   #|    // Fires ONE due timer while leaving its captured ALS snapshot active so
   #|    // the host can immediately drain microtasks under that snapshot, then clearAls().
   #|    fireOneDueTimer() {
-  #|      if (__timers.size === 0) return false;
+  #|      if (P.apply(P.msz, __timers, []) === 0) return false;
   #|      const now = host.now_ms();
-  #|      for (const [id, t] of __timers.entries()) {
+  #|      const iter = P.apply(P.ment, __timers, []);
+  #|      for (let step = P.apply(P.mit, iter, []); !step.done; step = P.apply(P.mit, iter, [])) {
+  #|        const id = step.value[0];
+  #|        const t = step.value[1];
   #|        if (t.dueAt <= now) {
   #|          if (t.intervalMs > 0) {
   #|            t.dueAt = now + t.intervalMs;
   #|          } else {
-  #|            __timers.delete(id);
+  #|            P.apply(P.mdel, __timers, [id]);
   #|          }
   #|          __alsSnapshot = t.als;
-  #|          t.fn(...t.args);
+  #|          P.apply(t.fn, undefined, t.args);
   #|          return true;
   #|        }
   #|      }
@@ -572,18 +600,57 @@ const WINTERTC_BOOTSTRAP_FETCH_JS : String =
   #|    },
   #|    resetRequestState(reqId) {
   #|      if (reqId !== undefined) {
-  #|        const ac = __requestAborts.get(reqId);
+  #|        const ac = P.apply(P.mget, __requestAborts, [reqId]);
   #|        if (ac) {
-  #|          __requestAborts.delete(reqId);
-  #|          ac.abort(new Error("Request ended"));
+  #|          P.apply(P.mdel, __requestAborts, [reqId]);
+  #|          P.apply(P.acAbort, ac, [new P.Err("Request ended")]);
   #|        }
   #|      }
+  #|      const dirty =
+  #|        __alsSnapshot !== null ||
+  #|        P.apply(P.ssz, __alsWithActiveAsync, []) > 0 ||
+  #|        P.apply(P.msz, __timers, []) > 0 ||
+  #|        __pendingFetches.length > 0 ||
+  #|        P.apply(P.msz, __inflightFetches, []) > 0;
   #|      __alsSnapshot = null;
   #|      clearAllActiveAsyncAls();
-  #|      __timers.clear();
+  #|      P.apply(P.mclr, __timers, []);
   #|      __pendingFetches.length = 0;
-  #|      __inflightFetches.clear();
+  #|      P.apply(P.mclr, __inflightFetches, []);
+  #|      return !dirty;
   #|    },
   #|  };
+  #|
+  #|  P.odp(globalThis, "__ciallo_init_host", {
+  #|    value: function __cialloInitHost(rawHost) {
+  #|      if (__hostInitialized) {
+  #|        throw new P.Err("__ciallo_init_host has already been called");
+  #|      }
+  #|      if (!rawHost || typeof rawHost !== "object") {
+  #|        throw new P.TErr("__ciallo_init_host requires a host bindings object");
+  #|      }
+  #|      __hostInitialized = true;
+  #|      host = P.ofz({
+  #|        utf8_encode: rawHost.utf8_encode,
+  #|        utf8_decode: rawHost.utf8_decode,
+  #|        parse_url: rawHost.parse_url,
+  #|        random_bytes: rawHost.random_bytes,
+  #|        random_uuid: rawHost.random_uuid,
+  #|        digest: rawHost.digest,
+  #|        hmac_sha256: rawHost.hmac_sha256,
+  #|        ct_equal: rawHost.ct_equal,
+  #|        base64_encode: rawHost.base64_encode,
+  #|        base64_decode: rawHost.base64_decode,
+  #|        now_ms: rawHost.now_ms,
+  #|        console_log: rawHost.console_log,
+  #|      });
+  #|      delete globalThis.__ciallo_init_host;
+  #|      delete globalThis.__ciallo_host;
+  #|      return __cialloRuntime;
+  #|    },
+  #|    writable: true,
+  #|    configurable: true,
+  #|    enumerable: false,
+  #|  });
   #|})();
   #|

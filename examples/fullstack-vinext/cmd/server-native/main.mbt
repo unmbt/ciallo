@@ -6,26 +6,88 @@ fn assert_cond(cond : Bool, msg : String) -> Unit {
 }
 
 ///|
+fn is_esm_module_file(name : String) -> Bool {
+  let lower = name.to_lower()
+  lower.has_suffix(".js") ||
+  lower.has_suffix(".mjs") ||
+  lower.has_suffix(".ts") ||
+  lower.has_suffix(".mts")
+}
+
+///|
+const MAX_SCAN_DEPTH : Int32 = 32
+
+///|
+async fn scan_esm_dir(
+  abs_dir : String,
+  rel_prefix : String,
+  depth : Int32,
+  out : Array[(String, Bytes)],
+) -> Unit {
+  if depth > MAX_SCAN_DEPTH {
+    abort(
+      "VINEXT NATIVE V8 FAILED: directory depth limit exceeded under '\{abs_dir}'",
+    )
+  }
+  let entries = @fs.readdir(abs_dir, sort=true)
+  for name in entries {
+    let full_path = "\{abs_dir}/\{name}"
+    let rel_path = if rel_prefix == "" {
+      "/\{name}"
+    } else {
+      "\{rel_prefix}/\{name}"
+    }
+    match @fs.kind(full_path) {
+      @fs.FileKind::Directory =>
+        scan_esm_dir(full_path, rel_path, depth + 1, out)
+      @fs.FileKind::Regular =>
+        if is_esm_module_file(name) {
+          let bytes = @fs.read_binary(full_path)
+          out.push((rel_path, bytes))
+        }
+      _ => ()
+    }
+  }
+}
+
+///|
+async fn load_esm_modules(server_dir : String) -> Array[(String, Bytes)] {
+  let modules : Array[(String, Bytes)] = []
+  scan_esm_dir(server_dir, "", 0, modules)
+  if modules.is_empty() {
+    abort(
+      "VINEXT NATIVE V8 FAILED: no ESM modules found under '\{server_dir}' (run `bun run build:frontend` first)",
+    )
+  }
+  modules
+}
+
+///|
 fn build_engine(
+  modules : Array[(String, Bytes)],
   pool_size~ : Int32 = 4,
   min_idle~ : Int32 = 1,
-) -> @ssr_qjs.QjsSsrEngine {
-  @ssr_qjs.QjsSsrEngine::from_embedded(
-    bundle=embedded_qjs_bundle(),
-    options=@ssr_qjs.QjsPoolOptions::QjsPoolOptions(
+) -> @ssr_v8.V8SsrEngine {
+  @ssr_v8.V8SsrEngine::from_embedded_sources(
+    entry_specifier="/index.js",
+    modules~,
+    options=@ssr_v8.V8PoolOptions::V8PoolOptions(
       pool_size~,
       min_idle~,
       max_cpu_slice_ms=1000,
       max_render_wall_ms=10000,
-      max_memory_bytes=134_217_728L,
+      max_heap_mb=128,
+      enable_snapshot=true,
+      enable_code_cache=true,
     ),
   )
 }
 
 ///|
-async fn run_e2e() -> Unit {
+async fn run_e2e(server_dir : String) -> Unit {
+  let modules = load_esm_modules(server_dir)
   let t0 = @async.now()
-  let engine = build_engine(pool_size=2, min_idle=1)
+  let engine = build_engine(modules, pool_size=2, min_idle=1)
   engine.on_start()
   let cold_start_ms = @async.now() - t0
   defer @async.protect_from_cancel(() => engine.on_stop())
@@ -217,7 +279,7 @@ async fn run_e2e() -> Unit {
   assert_cond(api_404.status == 404, "expected 404 on /api/missing")
 
   println(
-    "VINEXT_NATIVE_OK cold_start_ms=\{cold_start_ms} ttfb_cold_ms=\{ttfb_cold_ms} ttfb_warm_ms=\{ttfb_warm_ms} stream_chunks=\{stream_chunks} html_bytes=\{html1.length()}",
+    "VINEXT_NATIVE_V8_OK modules=\{modules.length()} cold_start_ms=\{cold_start_ms} ttfb_cold_ms=\{ttfb_cold_ms} ttfb_warm_ms=\{ttfb_warm_ms} stream_chunks=\{stream_chunks} html_bytes=\{html1.length()}",
   )
 }
 
@@ -227,6 +289,7 @@ async fn main {
   let args = @env.args()
   let mut is_e2e = false
   let mut port : Int32 = 8081
+  let mut server_dir = "dist/server"
   let mut i = 1
   while i < args.length() {
     if args[i] == "--e2e" {
@@ -234,19 +297,23 @@ async fn main {
     } else if args[i] == "--port" && i + 1 < args.length() {
       port = @string.parse_int(args[i + 1]) catch { _ => 8081 }
       i = i + 1
+    } else if args[i] == "--server-dir" && i + 1 < args.length() {
+      server_dir = args[i + 1]
+      i = i + 1
     }
     i = i + 1
   }
   if is_e2e {
-    run_e2e() catch {
+    run_e2e(server_dir) catch {
       @http.StreamError::StreamReadError(msg) =>
-        abort("VINEXT NATIVE E2E StreamReadError: \{msg}")
-      err => abort("VINEXT NATIVE E2E Error: \{err}")
+        abort("VINEXT NATIVE V8 E2E StreamReadError: \{msg}")
+      err => abort("VINEXT NATIVE V8 E2E Error: \{err}")
     }
     return
   }
 
-  let engine = build_engine(pool_size=4, min_idle=1)
+  let modules = load_esm_modules(server_dir)
+  let engine = build_engine(modules, pool_size=4, min_idle=1)
   let assets = embedded_public_assets()
   let app = try! @vinext_demo.build_fullstack_app(
     ssr_engine=engine,
@@ -260,7 +327,7 @@ async fn main {
     on_listen=bound_port => {
       println("")
       println(
-        "  Ciallo + Vinext React 19 Fullstack Demo (Native QuickJS-NG .rodata single binary)",
+        "  Ciallo + Vinext React 19 Fullstack Demo (Native V8 15.9 JIT + Heap Snapshot + Code Cache)",
       )
       println("  ➜  App:            http://127.0.0.1:\{bound_port}/")
       println(

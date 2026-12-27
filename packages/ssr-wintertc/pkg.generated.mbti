@@ -1,0 +1,79 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-ssr-wintertc"
+
+import {
+  "unmbt/ciallo-ssr",
+  "unmbt/ciallo/runtime",
+  "unmbt/webstd/http",
+  "unmbt/webstd/url",
+}
+
+// Values
+pub const INTERNAL_ORIGIN : String = "http://ciallo.internal"
+
+pub const MAX_INBOUND_BODY_BYTES : Int64 = 4_194_304
+
+pub const MAX_SUBFETCHES_PER_BATCH : Int32 = 32
+
+pub const MAX_SUBFETCHES_PER_RENDER : Int32 = 128
+
+pub const MAX_SUBFETCH_BODY_BYTES : Int64 = 16_777_216
+
+pub const MAX_TIMER_TICKS_PER_RENDER : Int32 = 256
+
+pub const MAX_TOTAL_SUBFETCH_BYTES_PER_RENDER : Int64 = 16_777_216
+
+pub fn build_js_request_url(@http.Request) -> String
+
+pub fn collapse_dot_segments(String) -> String
+
+pub fn compute_slice_budget(Int32, Int64) -> Int32
+
+pub async fn execute_fetches_concurrently(Array[PendingJsFetch], @ciallo-ssr.SsrRenderContext, allow_external_fetch~ : Bool, &@runtime.HttpClient?, Int32, Int64, engine_label? : String) -> (Array[SubFetchOutcome], Int32, Int64)
+
+pub async fn execute_single_subfetch(PendingJsFetch, @ciallo-ssr.SsrRenderContext, allow_external_fetch~ : Bool, &@runtime.HttpClient?, Int64, engine_label? : String) -> SubFetchOutcome
+
+pub fn has_url_scheme_prefix(String) -> Bool
+
+pub fn headers_to_json(@http.Headers) -> String
+
+pub fn host_random_bytes(Int32) -> Result[Bytes, String]
+
+pub fn host_random_uuid() -> Result[String, String]
+
+pub fn is_hop_by_hop_response_header(String) -> Bool
+
+pub fn is_loopback_target(@url.Url) -> Bool
+
+pub let node_async_hooks_esm_source : String
+
+pub fn parse_js_request_headers(String) -> @http.Headers
+
+pub fn parse_js_response_headers(String) -> (@http.Headers, Array[@http.Cookie])
+
+pub fn resolve_url_against_base(String, String?) -> Result[(@url.Url, String), String]
+
+pub let wintertc_bootstrap_js : String
+
+pub let wintertc_snapshot_js : String
+
+// Errors
+
+// Types and methods
+pub(all) struct PendingJsFetch {
+  id : Int32
+  meth : String
+  url : String
+  headers_json : String
+  body_bytes : Bytes
+}
+
+pub(all) enum SubFetchOutcome {
+  Resolved(id~ : Int32, status~ : Int32, headers_json~ : String, body~ : Bytes)
+  Rejected(id~ : Int32, message~ : String)
+  FatalError(@ciallo-ssr.SsrError)
+}
+
+// Type aliases
+
+// Traits

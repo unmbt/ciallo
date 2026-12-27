@@ -1,0 +1,37 @@
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/aqueue",
+  "moonbitlang/core/debug",
+  "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/encoding/utf8",
+  "unmbt/webstd/http",
+  "unmbt/webstd/crypto",
+  "unmbt/ciallo/runtime",
+  "unmbt/ciallo-data/codec",
+  "unmbt/ciallo-data/pool",
+  "unmbt/ciallo-static" @static,
+  "unmbt/ciallo-ssr" @ssr,
+  "unmbt/ciallo-ssr-wintertc" @wintertc,
+  "unmbt/v8",
+}
+
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/json",
+  "unmbt/ciallo/core",
+  "unmbt/ciallo-ssr-v8" @ssr_v8,
+} for "test"
+
+import {
+  "moonbitlang/core/bench",
+} for "wbtest"
+
+supported_targets = "-all+native"
+
+options(
+  "allow-experimental-packages": [
+    "moonbitlang/core/async",
+    "moonbitlang/core/async/aqueue",
+  ],
+)

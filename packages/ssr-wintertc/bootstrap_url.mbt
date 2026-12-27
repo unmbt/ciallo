@@ -233,94 +233,109 @@ const WINTERTC_BOOTSTRAP_URL_JS : String =
   #|  // --- Headers ---
   #|  class Headers {
   #|    constructor(init) {
-  #|      this._map = new Map();
+  #|      this._map = new P.Map();
   #|      this._setCookies = [];
   #|      if (init instanceof Headers) {
-  #|        for (const [k, v] of init.entries()) this.append(k, v);
-  #|      } else if (Array.isArray(init)) {
-  #|        for (const pair of init) {
-  #|          if (Array.isArray(pair) && pair.length >= 2) {
+  #|        const entries = P.apply(P.hdrEnt, init, []);
+  #|        for (let i = 0; i < entries.length; i++) {
+  #|          this.append(entries[i][0], entries[i][1]);
+  #|        }
+  #|      } else if (P.isArr(init)) {
+  #|        for (let i = 0; i < init.length; i++) {
+  #|          const pair = init[i];
+  #|          if (P.isArr(pair) && pair.length >= 2) {
   #|            this.append(pair[0], pair[1]);
   #|          }
   #|        }
-  #|      } else if (init && typeof init[Symbol.iterator] === "function") {
+  #|      } else if (init && typeof init[P.iter] === "function") {
   #|        for (const pair of init) {
   #|          if (pair && pair.length >= 2) {
   #|            this.append(pair[0], pair[1]);
   #|          }
   #|        }
   #|      } else if (init && typeof init === "object") {
-  #|        for (const k of Object.keys(init)) {
+  #|        const keys = P.ok(init);
+  #|        for (let i = 0; i < keys.length; i++) {
+  #|          const k = keys[i];
   #|          this.append(k, init[k]);
   #|        }
   #|      }
   #|    }
   #|    append(name, value) {
-  #|      const k = String(name).toLowerCase();
-  #|      const v = String(value);
+  #|      const k = P.apply(P.slc, P.Str(name), []);
+  #|      const v = P.Str(value);
   #|      if (k === "set-cookie") {
-  #|        this._setCookies.push(v);
+  #|        P.apply(P.apush, this._setCookies, [v]);
   #|        return;
   #|      }
-  #|      if (this._map.has(k)) {
-  #|        this._map.set(k, this._map.get(k) + ", " + v);
+  #|      if (P.apply(P.mhas, this._map, [k])) {
+  #|        P.apply(P.mset, this._map, [k, P.apply(P.mget, this._map, [k]) + ", " + v]);
   #|      } else {
-  #|        this._map.set(k, v);
+  #|        P.apply(P.mset, this._map, [k, v]);
   #|      }
   #|    }
   #|    set(name, value) {
-  #|      const k = String(name).toLowerCase();
-  #|      const v = String(value);
+  #|      const k = P.apply(P.slc, P.Str(name), []);
+  #|      const v = P.Str(value);
   #|      if (k === "set-cookie") {
   #|        this._setCookies = [v];
   #|        return;
   #|      }
-  #|      this._map.set(k, v);
+  #|      P.apply(P.mset, this._map, [k, v]);
   #|    }
   #|    get(name) {
-  #|      const k = String(name).toLowerCase();
+  #|      const k = P.apply(P.slc, P.Str(name), []);
   #|      if (k === "set-cookie") {
-  #|        return this._setCookies.length > 0 ? this._setCookies.join(", ") : null;
+  #|        return this._setCookies.length > 0 ? P.apply(P.ajoin, this._setCookies, [", "]) : null;
   #|      }
-  #|      return this._map.has(k) ? this._map.get(k) : null;
+  #|      return P.apply(P.mhas, this._map, [k]) ? P.apply(P.mget, this._map, [k]) : null;
   #|    }
   #|    getSetCookie() {
-  #|      return this._setCookies.slice();
+  #|      return P.apply(P.aslice, this._setCookies, []);
   #|    }
   #|    has(name) {
-  #|      const k = String(name).toLowerCase();
-  #|      return k === "set-cookie" ? this._setCookies.length > 0 : this._map.has(k);
+  #|      const k = P.apply(P.slc, P.Str(name), []);
+  #|      return k === "set-cookie" ? this._setCookies.length > 0 : P.apply(P.mhas, this._map, [k]);
   #|    }
   #|    delete(name) {
-  #|      const k = String(name).toLowerCase();
+  #|      const k = P.apply(P.slc, P.Str(name), []);
   #|      if (k === "set-cookie") {
   #|        this._setCookies = [];
   #|      } else {
-  #|        this._map.delete(k);
+  #|        P.apply(P.mdel, this._map, [k]);
   #|      }
   #|    }
   #|    _allEntries() {
   #|      const list = [];
-  #|      for (const [k, v] of this._map.entries()) list.push([k, v]);
-  #|      for (const c of this._setCookies) list.push(["set-cookie", c]);
+  #|      const iter = P.apply(P.ment, this._map, []);
+  #|      for (let step = P.apply(P.mit, iter, []); !step.done; step = P.apply(P.mit, iter, [])) {
+  #|        P.apply(P.apush, list, [[step.value[0], step.value[1]]]);
+  #|      }
+  #|      for (let i = 0; i < this._setCookies.length; i++) {
+  #|        P.apply(P.apush, list, [["set-cookie", this._setCookies[i]]]);
+  #|      }
   #|      return list;
   #|    }
   #|    entries() {
-  #|      return this._allEntries()[Symbol.iterator]();
+  #|      return this._allEntries()[P.iter]();
   #|    }
   #|    keys() {
-  #|      return this._allEntries().map(([k]) => k)[Symbol.iterator]();
+  #|      return P.apply(P.amap, this._allEntries(), [([k]) => k])[P.iter]();
   #|    }
   #|    values() {
-  #|      return this._allEntries().map(([, v]) => v)[Symbol.iterator]();
+  #|      return P.apply(P.amap, this._allEntries(), [([, v]) => v])[P.iter]();
   #|    }
   #|    forEach(cb, thisArg) {
-  #|      for (const [k, v] of this._allEntries()) cb.call(thisArg, v, k, this);
+  #|      const list = this._allEntries();
+  #|      for (let i = 0; i < list.length; i++) {
+  #|        P.apply(cb, thisArg, [list[i][1], list[i][0], this]);
+  #|      }
   #|    }
-  #|    [Symbol.iterator]() {
+  #|    [P.iter]() {
   #|      return this.entries();
   #|    }
   #|  }
+  #|  P.hdrEnt = Headers.prototype._allEntries;
   #|  globalThis.Headers = Headers;
   #|
   #|  // --- AbortSignal / AbortController ---
@@ -349,7 +364,7 @@ const WINTERTC_BOOTSTRAP_URL_JS : String =
   #|      try {
   #|        this.dispatchEvent(evt);
   #|      } catch (_) {}
-  #|      this._etListeners.delete("abort");
+  #|      P.apply(P.mdel, this._etListeners, ["abort"]);
   #|    }
   #|    static abort(reason) {
   #|      const sig = new AbortSignal();

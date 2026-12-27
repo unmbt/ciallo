@@ -1,0 +1,22 @@
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "unmbt/webstd/url",
+  "unmbt/webstd/http",
+  "unmbt/ciallo/runtime",
+  "unmbt/ciallo-ssr" @ssr,
+}
+
+import {
+  "moonbitlang/core/async",
+  "unmbt/ciallo/core",
+  "unmbt/ciallo-ssr-wintertc" @wintertc,
+} for "test"
+
+supported_targets = "-all+native"
+
+options(
+  "allow-experimental-packages": [ "moonbitlang/core/async" ],
+  "native-stub": [ "wintertc_entropy_stub.c" ],
+)

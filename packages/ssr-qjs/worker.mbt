@@ -259,7 +259,7 @@ fn lookup_source_module(
     Some(src) => Some(src)
     None =>
       if specifier == "node:async_hooks" || specifier == "async_hooks" {
-        Some(node_async_hooks_esm_source)
+        Some(@wintertc.node_async_hooks_esm_source)
       } else if specifier.has_prefix("/") {
         modules.get(specifier[1:].to_owned())
       } else {
@@ -380,7 +380,7 @@ fn get_bootstrap_bytecode() -> Result[Bytes, String] {
     None =>
       match
         compile_script_bytecode_standalone(
-          wintertc_bootstrap_js, "<ciallo-wintertc-bootstrap>",
+          @wintertc.wintertc_bootstrap_js, "<ciallo-wintertc-bootstrap>",
         ) {
         Ok(bc) => {
           cached_bootstrap_bytecode.val = Some(bc)

@@ -9,6 +9,7 @@ members = [
   "../../packages/kit-static",
   "../../packages/kit-compress",
   "../../packages/ssr",
+  "../../packages/ssr-wintertc",
   "../../packages/ssr-qjs",
   ".",
 ]

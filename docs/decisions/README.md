@@ -32,3 +32,4 @@ ADR 文件记录影响多个模块或开发阶段的关键架构决策。修改�
 | [ADR-026](026-adapter-serve-options-and-trust-proxy.md) | `v0.5` Round 4 Wave 2：跨适配器 `TrustProxyOptions`、`serve` 签名收口、`App` 注册约定与跨端环境/文件读取 | Accepted |
 | [ADR-027](027-distributed-lock-contract-and-kv-cas.md) | `v0.5` Round 4 Wave 4：统一 `DistributedLock` 契约、`KvStore` 原子 CAS/续期与 `CronRunner` 租约续期 | Accepted |
 | [ADR-028](028-v05-round6-release-closeout.md) | `v0.5.0` Round 6 发版收口：状态查找统一、`AppBuildError`/Extractor 错误契约、可选 body Stage 3 校验、双端适配器选项对齐、路由命名与 `bearer_auth` 收口、`CfAssetsSource` 迁移至 `ciallo-static/cf` 与 `abort()` 清理 | Accepted |
+| [ADR-029](029-v8-ssr-engine-and-wintertc-shared-layer.md) | Tier 2 Native V8 WinterTC SSR 引擎（`unmbt/ciallo-ssr-v8`）与引擎无关 WinterTC 公共层（`unmbt/ciallo-ssr-wintertc`） | Accepted |

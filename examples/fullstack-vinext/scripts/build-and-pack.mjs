@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const DEMO_DIR = resolve(import.meta.dir, "..");
@@ -14,7 +14,13 @@ export function run(cmd, args, cwd = ROOT, capture = false) {
     cwd,
     stdio: capture ? ["inherit", "pipe", "inherit"] : "inherit",
     encoding: "utf8",
-    shell: IS_WIN && (cmd === "moon" || cmd === "moonrun" || cmd === "bun" || cmd === "pnpm"),
+    shell:
+      IS_WIN &&
+      (cmd === "moon" ||
+        cmd === "moonrun" ||
+        cmd === "moonx" ||
+        cmd === "bun" ||
+        cmd === "pnpm"),
   });
   if (res.error) throw res.error;
   if (res.status !== 0) {
@@ -37,27 +43,69 @@ export function resolvePackBin() {
   throw new Error("ciallo-qjs-pack binary not found");
 }
 
+export function configureV8Consumer() {
+  const targetPkgRel = "cmd/server-native/moon.pkg";
+  const targetPkgAbs = resolve(DEMO_DIR, targetPkgRel);
+  const originalMoonPkg = readFileSync(targetPkgAbs, "utf8");
+  let restored = false;
+  function restoreMoonPkg() {
+    if (restored) return;
+    restored = true;
+    writeFileSync(targetPkgAbs, originalMoonPkg, "utf8");
+  }
+
+  try {
+    const fetchScriptRel = ".mooncakes/unmbt/v8/scripts/fetch_v8.mbtx";
+    const fetchScriptAbs = resolve(DEMO_DIR, fetchScriptRel);
+    if (!existsSync(fetchScriptAbs)) {
+      run("moon", ["update"], DEMO_DIR);
+      run("moon", ["check", "--target", "native", "../../packages/ssr-v8"], DEMO_DIR);
+    }
+    run(
+      "moonx",
+      [fetchScriptRel, "--consumer", "--target-pkg", targetPkgRel],
+      DEMO_DIR,
+    );
+  } catch (err) {
+    restoreMoonPkg();
+    throw err;
+  }
+
+  return restoreMoonPkg;
+}
+
 export function buildAndPackVinext({ checkIdempotency = false } = {}) {
   const pluginDist = resolve(ROOT, "js/vite-plugin-ciallo/dist/index.js");
   if (!existsSync(pluginDist)) {
-    run("pnpm", ["--dir", resolve(ROOT, "js"), "--filter", "@unmbt/vite-plugin-ciallo", "build"], ROOT);
+    run(
+      "pnpm",
+      ["--dir", resolve(ROOT, "js"), "--filter", "@unmbt/vite-plugin-ciallo", "build"],
+      ROOT,
+    );
   }
-  run("moon", ["build", "packages/ssr-qjs/cmd/ciallo-qjs-pack", "--target", "native", "--release"]);
-  run("pnpm", ["run", "build:frontend"], DEMO_DIR);
+  run("moon", [
+    "build",
+    "packages/ssr-qjs/cmd/ciallo-qjs-pack",
+    "--target",
+    "native",
+    "--release",
+  ]);
+  run("bun", ["run", "build:frontend"], DEMO_DIR);
+
+  const nativeDir = resolve(DEMO_DIR, "cmd/server-native");
+  for (const legacy of ["qjs_bundle.gen.c", "qjs_bundle.gen.mbt"]) {
+    const p = resolve(nativeDir, legacy);
+    if (existsSync(p)) rmSync(p, { force: true });
+  }
 
   const packBin = resolvePackBin();
-  const nativeDir = resolve(DEMO_DIR, "cmd/server-native");
+  const assetsOut = resolve(nativeDir, "assets.gen.mbt");
   const packArgs = [
-    "--server-dir",
-    resolve(DEMO_DIR, "dist/server"),
-    "--client-dir",
+    "--assets-only",
+    "--dir",
     resolve(DEMO_DIR, "dist/client"),
-    "--out-dir",
-    nativeDir,
-    "--entry",
-    "/index.js",
-    "--c-prefix",
-    "ciallo_vinext",
+    "--out",
+    assetsOut,
   ];
   run(packBin, packArgs);
   if (checkIdempotency) run(packBin, [...packArgs, "--check"]);

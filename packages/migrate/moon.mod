@@ -22,5 +22,5 @@ import {
   "unmbt/ciallo-orm@0.5.0",
   "unmbt/ciallo-driver-pg@0.5.0",
   "unmbt/ciallo-driver-sqlite@0.5.0",
-  "unmbt/cac@0.1.1",
+  "unmbt/cac@0.1.2",
 }

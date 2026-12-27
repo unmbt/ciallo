@@ -14,7 +14,9 @@ on:
       - 'packages/testing/**'
       - 'packages/gen/**'
       - 'packages/ssr/**'
+      - 'packages/ssr-wintertc/**'
       - 'packages/ssr-qjs/**'
+      - 'packages/ssr-v8/**'
       - 'js/package.json'
       - 'js/pnpm-lock.yaml'
       - 'js/pnpm-workspace.yaml'
@@ -36,7 +38,9 @@ on:
       - 'packages/testing/**'
       - 'packages/gen/**'
       - 'packages/ssr/**'
+      - 'packages/ssr-wintertc/**'
       - 'packages/ssr-qjs/**'
+      - 'packages/ssr-v8/**'
       - 'js/package.json'
       - 'js/pnpm-lock.yaml'
       - 'js/pnpm-workspace.yaml'
@@ -72,7 +76,24 @@ jobs:
           core-version: '1.0.0-rc1+3c0520448'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install Clang++ & LLD (for Native V8 SSR E2E)
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm
       - run: moon update
+      - name: Materialize Vinext V8 workspace dependencies
+        shell: bash
+        working-directory: examples/fullstack-vinext
+        run: |
+          set -euo pipefail
+          moon check --target native ../../packages/ssr-v8
+      - name: Cache prebuilt libv8_monolith for Vinext Native V8 E2E
+        uses: actions/cache@v4
+        with:
+          path: examples/fullstack-vinext/.mooncakes/unmbt/v8/third_party/v8
+          key: ciallo-v8-15.9.128.73-linux-x64-v1
       - name: Build JS companion plugins workspace
         shell: bash
         run: |
@@ -86,10 +107,17 @@ jobs:
           cd examples/fullstack-nuxt
           bun install
           bun run e2e
-      - name: Run Vinext (React 19) Fullstack Demo E2E (Native QuickJS + Bun)
+      - name: Run Vinext (React 19) Fullstack Demo E2E (Native V8 + Bun)
         shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           cd examples/fullstack-vinext
           pnpm install
           pnpm run e2e
+      - name: Verify clean working tree after E2E
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --exit-code

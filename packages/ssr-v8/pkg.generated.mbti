@@ -1,0 +1,55 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "unmbt/ciallo-ssr-v8"
+
+import {
+  "moonbitlang/core/debug",
+  "unmbt/ciallo-data/pool",
+  "unmbt/ciallo-ssr",
+  "unmbt/ciallo-static",
+  "unmbt/ciallo/runtime",
+  "unmbt/webstd/http",
+}
+
+// Values
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct V8PoolOptions {
+  pool_size : Int32
+  min_idle : Int32
+  acquire_timeout_ms : Int32
+  max_cpu_slice_ms : Int32
+  max_render_wall_ms : Int32
+  max_heap_mb : Int32
+  max_stack_kb : Int32
+  allow_external_fetch : Bool
+  gc_interval_requests : Int32
+  max_requests_per_worker : Int32
+  enable_snapshot : Bool
+  enable_code_cache : Bool
+}
+pub fn V8PoolOptions::V8PoolOptions(pool_size? : Int32, min_idle? : Int32, acquire_timeout_ms? : Int32, max_cpu_slice_ms? : Int32, max_render_wall_ms? : Int32, max_heap_mb? : Int32, max_stack_kb? : Int32, allow_external_fetch? : Bool, gc_interval_requests? : Int32, max_requests_per_worker? : Int32, enable_snapshot? : Bool, enable_code_cache? : Bool) -> Self
+pub fn V8PoolOptions::to_repr(Self) -> @debug.Repr
+
+type V8SsrEngine
+pub async fn V8SsrEngine::check(Self) -> @runtime.HealthStatus
+pub fn V8SsrEngine::check_name(Self) -> String
+pub fn V8SsrEngine::engine_name(Self) -> String
+pub fn V8SsrEngine::from_embedded_sources(entry_specifier~ : String, modules~ : Array[(String, Bytes)], options? : V8PoolOptions, external_http_client? : &@runtime.HttpClient) -> Self
+pub fn V8SsrEngine::from_esm_sources(entry_specifier~ : String, modules~ : Map[String, String], options? : V8PoolOptions, external_http_client? : &@runtime.HttpClient) -> Self
+pub fn V8SsrEngine::lifecycle_name(Self) -> String
+pub async fn V8SsrEngine::on_start(Self) -> Unit
+pub async fn V8SsrEngine::on_stop(Self) -> Unit
+pub fn V8SsrEngine::pool_stats(Self) -> @pool.PoolStats
+pub async fn V8SsrEngine::render(Self, @http.Request, @ciallo-ssr.SsrRenderContext) -> @http.Response raise @ciallo-ssr.SsrError
+pub async fn V8SsrEngine::run_background(Self) -> Unit
+pub fn V8SsrEngine::ssr_bundle(Self, assets? : &@ciallo-static.AssetSource, kv? : &@runtime.KvStore, options? : @ciallo-ssr.SsrOptions) -> @ciallo-ssr.SsrBundle
+pub impl @ciallo-ssr.SsrEngine for V8SsrEngine
+pub impl @runtime.HealthCheck for V8SsrEngine
+pub impl @runtime.Lifecycle for V8SsrEngine
+
+// Type aliases
+
+// Traits

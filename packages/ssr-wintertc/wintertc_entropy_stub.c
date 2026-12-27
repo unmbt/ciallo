@@ -4,7 +4,7 @@
 #include <stdlib.h>
 
 #ifdef _WIN32
-int32_t ciallo_qjs_random_fill(uint8_t *buf, int32_t len) {
+int32_t ciallo_wintertc_random_fill(uint8_t *buf, int32_t len) {
   if (!buf || len < 0) {
     return 0;
   }
@@ -24,7 +24,7 @@ int32_t ciallo_qjs_random_fill(uint8_t *buf, int32_t len) {
 #include <fcntl.h>
 #include <unistd.h>
 
-int32_t ciallo_qjs_random_fill(uint8_t *buf, int32_t len) {
+int32_t ciallo_wintertc_random_fill(uint8_t *buf, int32_t len) {
   if (!buf || len < 0) {
     return 0;
   }

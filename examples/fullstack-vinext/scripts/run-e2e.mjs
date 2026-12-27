@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { resolve } from "node:path";
-import { buildAndPackVinext, run } from "./build-and-pack.mjs";
+import { buildAndPackVinext, configureV8Consumer, run } from "./build-and-pack.mjs";
 
 const DEMO_DIR = resolve(import.meta.dir, "..");
 const ROOT = resolve(DEMO_DIR, "../..");
@@ -41,19 +41,35 @@ run("moonrun", [
   "--check",
 ]);
 
-// 2. Build Vinext + pack bytecode & assets (with --check idempotency)
+// 2. Build Vinext + pack static assets (with --check idempotency)
 buildAndPackVinext({ checkIdempotency: true });
 
-// 3. Run Native QuickJS E2E assertions
-const nativeOut = run(
-  "moon",
-  ["-C", DEMO_DIR, "run", "cmd/server-native", "--target", "native", "--release", "--", "--e2e"],
-  ROOT,
-  true,
-);
+// 3. Configure prebuilt V8 consumer link flags dynamically & run Native V8 E2E assertions
+let nativeOut = "";
+const restoreMoonPkg = configureV8Consumer();
+try {
+  nativeOut = run(
+    "moon",
+    [
+      "run",
+      "cmd/server-native",
+      "--target",
+      "native",
+      "--release",
+      "--",
+      "--e2e",
+      "--server-dir",
+      resolve(DEMO_DIR, "dist/server"),
+    ],
+    DEMO_DIR,
+    true,
+  );
+} finally {
+  restoreMoonPkg();
+}
 console.log(nativeOut.trim());
-const nativeLine = nativeOut.split(/\r?\n/).find((l) => l.includes("VINEXT_NATIVE_OK"));
-assert(Boolean(nativeLine), "Native QuickJS E2E did not emit VINEXT_NATIVE_OK");
+const nativeLine = nativeOut.split(/\r?\n/).find((l) => l.includes("VINEXT_NATIVE_V8_OK"));
+assert(Boolean(nativeLine), "Native V8 E2E did not emit VINEXT_NATIVE_V8_OK");
 const nativeMetrics = parseMetrics(nativeLine);
 
 // 4. Build JS/Bun JsNativeModuleEngine host and run same-source E2E assertions
@@ -133,7 +149,7 @@ console.log(
   JSON.stringify(
     {
       vinext_react19: {
-        native_qjs: nativeMetrics,
+        native_v8: nativeMetrics,
         bun_js_native: {
           ttfb_cold_ms: bunTtfbColdMs,
           ttfb_warm_ms: bunTtfbWarmMs,

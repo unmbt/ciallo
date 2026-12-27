@@ -4,8 +4,6 @@ import {
   "moonbitlang/core/debug",
   "moonbitlang/core/encoding/base64",
   "moonbitlang/core/encoding/utf8",
-  "moonbitlang/core/json",
-  "unmbt/webstd/url",
   "unmbt/webstd/http",
   "unmbt/webstd/crypto",
   "unmbt/ciallo/runtime",
@@ -13,6 +11,7 @@ import {
   "unmbt/ciallo-data/pool",
   "unmbt/ciallo-static" @static,
   "unmbt/ciallo-ssr" @ssr,
+  "unmbt/ciallo-ssr-wintertc" @wintertc,
   "unmbt/quickjs/core" @qjs,
 }
 
@@ -34,5 +33,4 @@ options(
     "moonbitlang/core/async",
     "moonbitlang/core/async/aqueue",
   ],
-  "native-stub": [ "qjs_entropy_stub.c" ],
 )
