@@ -450,7 +450,11 @@ fn changelog_has_version_heading(
 }
 
 ///|
-async fn check_public_package_changelogs() -> (Int32, Map[String, String]) {
+async fn check_public_package_changelogs() -> (
+  Int32,
+  Map[String, String],
+  Map[String, String],
+) {
   let work_path = "moon.work"
   if !@fs.exists(work_path) {
     fail_lint(work_path, "missing root moon.work")
@@ -459,6 +463,7 @@ async fn check_public_package_changelogs() -> (Int32, Map[String, String]) {
   let workspace_pkg_dirs : Array[String] = []
   let name_to_dir : Map[String, String] = Map([])
   let name_to_version : Map[String, String] = Map([])
+  let standalone_name_to_dir : Map[String, String] = Map([])
   let mut public_count = 0
   for entry in members {
     let stripped = strip_trailing_slashes(entry)
@@ -533,18 +538,22 @@ async fn check_public_package_changelogs() -> (Int32, Map[String, String]) {
               "public package `" + rel + "` is not listed in root moon.work",
             )
           }
-          let version = match extract_manifest_string_field(mod_text, "version") {
+          let version = match
+            extract_manifest_string_field(mod_text, "version") {
             Some(v) if v != "" => v
             _ =>
               fail_lint(
                 mod_path,
-                "standalone public package `" + rel + "` is missing version field",
+                "standalone public package `" +
+                rel +
+                "` is missing version field",
               )
           }
           match extract_manifest_string_field(mod_text, "name") {
             Some(name) if name != "" => {
               name_to_dir.set(name, rel)
               name_to_version.set(name, version)
+              standalone_name_to_dir.set(name, rel)
             }
             _ => ()
           }
@@ -566,7 +575,7 @@ async fn check_public_package_changelogs() -> (Int32, Map[String, String]) {
                     dep_ver +
                     "` but workspace version is `" +
                     ws_ver +
-                    "`; sync " +
+                    "`; run `moon run scripts/sync-standalone-versions.mbtx` to sync " +
                     mod_path +
                     " and CHANGELOG.md with the release",
                   )
@@ -598,8 +607,7 @@ async fn check_public_package_changelogs() -> (Int32, Map[String, String]) {
     }
   }
   let v8_consumer_pkgs = [
-    "packages/ssr-v8/moon.pkg",
-    "examples/fullstack-vinext/cmd/server-native/moon.pkg",
+    "packages/ssr-v8/moon.pkg", "examples/fullstack-vinext/cmd/server-native/moon.pkg",
   ]
   for v8_pkg in v8_consumer_pkgs {
     if @fs.exists(v8_pkg) {
@@ -607,8 +615,7 @@ async fn check_public_package_changelogs() -> (Int32, Map[String, String]) {
       if v8_pkg_text.contains("v8_monolith") ||
         v8_pkg_text.contains("cc-link-flags") {
         fail_lint(
-          v8_pkg,
-          "must remain platform-neutral without machine-local `--consumer` link paths (run fetch_v8.mbtx --consumer dynamically in CI/local dev)",
+          v8_pkg, "must remain platform-neutral without machine-local `--consumer` link paths (run fetch_v8.mbtx --consumer dynamically in CI/local dev)",
         )
       }
     }
@@ -616,7 +623,104 @@ async fn check_public_package_changelogs() -> (Int32, Map[String, String]) {
   if public_count == 0 {
     fail_lint(work_path, "no public packages discovered in root moon.work")
   }
-  (public_count, name_to_dir)
+  (public_count, name_to_dir, standalone_name_to_dir)
+}
+
+///|
+fn extract_changeset_frontmatter_packages(text : String) -> Array[String] {
+  let out : Array[String] = []
+  let lines = text
+    .replace_all(old="\r\n", new="\n")
+    .split("\n")
+    .map(x => x.to_owned())
+    .collect()
+  let mut i = 0
+  while i < lines.length() && lines[i].trim().to_owned() == "" {
+    i += 1
+  }
+  if i >= lines.length() || lines[i].trim().to_owned() != "---" {
+    return out
+  }
+  i += 1
+  while i < lines.length() {
+    let trimmed = lines[i].trim().to_owned()
+    if trimmed == "---" {
+      break
+    }
+    if trimmed == "" || trimmed.has_prefix("#") {
+      i += 1
+      continue
+    }
+    match trimmed.find(":") {
+      Some(colon) => {
+        let mut raw_key = trimmed[:colon].trim().to_owned()
+        // Handle quoted keys like `"unmbt/ciallo-ssr-v8": minor` or `'moonbit:unmbt/ciallo-ssr-v8': patch`.
+        if (raw_key.has_prefix("\"") && raw_key.has_suffix("\"")) ||
+          (raw_key.has_prefix("'") && raw_key.has_suffix("'")) {
+          if raw_key.length() >= 2 {
+            raw_key = raw_key[1:raw_key.length() - 1].to_owned()
+          }
+        } else if trimmed.has_prefix("\"") {
+          // Key itself may contain a colon (e.g. `"moonbit:unmbt/ciallo-ssr-v8": minor`).
+          let rest = trimmed[1:].to_owned()
+          match rest.find("\"") {
+            Some(end_q) => raw_key = rest[:end_q].to_owned()
+            None => ()
+          }
+        } else if trimmed.has_prefix("'") {
+          let rest = trimmed[1:].to_owned()
+          match rest.find("'") {
+            Some(end_q) => raw_key = rest[:end_q].to_owned()
+            None => ()
+          }
+        }
+        if raw_key.has_prefix("moonbit:") {
+          raw_key = raw_key["moonbit:".length():].to_owned()
+        }
+        if raw_key != "" {
+          out.push(raw_key)
+        }
+      }
+      None => ()
+    }
+    i += 1
+  }
+  out
+}
+
+///|
+async fn check_changesets_exclude_standalone(
+  standalone_name_to_dir : Map[String, String],
+) -> Unit {
+  let cs_dir = ".changeset"
+  if !@fs.exists(cs_dir) {
+    return
+  }
+  for name in @fs.readdir(cs_dir, sort=true) {
+    if !name.has_suffix(".md") || name == "README.md" {
+      continue
+    }
+    let path = cs_dir + "/" + name
+    let text = @fs.read_text(path)
+    for pkg_name in extract_changeset_frontmatter_packages(text) {
+      match standalone_name_to_dir.get(pkg_name) {
+        Some(rel_dir) =>
+          fail_lint(
+            path,
+            "standalone package `" +
+            pkg_name +
+            "` (`" +
+            rel_dir +
+            "`) lives outside root moon.work and must NOT be listed in `.changeset/*.md` (moonset would fail on master); bump `" +
+            rel_dir +
+            "/moon.mod` and `" +
+            rel_dir +
+            "/CHANGELOG.md` directly (internal workspace deps are auto-synced by `scripts/sync-standalone-versions.mbtx` in `moonset-release.yml`)",
+          )
+        None => ()
+      }
+    }
+  }
 }
 
 ///|
@@ -829,9 +933,7 @@ async fn check_ssr_e2e_workflow_paths(
 }
 
 ///|
-async fn check_ssr_v8_workflow_paths(
-  name_to_dir : Map[String, String],
-) -> Unit {
+async fn check_ssr_v8_workflow_paths(name_to_dir : Map[String, String]) -> Unit {
   let wf_path = ".github/workflows/ssr-v8.yml"
   let work_path = "packages/ssr-v8/moon.work"
   if !@fs.exists(work_path) {
@@ -892,9 +994,7 @@ async fn check_ssr_v8_workflow_paths(
     if !pr_paths.contains(req) {
       fail_lint(
         wf_path,
-        "pull_request.paths is missing required V8 SSR dependency `" +
-        req +
-        "`",
+        "pull_request.paths is missing required V8 SSR dependency `" + req + "`",
       )
     }
   }
@@ -920,7 +1020,8 @@ async fn main {
   for path in workflows {
     check_workflow(path, @fs.read_text(path))
   }
-  let (public_count, name_to_dir) = check_public_package_changelogs()
+  let (public_count, name_to_dir, standalone_name_to_dir) = check_public_package_changelogs()
+  check_changesets_exclude_standalone(standalone_name_to_dir)
   check_ssr_e2e_workflow_paths(name_to_dir)
   check_ssr_v8_workflow_paths(name_to_dir)
   println(
