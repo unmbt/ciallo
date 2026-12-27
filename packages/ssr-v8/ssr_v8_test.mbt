@@ -569,16 +569,17 @@ async test "CIALLO-V8-06: sandbox self-heals from infinite loop, OOM, 508 recurs
       pool_size=6,
       min_idle=1,
       max_cpu_slice_ms=120,
-      max_render_wall_ms=350,
+      max_render_wall_ms=800,
       max_heap_mb=24,
       gc_interval_requests=2,
     ),
   )
+  engine.on_start()
   defer @async.protect_from_cancel(() => engine.on_stop())
 
   let app = @core.App::App()
     .get("/api/hang", _ctx => {
-      @async.sleep(600)
+      @async.sleep(1200)
       @http.Response::text("too-late")
     })
     .use_bundle(

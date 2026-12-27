@@ -105,3 +105,27 @@ jobs:
           mode: version-pr
           title: 'chore: release packages'
           commit-message: 'chore: release'
+      - uses: hustcer/setup-moonbit@v1
+        if: steps.release.outputs.has-changesets == 'true'
+        with:
+          version: '1.0.0-rc1+3c0520448'
+          core-version: '1.0.0-rc1+3c0520448'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Sync standalone package manifests and verify governance lint
+        if: steps.release.outputs.has-changesets == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          moon run scripts/sync-standalone-versions.mbtx
+          moon run scripts/lint-workflows.mbtx
+          if ! git diff --quiet -- packages/; then
+            branch="$(git rev-parse --abbrev-ref HEAD)"
+            if [ "$branch" = "master" ] || [ "$branch" = "HEAD" ]; then
+              echo "Refusing to amend release commit on branch: $branch" >&2
+              exit 1
+            fi
+            git add -- packages/
+            git commit --amend --no-edit
+            git push -f origin "HEAD:${branch}"
+          fi

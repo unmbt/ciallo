@@ -1,0 +1,495 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/string",
+}
+----
+
+///|
+fn strip_line_comment(line : String) -> String {
+  let len = line.length()
+  let mut in_quote = false
+  let mut escaped = false
+  let mut i = 0
+  while i < len {
+    let cu = line.code_unit_at(i)
+    if in_quote {
+      if escaped {
+        escaped = false
+      } else if cu == 0x5C {
+        escaped = true
+      } else if cu == 0x22 {
+        in_quote = false
+      }
+    } else if cu == 0x22 {
+      in_quote = true
+    } else if cu == 0x23 {
+      return line[:i].trim().to_owned()
+    } else if cu == 0x2F && i + 1 < len && line.code_unit_at(i + 1) == 0x2F {
+      return line[:i].trim().to_owned()
+    }
+    i += 1
+  }
+  line.trim().to_owned()
+}
+
+///|
+fn strip_trailing_slashes(s : String) -> String {
+  let mut end = s.length()
+  while end > 0 && s.code_unit_at(end - 1) == 0x2F {
+    end -= 1
+  }
+  s[:end].to_owned()
+}
+
+///|
+fn is_key_prefix(line : String, key : String) -> Bool {
+  if !line.has_prefix(key) {
+    return false
+  }
+  if line.length() == key.length() {
+    return true
+  }
+  let next = line.code_unit_at(key.length())
+  next == 0x20 || next == 0x09 || next == 0x3D
+}
+
+///|
+fn extract_quoted_members(text : String) -> Array[String] {
+  let out : Array[String] = []
+  let mut in_members = false
+  let mut seen_bracket = false
+  for raw in text.replace_all(old="\r\n", new="\n").split("\n") {
+    let clean = strip_line_comment(raw.to_owned())
+    if clean == "" {
+      continue
+    }
+    let slice = if !in_members {
+      if !is_key_prefix(clean, "members") {
+        continue
+      }
+      in_members = true
+      match clean.find("[") {
+        Some(idx) => {
+          seen_bracket = true
+          clean[idx + 1:].to_owned()
+        }
+        None => continue
+      }
+    } else if !seen_bracket {
+      match clean.find("[") {
+        Some(idx) => {
+          seen_bracket = true
+          clean[idx + 1:].to_owned()
+        }
+        None => continue
+      }
+    } else {
+      clean
+    }
+    let len = slice.length()
+    let mut i = 0
+    let mut closed = false
+    while i < len {
+      let cu = slice.code_unit_at(i)
+      if cu == 0x5D {
+        closed = true
+        break
+      }
+      if cu == 0x22 {
+        let start = i + 1
+        i = start
+        let mut escaped = false
+        while i < len {
+          let c = slice.code_unit_at(i)
+          if escaped {
+            escaped = false
+          } else if c == 0x5C {
+            escaped = true
+          } else if c == 0x22 {
+            out.push(slice[start:i].to_owned())
+            break
+          }
+          i += 1
+        }
+      }
+      i += 1
+    }
+    if closed {
+      break
+    }
+  }
+  out
+}
+
+///|
+fn extract_manifest_string_field(mod_text : String, field : String) -> String? {
+  for raw in mod_text.replace_all(old="\r\n", new="\n").split("\n") {
+    let clean = strip_line_comment(raw.to_owned())
+    if !is_key_prefix(clean, field) {
+      continue
+    }
+    match clean.find("=") {
+      Some(eq) => {
+        if clean[:eq].trim().to_owned() != field {
+          continue
+        }
+        let rhs = clean[eq + 1:].trim().to_owned()
+        match rhs.find("\"") {
+          Some(start) => {
+            let rest = rhs[start + 1:].to_owned()
+            match rest.find("\"") {
+              Some(end) => return Some(rest[:end].to_owned())
+              None => ()
+            }
+          }
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+  None
+}
+
+///|
+fn is_private_manifest(mod_text : String) -> Bool {
+  for raw in mod_text.replace_all(old="\r\n", new="\n").split("\n") {
+    let clean = strip_line_comment(raw.to_owned())
+    match clean.find("=") {
+      Some(eq) => {
+        let key = clean[:eq].trim().to_owned()
+        let val = clean[eq + 1:].trim().to_owned()
+        if key == "private" && val == "true" {
+          return true
+        }
+      }
+      None => ()
+    }
+  }
+  false
+}
+
+///|
+fn bump_patch_version(version : String) -> String raise {
+  let core_end = match version.find("-") {
+    Some(idx) => idx
+    None =>
+      match version.find("+") {
+        Some(idx) => idx
+        None => version.length()
+      }
+  }
+  let core = version[:core_end].to_owned()
+  let parts : Array[String] = core.split(".").map(x => x.to_owned()).collect()
+  if parts.length() != 3 {
+    fail("cannot patch-bump non-semver version: " + version)
+  }
+  let patch = @string.parse_int(parts[2])
+  parts[0] + "." + parts[1] + "." + (patch + 1).to_string()
+}
+
+///|
+fn rewrite_manifest_imports(
+  mod_text : String,
+  workspace_versions : Map[String, String],
+) -> (String, Array[String]) {
+  let normalized = mod_text.replace_all(old="\r\n", new="\n")
+  let raw_lines : Array[String] = normalized
+    .split("\n")
+    .map(x => x.to_owned())
+    .collect()
+  let out_lines : Array[String] = []
+  let updated : Array[String] = []
+  let mut in_import = false
+  let mut seen_brace = false
+  for raw_line in raw_lines {
+    let clean = strip_line_comment(raw_line)
+    if !in_import {
+      if clean.has_prefix("import") {
+        let valid_kw = if clean.length() == 6 {
+          true
+        } else {
+          let next = clean.code_unit_at(6)
+          next == 0x20 || next == 0x09 || next == 0x7B
+        }
+        if valid_kw {
+          in_import = true
+          if clean.contains("{") {
+            seen_brace = true
+          }
+        }
+      }
+      if !in_import || !seen_brace {
+        out_lines.push(raw_line)
+        continue
+      }
+    } else if !seen_brace {
+      if clean.contains("{") {
+        seen_brace = true
+      } else {
+        out_lines.push(raw_line)
+        continue
+      }
+    }
+
+    // Rewrite quoted `"dep@ver"` specs on this import line while preserving comments/whitespace.
+    let buf = StringBuilder()
+    let len = raw_line.length()
+    let mut i = 0
+    let mut closed = false
+    while i < len {
+      let cu = raw_line.code_unit_at(i)
+      if cu == 0x23 ||
+        (cu == 0x2F && i + 1 < len && raw_line.code_unit_at(i + 1) == 0x2F) {
+        buf.write_string(raw_line[i:].to_owned())
+        break
+      }
+      if cu == 0x7D {
+        closed = true
+        buf.write_string(raw_line[i:].to_owned())
+        break
+      }
+      if cu == 0x22 {
+        let start = i + 1
+        let mut j = start
+        while j < len && raw_line.code_unit_at(j) != 0x22 {
+          j += 1
+        }
+        if j < len {
+          let spec = raw_line[start:j].to_owned()
+          let replaced = match spec.find("@") {
+            Some(at) => {
+              let dep_name = spec[:at].to_owned()
+              let dep_ver = spec[at + 1:].to_owned()
+              match workspace_versions.get(dep_name) {
+                Some(ws_ver) if ws_ver != dep_ver => {
+                  let next_spec = dep_name + "@" + ws_ver
+                  updated.push(next_spec)
+                  next_spec
+                }
+                _ => spec
+              }
+            }
+            None => spec
+          }
+          buf.write_char('"')
+          buf.write_string(replaced)
+          buf.write_char('"')
+          i = j + 1
+          continue
+        }
+      }
+      buf.write_string(raw_line[i:i + 1].to_owned())
+      i += 1
+    }
+    out_lines.push(buf.to_string())
+    if closed {
+      in_import = false
+      seen_brace = false
+    }
+  }
+  (out_lines.join("\n"), updated)
+}
+
+///|
+fn rewrite_manifest_version(
+  mod_text : String,
+  old_ver : String,
+  new_ver : String,
+) -> String {
+  let out_lines : Array[String] = []
+  let mut replaced = false
+  for raw in mod_text.replace_all(old="\r\n", new="\n").split("\n") {
+    let line = raw.to_owned()
+    if !replaced {
+      let clean = strip_line_comment(line)
+      if is_key_prefix(clean, "version") {
+        match clean.find("=") {
+          Some(eq) if clean[:eq].trim().to_owned() == "version" => {
+            let target = "\"" + old_ver + "\""
+            if line.contains(target) {
+              out_lines.push(
+                line.replace(old=target, new="\"" + new_ver + "\""),
+              )
+              replaced = true
+              continue
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    out_lines.push(line)
+  }
+  out_lines.join("\n")
+}
+
+///|
+fn prepend_changelog_entry(
+  changelog_text : String,
+  new_ver : String,
+  updated_deps : Array[String],
+) -> String {
+  let normalized = changelog_text.replace_all(old="\r\n", new="\n")
+  let section_buf = StringBuilder()
+  section_buf.write_string("## " + new_ver + "\n\n")
+  section_buf.write_string("### Patch Changes\n\n")
+  section_buf.write_string("- Updated dependencies:\n")
+  for dep in updated_deps {
+    section_buf.write_string("  - " + dep + "\n")
+  }
+  let section = section_buf.to_string()
+  let lines : Array[String] = normalized
+    .split("\n")
+    .map(x => x.to_owned())
+    .collect()
+  if !lines.is_empty() && lines[0].has_prefix("# ") {
+    let mut rest_idx = 1
+    while rest_idx < lines.length() && lines[rest_idx].trim().to_owned() == "" {
+      rest_idx += 1
+    }
+    let rest_lines : Array[String] = []
+    let mut i = rest_idx
+    while i < lines.length() {
+      rest_lines.push(lines[i])
+      i += 1
+    }
+    let rest = rest_lines.join("\n")
+    if rest == "" {
+      lines[0] + "\n\n" + section
+    } else {
+      lines[0] + "\n\n" + section + "\n" + rest
+    }
+  } else {
+    section + "\n" + normalized
+  }
+}
+
+///|
+async fn git_tag_exists(tag_name : String) -> Bool {
+  let res = @process.run(
+    "git",
+    ["rev-parse", "-q", "--verify", "refs/tags/" + tag_name],
+    stdout=@process.ProcessOutput::Collect,
+    stderr=@process.ProcessOutput::Collect,
+  )
+  res.exit_code == 0
+}
+
+///|
+async fn main {
+  @async.pause()
+  if !@fs.exists("moon.work") {
+    fail("missing root moon.work")
+  }
+  let members = extract_quoted_members(@fs.read_text("moon.work"))
+  let workspace_pkg_dirs : Array[String] = []
+  let workspace_versions : Map[String, String] = Map([])
+  for entry in members {
+    let stripped = strip_trailing_slashes(entry)
+    let rel = if stripped.has_prefix("./") {
+      stripped[2:].to_owned()
+    } else {
+      stripped
+    }
+    if !rel.has_prefix("packages/") {
+      continue
+    }
+    workspace_pkg_dirs.push(rel)
+    let mod_path = rel + "/moon.mod"
+    if !@fs.exists(mod_path) {
+      continue
+    }
+    let mod_text = @fs.read_text(mod_path)
+    if is_private_manifest(mod_text) {
+      continue
+    }
+    match
+      (
+        extract_manifest_string_field(mod_text, "name"),
+        extract_manifest_string_field(mod_text, "version"),
+      ) {
+      (Some(name), Some(ver)) if name != "" && ver != "" =>
+        workspace_versions.set(name, ver)
+      _ => ()
+    }
+  }
+
+  let mut synced_packages = 0
+  if @fs.exists("packages") {
+    for dir_name in @fs.readdir("packages", sort=true) {
+      let rel = "packages/" + dir_name
+      let mod_path = rel + "/moon.mod"
+      let work_path = rel + "/moon.work"
+      if !@fs.exists(mod_path) ||
+        !@fs.exists(work_path) ||
+        workspace_pkg_dirs.contains(rel) {
+        continue
+      }
+      let mod_text = @fs.read_text(mod_path)
+      if is_private_manifest(mod_text) {
+        continue
+      }
+      let pkg_name = match extract_manifest_string_field(mod_text, "name") {
+        Some(n) if n != "" => n
+        _ => fail(mod_path + ": missing name field")
+      }
+      let pkg_version = match
+        extract_manifest_string_field(mod_text, "version") {
+        Some(v) if v != "" => v
+        _ => fail(mod_path + ": missing version field")
+      }
+      let (rewritten_imports, updated_deps) = rewrite_manifest_imports(
+        mod_text, workspace_versions,
+      )
+      if updated_deps.is_empty() {
+        continue
+      }
+      let mut final_mod = rewritten_imports
+      let mut version_note = pkg_version
+      if git_tag_exists(pkg_name + "@" + pkg_version) {
+        let next_ver = bump_patch_version(pkg_version)
+        final_mod = rewrite_manifest_version(final_mod, pkg_version, next_ver)
+        let changelog_path = rel + "/CHANGELOG.md"
+        if !@fs.exists(changelog_path) {
+          fail(changelog_path + ": missing CHANGELOG.md")
+        }
+        let updated_changelog = prepend_changelog_entry(
+          @fs.read_text(changelog_path),
+          next_ver,
+          updated_deps,
+        )
+        @fs.write_text(
+          changelog_path,
+          updated_changelog,
+          create_mode=@fs.CreateMode::CreateOrTruncate,
+        )
+        version_note = pkg_version + " -> " + next_ver
+      }
+      @fs.write_text(
+        mod_path,
+        final_mod,
+        create_mode=@fs.CreateMode::CreateOrTruncate,
+      )
+      synced_packages += 1
+      let deps_summary = updated_deps.join(", ")
+      println(
+        "Synced standalone package " +
+        rel +
+        " (" +
+        pkg_name +
+        " " +
+        version_note +
+        "): " +
+        deps_summary,
+      )
+    }
+  }
+
+  if synced_packages == 0 {
+    println("All standalone package manifests are already in sync.")
+  }
+}
