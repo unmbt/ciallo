@@ -294,9 +294,9 @@ fn[T] RouteNode::new() -> RouteNode[T] {
 
 ///|
 /// Radix/Trie 路由表（不透明类型，分段匹配完成后再对单段参数做 RFC 3986 解码以防 %2F 穿越）
-pub struct Router[T] {
-  priv root : RouteNode[T]
-  priv registered : Array[(@http.Method, String)]
+struct Router[T] {
+  root : RouteNode[T]
+  registered : Array[(@http.Method, String)]
 }
 
 ///|

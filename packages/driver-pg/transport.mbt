@@ -25,12 +25,12 @@ pub fn PgConnector::PgConnector(
 ///|
 /// Deterministic in-memory mock transport for unit testing PG Wire v3 handshakes,
 /// prepared statement caching, transactions, and cancellation propagation.
-pub struct MockPgTransport {
-  priv written : Array[Bytes]
-  priv responses : Array[Bytes]
-  priv mut responder : ((Bytes) -> Array[Bytes])?
-  priv mut read_idx : Int32
-  priv mut closed : Bool
+struct MockPgTransport {
+  written : Array[Bytes]
+  responses : Array[Bytes]
+  mut responder : ((Bytes) -> Array[Bytes])?
+  mut read_idx : Int32
+  mut closed : Bool
 }
 
 ///|

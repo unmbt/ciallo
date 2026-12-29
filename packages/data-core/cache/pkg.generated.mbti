@@ -10,9 +10,7 @@ import {
 // Errors
 
 // Types and methods
-pub struct WeightedCache[K, V] {
-  // private fields
-}
+type WeightedCache[K, V]
 pub fn[K : Eq + Hash, V] WeightedCache::WeightedCache(max_weight_bytes? : Int64, max_entry_bytes? : Int64, ttl_ms? : Int64, weight_of? : (V) -> Int64, now_ms? : () -> Int64) -> Self[K, V]
 pub fn[K, V] WeightedCache::clear(Self[K, V]) -> Unit
 pub fn[K : Eq + Hash, V] WeightedCache::from_config(WeightedCacheConfig, weight_of? : (V) -> Int64, now_ms? : () -> Int64) -> Self[K, V]

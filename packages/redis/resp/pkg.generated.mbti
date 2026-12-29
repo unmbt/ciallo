@@ -16,9 +16,7 @@ pub fn encode_value(RespValue) -> Bytes
 // Errors
 
 // Types and methods
-pub struct RespDecoder {
-  // private fields
-}
+type RespDecoder
 pub fn RespDecoder::RespDecoder() -> Self
 pub fn RespDecoder::feed(Self, BytesView) -> Unit
 pub fn RespDecoder::next_frame(Self) -> RespValue? raise @codec.DataError

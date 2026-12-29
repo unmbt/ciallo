@@ -2,7 +2,7 @@
 
 - **状态**：Accepted
 - **日期**：2026-12-18
-- **关联规划**：[`docs/next-plan.md`](../next-plan.md)（`v0.5` Round 4 Wave 2：`TASK-05`、`TASK-06`、`TASK-07`、`TASK-08`）
+- **关联规划**：[`docs/spec/roadmap-and-acceptance.md`](../spec/roadmap-and-acceptance.md)（`v0.5` Round 4 Wave 2：`TASK-05`、`TASK-06`、`TASK-07`、`TASK-08`）
 
 ## 1. 背景
 

@@ -30,10 +30,10 @@ pub fn OpenApiDocsOptions::OpenApiDocsOptions(
 /// (failing fast on duplicate `operationId` or invalid patterns without holding strong reference
 /// cycles in bundle closures), so `OpenApiDocsBundle` can be registered before or after business
 /// routes and `app.mount(...)` sub-apps without missing any operations or leaking cached documents.
-pub struct OpenApiDocsBundle {
-  priv options : OpenApiDocsOptions
-  priv name : String
-  priv seed : String?
+struct OpenApiDocsBundle {
+  options : OpenApiDocsOptions
+  name : String
+  seed : String?
 }
 
 ///|

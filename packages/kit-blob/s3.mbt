@@ -463,10 +463,10 @@ pub fn S3Config::S3Config(
 ///|
 /// Pure MoonBit S3-compatible `BlobStore` powered by AWS SigV4 (`unmbt/webstd/crypto`)
 /// and `@runtime.HttpClient` (`send_with_options`), working across Native, JS, and Wasm.
-pub struct S3BlobStore {
-  priv client : &@runtime.HttpClient
-  priv config : S3Config
-  priv clock : &@runtime.Clock
+struct S3BlobStore {
+  client : &@runtime.HttpClient
+  config : S3Config
+  clock : &@runtime.Clock
 }
 
 ///|

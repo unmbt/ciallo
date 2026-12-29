@@ -25,14 +25,14 @@ packages/
 │   ├── moon.mod                      # import { "unmbt/ciallo-data@0.5.0", "unmbt/ciallo@0.5.0" }（仅引用四目标纯子包 @ciallo/schema 的 Page/CursorPage）
 │   ├── exports.mbt                   # pub using 重导出 @ast + @dialect + @schema + @driver + @query
 │   ├── ast/                          # [四目标纯核] Col[Table, V] / Patch[T] / Expr / SelectAst / NullableTable
-│   ├── dialect/                      # [四目标纯核] v0.2 聚焦 Postgres + SQLite/D1 方言编译器（MySQL 独立孵化）
+│   ├── dialect/                      # [四目标纯核] Postgres + MySQL + SQLite/D1 三方言编译器
 │   ├── schema/                       # [四目标纯核] SqlValue / ToSqlValue / FromSqlValue / FromRow / JsonCol[T]
 │   ├── driver/                       # [三目标] SqlDriver / SqlTx / SqlExecutor / MemoryMockDriver / Virtual Package 接口
 │   └── query/                        # [三目标] 三轨执行器 / 闭包 Savepoint 事务 / Hook / SQLCommenter（复用 @ciallo/schema Page & CursorPage）
-├── driver-{pg,sqlite,d1}/            # [v0.2 · Tier 2 独立驱动桥接包] Native C-Stub (libpq/sqlite3) 或 JS D1/Serverless FFI；内置 Pool[Conn]
-├── migrate/                          # [v0.2] name = "unmbt/ciallo-migrate"（并集成进 ciallo-gen migrate CLI）
-│   ├── moon.mod                      # import { "unmbt/ciallo-data@0.5.0", "unmbt/ciallo-orm@0.5.0" }
-│   └── ...                           # Schema Diff (up.sql/down.sql) / _ciallo_migrations 校验和漂移检测 / Seed
+├── driver-{pg,mysql,sqlite,d1}/      # [v0.2/v0.5 · Tier 2 官方独立驱动包] 纯 MoonBit PG/MySQL Wire、Native sqlite3.c WAL C-Stub 与 Node/Bun/CF D1 桥接；内置 Pool[Conn]
+├── migrate/                          # [v0.2/v0.6] name = "unmbt/ciallo-migrate"（含原生实库 `ciallo-migrate` CLI：支持 `postgres://`、`mysql://` 与 `sqlite://`）
+│   ├── moon.mod                      # import { "unmbt/ciallo-data@...", "unmbt/ciallo-orm@...", "unmbt/ciallo-driver-{pg,mysql,sqlite}@..." }
+│   └── ...                           # Schema Diff (up.sql/down.sql) / _ciallo_migrations 校验和漂移检测 / PG & MySQL 咨询锁 / Seed / 实库 CLI
 ├── gen/                              # [v0.1 Web -> v0.2 扩展 ORM/Migrate] name = "unmbt/ciallo-gen"
 │   └── ...                           # 统一 moonx + rule/dev_build CLI（#ciallo.schema / DI / eden + #orm.* / #orm.sql / migrate）
 ├── redis/                            # [v0.2 · 纯独立客户端] name = "unmbt/ciallo-redis"
@@ -56,46 +56,9 @@ packages/
 ### 1.1 `moonset` 发版分组扩展（`.changeset/config.json`）
 
 ```json
-"linked": [
-  [
-    "unmbt/ciallo",
-    "unmbt/ciallo-actuator",
-    "unmbt/ciallo-blob",
-    "unmbt/ciallo-compress",
-    "unmbt/ciallo-config",
-    "unmbt/ciallo-data",
-    "unmbt/ciallo-driver-d1",
-    "unmbt/ciallo-driver-mysql",
-    "unmbt/ciallo-driver-pg",
-    "unmbt/ciallo-driver-sqlite",
-    "unmbt/ciallo-gen",
-    "unmbt/ciallo-id",
-    "unmbt/ciallo-js",
-    "unmbt/ciallo-log",
-    "unmbt/ciallo-mcp",
-    "unmbt/ciallo-migrate",
-    "unmbt/ciallo-native",
-    "unmbt/ciallo-orm",
-    "unmbt/ciallo-otel",
-    "unmbt/ciallo-problem",
-    "unmbt/ciallo-queue",
-    "unmbt/ciallo-queue-outbox",
-    "unmbt/ciallo-queue-redis",
-    "unmbt/ciallo-redis",
-    "unmbt/ciallo-redis-plugin",
-    "unmbt/ciallo-resilience",
-    "unmbt/ciallo-security",
-    "unmbt/ciallo-ssr",
-    "unmbt/ciallo-ssr-qjs",
-    "unmbt/ciallo-ssr-rabbita",
-    "unmbt/ciallo-static",
-    "unmbt/ciallo-testing",
-    "unmbt/ciallo-wasi",
-    "unmbt/webstd"
-  ]
-]
+"linked": []
 ```
-> Round 6 起全部 34 个公开包收敛为单个 `linked` 版本组（同步内部依赖，当前统一 `0.5.0`）；独立孵化模块 `unmbt/ciallo-mongo` 在正式毕业前独立维护版本线，不牵制主线数据套件发版。
+> 自 `v0.5.0` 完成全仓基线对齐后，`.changeset/config.json` 已将 `"linked"` 清空为 `[]`，全部 35 个根工作区公开包按真实 semver 独立演进（依赖更新由 `updateInternalDependencies: "patch"` 与 `moonset version` 自动按拓扑同步，避免单个边缘包修复引发 `unmbt/webstd`、`unmbt/ciallo-id` 等稳定底层包的版本号跳跃）；独立工作区公开包 `unmbt/ciallo-ssr-v8` 经 `scripts/sync-standalone-versions.mbtx` 同步依赖并独立发版；独立孵化模块 `unmbt/ciallo-mongo` 在正式毕业前独立维护版本线，不牵制主线数据套件发版。
 
 > **零污染原则**：`unmbt/webstd` 与 `unmbt/ciallo` 不引入任何数据模块；`unmbt/ciallo-redis` 亦不反向依赖 `unmbt/ciallo`（纯客户端可独立用于任意 CLI/脚本项目）；Web 集成经 `unmbt/ciallo-redis-plugin` 桥接。
 
@@ -1183,6 +1146,7 @@ declare pub fn MysqlDriver::with_connector(config : MysqlConfig, connector : Mys
 declare pub async fn MysqlDriver::acquire_advisory_lock(self : MysqlDriver, lock_id : Int64) -> (async () -> Unit) raise @codec.DataError
 declare pub impl @orm_driver.SqlDriver for MysqlDriver
 // --target js 同步提供零 npm 依赖动态 node:net/node:tls 纯 Wire 传输及可选 JsMysqlDriver (mysql2/Hyperdrive) 桥接
+// 原生实库 CLI `ciallo-migrate`（packages/migrate/cmd/ciallo-migrate）全面支持 `mysql://...` DSN（status/apply/down/verify/seed 及方言感知只读 --dry-run）
 
 // --- unmbt/ciallo-orm/query (re-exported by unmbt/ciallo-orm, ADR-022) ---
 // DataError 新增 ConstraintViolation / QueryRejected

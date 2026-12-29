@@ -241,9 +241,7 @@ pub fn McpServer::unregister_session(Self, Int32) -> Unit
 pub fn McpServer::unregister_subscription_closer(Self, Int32) -> Unit
 pub fn McpServer::unsubscribe_events(Self, Int32) -> Unit
 
-pub struct McpSessionState {
-  // private fields
-}
+type McpSessionState
 pub fn McpSessionState::McpSessionState(protocol_version? : String, min_log_level? : @protocol.McpLogLevel, notification_sink? : (@json.Json) -> Unit) -> Self
 pub fn McpSessionState::clear_notification_sink(Self) -> Unit
 pub fn McpSessionState::is_subscribed(Self, String) -> Bool

@@ -311,15 +311,15 @@ fn clone_tables(
 
 ///|
 /// 高保真内存 Mock 驱动：支持 FIFO 脚本、动态回调、SQL 审计记录以及事务/SAVEPOINT 快照回滚
-pub struct MemoryMockDriver {
-  priv dialect_kind : @dialect.DialectKind
-  priv recorded : Array[RecordedQuery]
-  priv tx_log : Array[String]
-  priv query_queue : Array[Array[@schema.SqlRow]]
-  priv exec_queue : Array[ExecResult]
-  priv mut query_handler : MockQueryHandler?
-  priv mut exec_handler : MockExecHandler?
-  priv mut tables : Map[String, Array[@schema.SqlRow]]
+struct MemoryMockDriver {
+  dialect_kind : @dialect.DialectKind
+  recorded : Array[RecordedQuery]
+  tx_log : Array[String]
+  query_queue : Array[Array[@schema.SqlRow]]
+  exec_queue : Array[ExecResult]
+  mut query_handler : MockQueryHandler?
+  mut exec_handler : MockExecHandler?
+  mut tables : Map[String, Array[@schema.SqlRow]]
 }
 
 ///|

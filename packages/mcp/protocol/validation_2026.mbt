@@ -539,9 +539,9 @@ fn scan_x_mcp_headers_full(input_schema : Json) -> XMcpHeaderScanResult {
 ///|
 /// Pre-scanned SEP-2243 `x-mcp-header` declarations cached once per tool at registration time.
 #derive(Debug, Eq)
-pub struct CompiledXMcpHeaders {
-  priv fault : String?
-  priv declarations : Array[XMcpHeaderDecl]
+struct CompiledXMcpHeaders {
+  fault : String?
+  declarations : Array[XMcpHeaderDecl]
 }
 
 ///|

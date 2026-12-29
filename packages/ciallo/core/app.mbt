@@ -1,48 +1,46 @@
 ///|
 /// ciallo 应用引擎（组装期可变 Builder，首次调用 App::fetch 或显式 App::freeze 后拍平冻结为只读结构，此后篡改抛 AppBuildError::AlreadyFrozen）
-pub struct App {
-  priv prefix : String
-  priv options : AppOptions
-  priv clock : &@runtime.Clock
-  priv mut frozen : Bool
-  priv mut validate_router : @router.Router[Unit]
-  priv mut compiled_router : @router.Router[CompiledRoutePlan]?
-  priv mut fallback_entry : RouteEntry?
-  priv mut fallback_allow_override : Bool
-  priv mut compiled_fallback : CompiledRoutePlan?
-  priv mut compiled_mounts : Array[CompiledMount]
-  priv mut frozen_map_hooks : Array[ResponseHook]
-  priv mut frozen_after_resp_hooks : Array[
-    async (Context, @http.Response) -> Unit,
-  ]
-  priv mut frozen_error_mappers : Array[ErrorMapper]
-  priv mut frozen_trace_listeners : Array[TraceListener]
-  priv mut has_any_trace_listeners : Bool
-  priv mut has_request_hooks : Bool
-  priv routes : Array[RouteEntry]
-  priv mounts : Array[MountEntry]
-  priv request_hooks : Array[ScopedEarlyHook]
-  priv parse_hooks : Array[ScopedHook[ContextHook]]
-  priv transform_hooks : Array[ScopedHook[ContextHook]]
-  priv before_handle_hooks : Array[ScopedHook[EarlyHook]]
-  priv around_hooks : Array[ScopedHook[AroundHook]]
-  priv after_handle_hooks : Array[ScopedHook[ResponseHook]]
-  priv map_response_hooks : Array[ScopedHook[ResponseHook]]
-  priv after_response_hooks : Array[
+struct App {
+  prefix : String
+  options : AppOptions
+  clock : &@runtime.Clock
+  mut frozen : Bool
+  mut validate_router : @router.Router[Unit]
+  mut compiled_router : @router.Router[CompiledRoutePlan]?
+  mut fallback_entry : RouteEntry?
+  mut fallback_allow_override : Bool
+  mut compiled_fallback : CompiledRoutePlan?
+  mut compiled_mounts : Array[CompiledMount]
+  mut frozen_map_hooks : Array[ResponseHook]
+  mut frozen_after_resp_hooks : Array[async (Context, @http.Response) -> Unit]
+  mut frozen_error_mappers : Array[ErrorMapper]
+  mut frozen_trace_listeners : Array[TraceListener]
+  mut has_any_trace_listeners : Bool
+  mut has_request_hooks : Bool
+  routes : Array[RouteEntry]
+  mounts : Array[MountEntry]
+  request_hooks : Array[ScopedEarlyHook]
+  parse_hooks : Array[ScopedHook[ContextHook]]
+  transform_hooks : Array[ScopedHook[ContextHook]]
+  before_handle_hooks : Array[ScopedHook[EarlyHook]]
+  around_hooks : Array[ScopedHook[AroundHook]]
+  after_handle_hooks : Array[ScopedHook[ResponseHook]]
+  map_response_hooks : Array[ScopedHook[ResponseHook]]
+  after_response_hooks : Array[
     ScopedHook[async (Context, @http.Response) -> Unit],
   ]
-  priv error_mappers : Array[ScopedHook[ErrorMapper]]
-  priv trace_listeners : Array[ScopedHook[TraceListener]]
-  priv providers : @runtime.ContextStore
-  priv lifecycles : Array[&@runtime.Lifecycle]
-  priv lifecycle_names : Map[String, Bool]
-  priv background_error_handlers : Array[(String, Error) -> Unit]
-  priv health_checks : Array[&@runtime.HealthCheck]
-  priv health_check_names : Map[String, Bool]
-  priv openapi_spec_configs : Array[(String, @openapi.OpenApiInfo)]
-  priv openapi_spec_cache : Map[String, Bytes]
-  priv openapi_html_cache : Map[String, Bytes]
-  priv seen_plugins : Map[String, Bool]
+  error_mappers : Array[ScopedHook[ErrorMapper]]
+  trace_listeners : Array[ScopedHook[TraceListener]]
+  providers : @runtime.ContextStore
+  lifecycles : Array[&@runtime.Lifecycle]
+  lifecycle_names : Map[String, Bool]
+  background_error_handlers : Array[(String, Error) -> Unit]
+  health_checks : Array[&@runtime.HealthCheck]
+  health_check_names : Map[String, Bool]
+  openapi_spec_configs : Array[(String, @openapi.OpenApiInfo)]
+  openapi_spec_cache : Map[String, Bytes]
+  openapi_html_cache : Map[String, Bytes]
+  seen_plugins : Map[String, Bool]
 }
 
 ///|

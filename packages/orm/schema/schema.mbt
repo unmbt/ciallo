@@ -220,9 +220,9 @@ pub impl[T : @json.FromJson] FromSqlValue for JsonCol[T] with fn from_sql_value(
 /// Read-only shared column-name-to-index map built once per SQL result set.
 /// All `SqlRow` instances from the same query share one `ColumnIndex` for O(1) lookups.
 #derive(Debug, Eq)
-pub struct ColumnIndex {
-  priv columns : Array[String]
-  priv index : Map[String, Int32]
+struct ColumnIndex {
+  columns : Array[String]
+  index : Map[String, Int32]
 }
 
 ///|

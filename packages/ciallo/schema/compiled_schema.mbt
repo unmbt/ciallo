@@ -50,9 +50,9 @@ priv enum CompiledNode {
 /// Precompiled, cycle-safe JSON Schema validator & normalizer.
 /// Resolves `SchemaRef` once and pre-builds immutable `Object` field lookup maps
 /// so validating large arrays or hot route payloads allocates zero intermediate maps.
-pub struct CompiledSchema {
-  priv source : SchemaNode
-  priv root : CompiledNode
+struct CompiledSchema {
+  source : SchemaNode
+  root : CompiledNode
 }
 
 ///|

@@ -37,20 +37,20 @@ priv enum MultipartState {
 ///|
 /// Zero-full-buffering incremental `multipart/form-data` reader operating directly over `ByteStream`.
 /// Maintains only a small rolling window (~64 KiB + boundary length) in memory regardless of total upload size.
-pub struct MultipartReader {
-  priv stream : ByteStream
-  priv delim : Bytes
-  priv limits : MultipartLimits
-  priv mut buf : Array[Byte]
-  priv mut pos : Int32
-  priv mut eof : Bool
-  priv mut state : MultipartState
-  priv mut part_count : Int32
-  priv mut active_part_id : Int32
-  priv mut active_part_done : Bool
-  priv mut active_part_bytes : Int64
-  priv mut active_part_started : Bool
-  priv mut upstream_cancelled : Bool
+struct MultipartReader {
+  stream : ByteStream
+  delim : Bytes
+  limits : MultipartLimits
+  mut buf : Array[Byte]
+  mut pos : Int32
+  mut eof : Bool
+  mut state : MultipartState
+  mut part_count : Int32
+  mut active_part_id : Int32
+  mut active_part_done : Bool
+  mut active_part_bytes : Int64
+  mut active_part_started : Bool
+  mut upstream_cancelled : Bool
 }
 
 ///|

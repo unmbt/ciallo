@@ -17,9 +17,7 @@ import {
 pub type D1Database
 pub fn[E] D1Database::from_env(E, key? : String) -> Self?
 
-pub struct D1Driver {
-  // private fields
-}
+type D1Driver
 pub fn D1Driver::D1Driver(D1Database, use_bigint_for_large_i64? : Bool) -> Self
 pub fn[E] D1Driver::from_env(E, key? : String, use_bigint_for_large_i64? : Bool) -> Self?
 pub impl @driver.SqlDriver for D1Driver

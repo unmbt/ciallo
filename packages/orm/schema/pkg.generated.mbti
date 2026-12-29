@@ -14,9 +14,7 @@ import {
 
 // Types and methods
 #derive(Eq, @debug.Debug)
-pub struct ColumnIndex {
-  // private fields
-}
+type ColumnIndex
 pub fn ColumnIndex::ColumnIndex(Array[String]) -> Self
 pub fn ColumnIndex::columns(Self) -> Array[String]
 pub fn ColumnIndex::index_of(Self, StringView) -> Int32?

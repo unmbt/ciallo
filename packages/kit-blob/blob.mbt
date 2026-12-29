@@ -405,10 +405,10 @@ pub async fn blob_error_mapper(
 
 ///|
 /// Cross-target in-memory `BlobStore` for unit and integration testing.
-pub struct MemoryBlobStore {
-  priv items : Map[String, (BlobObject, BlobMeta)]
-  priv max_bytes : Int64?
-  priv clock : &@runtime.Clock
+struct MemoryBlobStore {
+  items : Map[String, (BlobObject, BlobMeta)]
+  max_bytes : Int64?
+  clock : &@runtime.Clock
 }
 
 ///|
@@ -534,9 +534,9 @@ pub extend MemoryBlobStore with BlobStore::{
 /// Filesystem-backed `BlobStore` (Native `@fs` / JS `node:fs/promises`; unsupported on `wasm`).
 /// Stores payloads under `<root_dir>/data/<key>` and MIME metadata under `<root_dir>/meta/<key>.ct`
 /// to prevent sidecar filename collisions and enforces `realpath` + symlink containment checks.
-pub struct FsBlobStore {
-  priv root_dir : String
-  priv max_bytes : Int64?
+struct FsBlobStore {
+  root_dir : String
+  max_bytes : Int64?
 }
 
 ///|
@@ -621,10 +621,10 @@ pub extend FsBlobStore with BlobStore::{
 ///|
 /// Dual-mode `CapabilityBundle` supporting both singleton `&BlobStore` injection
 /// and per-request `EnvBuilder::bind(blob_store_key, store)` bindings (e.g. Cloudflare R2).
-pub struct BlobBundle {
-  priv name : String
-  priv seed : String?
-  priv store : &BlobStore?
+struct BlobBundle {
+  name : String
+  seed : String?
+  store : &BlobStore?
 }
 
 ///|

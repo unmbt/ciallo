@@ -42,6 +42,12 @@ fn decode_crockford(ch : UInt16) -> Int32? {
 }
 
 ///|
+/// 128-bit Universally Unique Lexicographically Sortable Identifier (48-bit ms timestamp + 80-bit random payload).
+///
+/// **Security warning**: Monotonic ULIDs generated via `UlidGenerator` increment the 80-bit random
+/// payload by `+1` for consecutive IDs within the same millisecond, making subsequent values
+/// predictable if one ID is observed. Do **NOT** use monotonic ULIDs as security tokens, session IDs,
+/// invite codes, password-reset links, or API keys — use a CSPRNG (e.g. `random_bytes` / `uuid_v4`) instead.
 #derive(Debug, Eq)
 pub struct Ulid {
   bytes : Bytes
@@ -137,6 +143,12 @@ pub fn Ulid::parse(input : StringView) -> Ulid raise IdError {
 
 ///|
 /// Monotonic ULID generator (lexicographically sortable 26-char Crockford Base32).
+///
+/// **Security warning**: Within the same millisecond (`ts <= last_ms`), `UlidGenerator::next()`
+/// increments the previous 80-bit random payload by `+1` to guarantee strict lexicographical
+/// monotonicity. Because IDs generated in the same millisecond are sequential and predictable,
+/// monotonic ULIDs **MUST NOT** be used as security/session/invite/reset tokens or secret capabilities;
+/// generate opaque secrets with a CSPRNG (`random_bytes`, `uuid_v4`, etc.) instead.
 pub struct UlidGenerator {
   now_ms : () -> Int64
   mut last_ms : Int64
@@ -163,6 +175,11 @@ fn UlidGenerator::next_u64(self : UlidGenerator) -> UInt64 {
 }
 
 ///|
+/// Generates the next monotonically increasing ULID.
+///
+/// **Security warning**: Calls within the same millisecond increment the random component by `+1`
+/// rather than drawing fresh entropy. Suitable for database primary keys and log/event ordering,
+/// **NOT** for security, invite, or session tokens (use CSPRNG instead).
 pub fn UlidGenerator::next(self : UlidGenerator) -> Ulid {
   let mut ts = (self.now_ms)()
   if ts <= self.last_ms {

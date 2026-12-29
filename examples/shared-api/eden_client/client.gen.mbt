@@ -11,9 +11,9 @@ pub(all) suberror EdenApiError {
 }
 
 ///|
-pub struct EdenStream[T] {
-  priv next_fn : async () -> T? raise EdenApiError
-  priv cancel_fn : (String) -> Unit
+struct EdenStream[T] {
+  next_fn : async () -> T? raise EdenApiError
+  cancel_fn : (String) -> Unit
 }
 
 ///|

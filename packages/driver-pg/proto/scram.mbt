@@ -30,11 +30,11 @@ fn sasl_escape_username(user : StringView) -> String {
 
 ///|
 /// Client-side SCRAM-SHA-256 authentication state machine.
-pub struct ScramClient {
-  priv password : String
-  priv client_nonce : String
-  priv client_first_bare : String
-  priv mut server_signature : Bytes?
+struct ScramClient {
+  password : String
+  client_nonce : String
+  client_first_bare : String
+  mut server_signature : Bytes?
 }
 
 ///|

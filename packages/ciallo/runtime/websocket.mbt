@@ -13,8 +13,8 @@ pub type WsUpgradeCallback = async (&WsPeer) -> Unit
 
 ///|
 /// Per-request upgrade handoff slot populated by `App::ws` after all pipeline guards succeed.
-pub struct WsUpgradeSlot {
-  priv mut callback : WsUpgradeCallback?
+struct WsUpgradeSlot {
+  mut callback : WsUpgradeCallback?
 }
 
 ///|

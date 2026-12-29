@@ -151,7 +151,7 @@ test "eden_mbt generates strong DTOs for allOf, untagged oneOf/anyOf, and multip
   )
   assert_true(mbt.contains("body=@http.Body::Text(body.encode_urlencoded())"))
   // Non-streaming spec must NOT emit unconstructed EdenStream[T] (--deny-warn clean)
-  assert_false(mbt.contains("pub struct EdenStream[T]"))
+  assert_false(mbt.contains("struct EdenStream[T]"))
 
   // Catch-all Json variant in untagged oneOf must be decoded LAST (after concrete StringVal)
   let union_order_spec : Json = {

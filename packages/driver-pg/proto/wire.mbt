@@ -566,9 +566,9 @@ pub fn decode_backend_message(
 
 ///|
 /// Stateful streaming PG backend message decoder using a cursor buffer to avoid O(N^2) copies.
-pub struct PgDecoder {
-  priv buf : Array[Byte]
-  priv mut head : Int32
+struct PgDecoder {
+  buf : Array[Byte]
+  mut head : Int32
 }
 
 ///|

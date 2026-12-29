@@ -85,9 +85,7 @@ pub(all) struct CursorKeySpec {
 }
 pub fn CursorKeySpec::CursorKeySpec(column~ : String, dir? : @ast.SortDir) -> Self
 
-pub struct Db {
-  // private fields
-}
+type Db
 pub fn Db::Db(&@driver.SqlDriver, hooks? : Array[&QueryHook], telemetry? : @telemetry.TelemetryConfig, default_ctx? : QueryContext) -> Self
 pub fn Db::default_context(Self) -> QueryContext
 #callsite(autofill(loc))
@@ -137,9 +135,7 @@ pub fn Db::without_audit(Self) -> Self
 pub fn Db::without_hooks(Self) -> Self
 pub impl @driver.SqlExecutor for Db
 
-pub struct DbTx {
-  // private fields
-}
+type DbTx
 #callsite(autofill(loc))
 pub async fn DbTx::delete(Self, @ast.DeleteAst, ctx? : QueryContext, loc~ : SourceLoc) -> @driver.ExecResult raise @codec.DataError
 #callsite(autofill(loc))
@@ -200,9 +196,7 @@ pub(all) struct QueryContext {
 }
 pub fn QueryContext::QueryContext(traceparent? : String, tenant_id? : String, actor_id? : String, route? : String, now_micros? : Int64, now_ms? : Int64, skip_soft_delete? : Bool, skip_tenant? : Bool, skip_audit? : Bool) -> Self
 
-pub struct SelectBuilder1[A] {
-  // private fields
-}
+type SelectBuilder1[A]
 #callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor, A : @unmbt/ciallo-orm/schema.FromSqlValue] SelectBuilder1::all(Self[A], E, loc~ : SourceLoc) -> Array[A] raise @codec.DataError
 pub fn[A, T] SelectBuilder1::from(Self[A], @ast.TableRef[T]) -> Self[A]
@@ -211,9 +205,7 @@ pub fn[A] SelectBuilder1::offset(Self[A], Int32) -> Self[A]
 pub fn[A] SelectBuilder1::order_by(Self[A], @ast.OrderBy) -> Self[A]
 pub fn[A] SelectBuilder1::where_(Self[A], @ast.Expr) -> Self[A]
 
-pub struct SelectBuilder2[A, B] {
-  // private fields
-}
+type SelectBuilder2[A, B]
 #callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor, A : @unmbt/ciallo-orm/schema.FromSqlValue, B : @unmbt/ciallo-orm/schema.FromSqlValue] SelectBuilder2::all(Self[A, B], E, loc~ : SourceLoc) -> Array[(A, B)] raise @codec.DataError
 pub fn[A, B, T] SelectBuilder2::from(Self[A, B], @ast.TableRef[T]) -> Self[A, B]
@@ -223,9 +215,7 @@ pub fn[A, B] SelectBuilder2::limit(Self[A, B], Int32) -> Self[A, B]
 pub fn[A, B] SelectBuilder2::order_by(Self[A, B], @ast.OrderBy) -> Self[A, B]
 pub fn[A, B] SelectBuilder2::where_(Self[A, B], @ast.Expr) -> Self[A, B]
 
-pub struct SelectBuilder3[A, B, C] {
-  // private fields
-}
+type SelectBuilder3[A, B, C]
 #callsite(autofill(loc))
 pub async fn[E : @driver.SqlExecutor, A : @unmbt/ciallo-orm/schema.FromSqlValue, B : @unmbt/ciallo-orm/schema.FromSqlValue, C : @unmbt/ciallo-orm/schema.FromSqlValue] SelectBuilder3::all(Self[A, B, C], E, loc~ : SourceLoc) -> Array[(A, B, C)] raise @codec.DataError
 pub fn[A, B, C, T] SelectBuilder3::from(Self[A, B, C], @ast.TableRef[T]) -> Self[A, B, C]

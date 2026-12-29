@@ -92,7 +92,7 @@ pub fn generate_eden_mbt(openapi_json : Json) -> String raise GenError {
   )
   if uses_sse || uses_ndjson {
     header_sb.write_string(
-      "///|\npub struct EdenStream[T] {\n  priv next_fn : async () -> T? raise EdenApiError\n  priv cancel_fn : (String) -> Unit\n}\n\n",
+      "///|\nstruct EdenStream[T] {\n  next_fn : async () -> T? raise EdenApiError\n  cancel_fn : (String) -> Unit\n}\n\n",
     )
     header_sb.write_string(
       "///|\npub async fn[T] EdenStream::next(self : EdenStream[T]) -> T? raise EdenApiError {\n  (self.next_fn)()\n}\n\n",

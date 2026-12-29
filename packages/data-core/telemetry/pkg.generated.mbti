@@ -25,9 +25,7 @@ pub(all) struct QuerySpan {
   traceparent : String?
 }
 
-pub struct SingleFlight[V] {
-  // private fields
-}
+type SingleFlight[V]
 pub fn[V] SingleFlight::SingleFlight() -> Self[V]
 pub async fn[V] SingleFlight::do_once(Self[V], StringView, async () -> V) -> V
 pub fn[V] SingleFlight::in_flight_count(Self[V]) -> Int32

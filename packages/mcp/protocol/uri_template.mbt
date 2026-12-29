@@ -13,10 +13,10 @@ priv enum UriTemplatePart {
 ///|
 /// Pure MoonBit RFC 6570 URI Template engine (zero regex, ReDoS-safe).
 /// Supports operators `""`, `+`, `#`, `.`, `/`, `;`, `?`, `&` and explode modifier `*`.
-pub struct UriTemplate {
-  priv raw : String
-  priv parts : Array[UriTemplatePart]
-  priv names : Array[String]
+struct UriTemplate {
+  raw : String
+  parts : Array[UriTemplatePart]
+  names : Array[String]
 }
 
 ///|

@@ -594,8 +594,8 @@ async fn run_js_mysql2(
 
 ///|
 /// JavaScript `SqlDriver` bridge for npm `mysql2/promise` Pool/Connection or Cloudflare Hyperdrive.
-pub struct JsMysqlDriver {
-  priv client : JsMysqlClient
+struct JsMysqlDriver {
+  client : JsMysqlClient
 }
 
 ///|

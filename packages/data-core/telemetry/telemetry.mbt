@@ -272,8 +272,8 @@ priv struct Flight[V] {
 
 ///|
 /// 无锁协作式请求合并器（防缓存击穿与并发回源放大；Leader 取消时自动唤醒并晋升存活 Follower 接管重试）
-pub struct SingleFlight[V] {
-  priv inflight : Map[String, Flight[V]]
+struct SingleFlight[V] {
+  inflight : Map[String, Flight[V]]
 }
 
 ///|

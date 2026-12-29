@@ -343,12 +343,12 @@ pub let default_max_assembled_packet_bytes : Int32 = 64 * 1024 * 1024
 
 ///|
 /// Streaming MySQL wire packet decoder supporting fragmented reads and >16MiB multi-packet reassembly.
-pub struct MysqlPacketDecoder {
-  priv mut buf : Bytes
-  priv mut read_pos : Int32
-  priv assembled : Buffer
-  priv mut assembling : Bool
-  priv max_assembled_bytes : Int32
+struct MysqlPacketDecoder {
+  mut buf : Bytes
+  mut read_pos : Int32
+  assembled : Buffer
+  mut assembling : Bool
+  max_assembled_bytes : Int32
 }
 
 ///|

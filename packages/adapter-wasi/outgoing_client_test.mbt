@@ -471,3 +471,126 @@ async test "WasiHttpClient maps WASI timeout error-code to RuntimeError::Timeout
   assert_true(cancel_mock.dropped_in_body)
   assert_false(cancel_mock.finished_in_body)
 }
+
+///|
+async test "WasiHttpClient send_with_options and send_no_redirect honor timeouts, decompress, buffering, and max_response_bytes" {
+  // 1. Buffered send_with_options overrides timeouts and adds accept-encoding: identity when decompress=false
+  let mock1 = MockWasiOutgoingHost::new(
+    status=200,
+    response_chunks=[b"abc", b"def"],
+    pending_polls=0,
+  )
+  let client1 = @ciallo_wasi.WasiHttpClient::WasiHttpClient(
+    host=mock1,
+    connect_timeout_ms=5000,
+    first_byte_timeout_ms=5000,
+    between_bytes_timeout_ms=5000,
+  )
+  let resp1 = @runtime.HttpClient::send_with_options(
+    client1,
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="https://opts.example.com/data",
+    ),
+    @runtime.HttpSendOptions::HttpSendOptions(
+      stream_response=false,
+      total_timeout_ms=1200,
+      idle_read_timeout_ms=300,
+      max_response_bytes=16L,
+      decompress=false,
+    ),
+  )
+  assert_eq(resp1.status, 200)
+  assert_eq(mock1.captured_connect_ns, Some(1_200_000_000L))
+  assert_eq(mock1.captured_first_byte_ns, Some(1_200_000_000L))
+  assert_eq(mock1.captured_between_bytes_ns, Some(300_000_000L))
+  match mock1.captured_headers {
+    Some(h) => assert_eq(h.get_all("accept-encoding"), [b"identity"])
+    None => fail("expected captured headers")
+  }
+  // Buffered eagerly into Body::Bytes and finished WASI body handles
+  assert_true(resp1.body is @http.Body::Bytes(_))
+  assert_eq(resp1.body.read_all_text(), "abcdef")
+  assert_true(mock1.finished_in_body)
+
+  // 2. Buffered max_response_bytes raises RuntimeError::IoFailure and cleans up handles
+  let mock2 = MockWasiOutgoingHost::new(
+    status=200,
+    response_chunks=[b"1234", b"5678"],
+    pending_polls=0,
+  )
+  let client2 = @ciallo_wasi.WasiHttpClient::WasiHttpClient(host=mock2)
+  let hit_buf_limit = try {
+    ignore(
+      @runtime.HttpClient::send_with_options(
+        client2,
+        @http.Request::Request(
+          meth=@http.Method::Get,
+          url="https://opts.example.com/big",
+        ),
+        @runtime.HttpSendOptions::HttpSendOptions(
+          stream_response=false,
+          max_response_bytes=5L,
+        ),
+      ),
+    )
+    false
+  } catch {
+    @runtime.RuntimeError::IoFailure(msg) => msg.contains("max_response_bytes")
+    _ => false
+  }
+  assert_true(hit_buf_limit)
+  assert_true(mock2.dropped_in_stream)
+  assert_true(mock2.dropped_in_body)
+
+  // 3. Streaming max_response_bytes raises StreamError::PayloadTooLarge on read
+  let mock3 = MockWasiOutgoingHost::new(
+    status=200,
+    response_chunks=[b"1234", b"5678"],
+    pending_polls=0,
+  )
+  let client3 = @ciallo_wasi.WasiHttpClient::WasiHttpClient(host=mock3)
+  let resp3 = @runtime.HttpClient::send_with_options(
+    client3,
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="https://opts.example.com/big-stream",
+    ),
+    @runtime.HttpSendOptions::HttpSendOptions(
+      stream_response=true,
+      max_response_bytes=5L,
+    ),
+  )
+  let hit_stream_limit = try {
+    ignore(resp3.body.read_all_bytes())
+    false
+  } catch {
+    @http.StreamError::PayloadTooLarge(5L) => true
+    _ => false
+  }
+  assert_true(hit_stream_limit)
+  assert_true(mock3.dropped_in_stream)
+  assert_true(mock3.dropped_in_body)
+
+  // 4. send_no_redirect returns 302 response directly
+  let redir_hdrs = @ciallo_wasi.WasiFields::WasiFields()
+  redir_hdrs.append_str("location", "https://opts.example.com/next")
+  let mock4 = MockWasiOutgoingHost::new(
+    status=302,
+    response_headers=redir_hdrs,
+    pending_polls=0,
+  )
+  let client4 = @ciallo_wasi.WasiHttpClient::WasiHttpClient(host=mock4)
+  let resp4 = @runtime.HttpClient::send_no_redirect(
+    client4,
+    @http.Request::Request(
+      meth=@http.Method::Get,
+      url="https://opts.example.com/old",
+    ),
+  )
+  assert_eq(resp4.status, 302)
+  assert_eq(
+    resp4.headers.get("location"),
+    Some("https://opts.example.com/next"),
+  )
+}

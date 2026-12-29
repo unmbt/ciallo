@@ -207,9 +207,7 @@ pub fn CallToolResult::to_json(Self) -> @json.Json
 pub fn CallToolResult::to_json_for_era(Self, is_modern~ : Bool, output_schema? : @json.Json) -> @json.Json
 
 #derive(Eq, @debug.Debug)
-pub struct CompiledXMcpHeaders {
-  // private fields
-}
+type CompiledXMcpHeaders
 pub fn CompiledXMcpHeaders::fault(Self) -> String?
 pub fn CompiledXMcpHeaders::header_count(Self) -> Int32
 pub fn CompiledXMcpHeaders::is_empty(Self) -> Bool
@@ -545,9 +543,7 @@ pub(all) struct ReadResourceResult {
 pub fn ReadResourceResult::ReadResourceResult(Array[ResourceContents], meta? : Map[String, @json.Json]) -> Self
 pub fn ReadResourceResult::to_json(Self) -> @json.Json
 
-pub struct RequestStateCodec {
-  // private fields
-}
+type RequestStateCodec
 pub fn RequestStateCodec::RequestStateCodec(key~ : Bytes, ttl_seconds? : Int64, has_bind? : Bool) -> Self raise RequestStateError
 pub fn RequestStateCodec::from_secret(secret~ : String, ttl_seconds? : Int64, has_bind? : Bool) -> Self raise RequestStateError
 pub fn RequestStateCodec::mint(Self, @json.Json, now_seconds~ : Int64, bind_value? : String) -> String raise RequestStateError
@@ -603,9 +599,7 @@ pub(all) struct ToolAnnotations {
 pub fn ToolAnnotations::ToolAnnotations(title? : String, read_only_hint? : Bool, destructive_hint? : Bool, idempotent_hint? : Bool, open_world_hint? : Bool) -> Self
 pub fn ToolAnnotations::to_json(Self) -> @json.Json
 
-pub struct UriTemplate {
-  // private fields
-}
+type UriTemplate
 pub fn UriTemplate::expand(Self, Map[String, String]) -> String
 pub fn UriTemplate::is_template(String) -> Bool
 pub fn UriTemplate::match_uri(Self, String) -> Map[String, String]?

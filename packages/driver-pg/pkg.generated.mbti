@@ -60,9 +60,7 @@ pub let pg_max_bind_params : Int32
 // Errors
 
 // Types and methods
-pub struct MockPgTransport {
-  // private fields
-}
+type MockPgTransport
 pub fn MockPgTransport::MockPgTransport(responses? : Array[Bytes], responder? : (Bytes) -> Array[Bytes]) -> Self
 pub fn MockPgTransport::is_closed(Self) -> Bool
 pub fn MockPgTransport::push_response(Self, Bytes) -> Unit
@@ -87,9 +85,7 @@ pub(all) struct PgConfig {
 pub fn PgConfig::PgConfig(host? : String, port? : Int32, user? : String, password? : String, database? : String, ssl_mode? : SslMode, connect_timeout_ms? : Int32, cancel_timeout_ms? : Int32, statement_cache_size? : Int32, pool? : @pool.PoolConfig, application_name? : String) -> Self
 pub fn PgConfig::from_url(StringView) -> Self raise @codec.DataError
 
-pub struct PgConnection {
-  // private fields
-}
+type PgConnection
 pub fn PgConnection::backend_key(Self) -> (Int32, Int32)
 pub fn PgConnection::cached_statement_count(Self) -> Int32
 pub async fn PgConnection::close(Self) -> Unit
@@ -103,9 +99,7 @@ pub struct PgConnector {
 }
 pub fn PgConnector::PgConnector(open~ : async (PgConfig) -> &PgTransport raise @codec.DataError, cancel? : async (PgConfig, Int32, Int32) -> Unit) -> Self
 
-pub struct PgDriver {
-  // private fields
-}
+type PgDriver
 pub fn PgDriver::PgDriver(PgConfig) -> Self
 pub async fn PgDriver::close(Self) -> Unit
 pub fn PgDriver::from_url(StringView) -> Self raise @codec.DataError

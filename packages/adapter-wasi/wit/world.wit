@@ -1,4 +1,4 @@
-package unmbt:ciallo-wasi@0.3.0;
+package unmbt:ciallo-wasi@0.5.0;
 
 world ciallo-proxy {
   import wasi:clocks/wall-clock@0.2.0;

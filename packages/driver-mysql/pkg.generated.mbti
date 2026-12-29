@@ -39,9 +39,7 @@ pub fn sha1(BytesView) -> Bytes
 // Errors
 
 // Types and methods
-pub struct MockMysqlTransport {
-  // private fields
-}
+type MockMysqlTransport
 pub fn MockMysqlTransport::MockMysqlTransport(responses? : Array[Bytes], responder? : (Bytes) -> Array[Bytes]) -> Self
 pub fn MockMysqlTransport::is_closed(Self) -> Bool
 pub fn MockMysqlTransport::push_response(Self, Bytes) -> Unit
@@ -66,9 +64,7 @@ pub(all) struct MysqlConfig {
 pub fn MysqlConfig::MysqlConfig(host? : String, port? : Int32, user? : String, password? : String, database? : String, charset? : String, timezone? : String, ssl_mode? : SslMode, connect_timeout_ms? : Int32, statement_cache_size? : Int32, pool? : @pool.PoolConfig) -> Self
 pub fn MysqlConfig::from_url(StringView) -> Self raise @codec.DataError
 
-pub struct MysqlConnection {
-  // private fields
-}
+type MysqlConnection
 pub async fn MysqlConnection::close(Self) -> Unit noraise
 pub fn MysqlConnection::connection_id(Self) -> UInt32
 pub async fn MysqlConnection::exec_sql(Self, String, Array[@schema.SqlValue]) -> (Array[@schema.SqlRow], @driver.ExecResult) raise @codec.DataError
@@ -83,9 +79,7 @@ pub struct MysqlConnector {
 }
 pub fn MysqlConnector::MysqlConnector(open~ : async (MysqlConfig) -> &MysqlTransport raise @codec.DataError) -> Self
 
-pub struct MysqlDriver {
-  // private fields
-}
+type MysqlDriver
 pub fn MysqlDriver::MysqlDriver(MysqlConfig) -> Self
 pub async fn MysqlDriver::acquire_advisory_lock(Self, Int64) -> (async () -> Unit) raise @codec.DataError
 pub async fn MysqlDriver::begin_tx(Self) -> &@driver.SqlTx raise @codec.DataError

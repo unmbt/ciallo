@@ -97,10 +97,10 @@ extern "js" fn js_make_ws_upgrade_response(
 ///|
 /// Async `@runtime.WsPeer` adapter wrapping any JS WebSocket object (Cloudflare `WebSocketPair`,
 /// Bun `ServerWebSocket`, or Node.js RFC 6455 upgrade socket wrapper).
-pub struct JsWsPeer {
-  priv ws : JsWebSocket
-  priv inbox : @aqueue.Queue[@http.WsMessage?]
-  priv mut closed : Bool
+struct JsWsPeer {
+  ws : JsWebSocket
+  inbox : @aqueue.Queue[@http.WsMessage?]
+  mut closed : Bool
 }
 
 ///|

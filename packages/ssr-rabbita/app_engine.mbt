@@ -14,15 +14,15 @@
 /// `X-Forwarded-Proto` headers cannot cause SSRF (via `create_resource` relative HTTP
 /// requests) or poison shared SWR/Prerender caches. If opting into `trust_host=true`,
 /// always supply an explicit `allowed_hosts` allowlist.
-pub struct RabbitaAppEngine {
-  priv factory : async (@http.Request, @ssr.SsrRenderContext) -> @rabbita.App raise Error
-  priv head : Array[@html.Html]
-  priv timeout_ms : Int32
-  priv default_origin : String
-  priv trust_host : Bool
-  priv allowed_hosts : Array[String]
-  priv trust_proxy : Bool
-  priv inject_warren_client : Bool
+struct RabbitaAppEngine {
+  factory : async (@http.Request, @ssr.SsrRenderContext) -> @rabbita.App raise Error
+  head : Array[@html.Html]
+  timeout_ms : Int32
+  default_origin : String
+  trust_host : Bool
+  allowed_hosts : Array[String]
+  trust_proxy : Bool
+  inject_warren_client : Bool
 }
 
 ///|

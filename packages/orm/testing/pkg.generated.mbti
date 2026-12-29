@@ -19,9 +19,7 @@ pub async fn[R] with_rollback_tx(@query.Db, loc~ : SourceLoc, async (@query.DbTx
 // Errors
 
 // Types and methods
-pub struct D1GuardDriver {
-  // private fields
-}
+type D1GuardDriver
 pub fn D1GuardDriver::D1GuardDriver(&@driver.SqlDriver) -> Self
 pub impl @driver.SqlDriver for D1GuardDriver
 

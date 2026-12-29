@@ -25,17 +25,13 @@ pub fn upstash_transport(url~ : String, token~ : String, http_client~ : &@runtim
 // Errors
 
 // Types and methods
-pub struct RedisDistributedLock {
-  // private fields
-}
+type RedisDistributedLock
 pub fn RedisDistributedLock::RedisDistributedLock(@client.RedisClient, key_prefix? : String) -> Self
 pub fn RedisDistributedLock::from_lock(@client.RedisLock) -> Self
 pub async fn RedisDistributedLock::try_acquire(Self, key~ : StringView, ttl_ms~ : Int64) -> &@runtime.DistributedLockLease? raise @runtime.RuntimeError
 pub impl @runtime.DistributedLock for RedisDistributedLock
 
-pub struct RedisDistributedLockLease {
-  // private fields
-}
+type RedisDistributedLockLease
 pub async fn RedisDistributedLockLease::extend_ttl(Self, ttl_ms~ : Int64) -> Bool raise @runtime.RuntimeError
 pub fn RedisDistributedLockLease::is_released(Self) -> Bool
 pub fn RedisDistributedLockLease::key(Self) -> String
@@ -43,9 +39,7 @@ pub fn RedisDistributedLockLease::owner_token(Self) -> String
 pub async fn RedisDistributedLockLease::release(Self) -> Bool raise @runtime.RuntimeError
 pub impl @runtime.DistributedLockLease for RedisDistributedLockLease
 
-pub struct RedisHealthCheck {
-  // private fields
-}
+type RedisHealthCheck
 pub fn RedisHealthCheck::RedisHealthCheck(@client.RedisClient, name? : String) -> Self
 pub impl @runtime.HealthCheck for RedisHealthCheck
 

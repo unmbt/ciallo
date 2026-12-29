@@ -360,15 +360,15 @@ priv struct PooledHttpConn {
 ///|
 /// Native HTTP/HTTPS outbound client implementing `@runtime.HttpClient` with
 /// per-origin HTTP/1.1 Keep-Alive connection pooling.
-pub struct NativeHttpClient {
-  priv timeout_ms : Int32
-  priv follow_redirects : Bool
-  priv max_response_bytes : Int64
-  priv max_redirects : Int32
-  priv max_idle_per_origin : Int32
-  priv idle_timeout_ms : Int64
-  priv pool : Map[String, Array[PooledHttpConn]]
-  priv mut closed : Bool
+struct NativeHttpClient {
+  timeout_ms : Int32
+  follow_redirects : Bool
+  max_response_bytes : Int64
+  max_redirects : Int32
+  max_idle_per_origin : Int32
+  idle_timeout_ms : Int64
+  pool : Map[String, Array[PooledHttpConn]]
+  mut closed : Bool
 }
 
 ///|

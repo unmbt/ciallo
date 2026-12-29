@@ -320,11 +320,11 @@ async fn read_js_reader_chunk_with_timeout(
 
 ///|
 /// JavaScript / Edge outbound HTTP client implementing `@runtime.HttpClient`.
-pub struct FetchHttpClient {
-  priv timeout_ms : Int32
-  priv follow_redirects : Bool
-  priv max_redirects : Int32
-  priv max_response_bytes : Int64
+struct FetchHttpClient {
+  timeout_ms : Int32
+  follow_redirects : Bool
+  max_redirects : Int32
+  max_response_bytes : Int64
 }
 
 ///|

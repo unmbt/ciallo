@@ -132,9 +132,7 @@ pub(all) struct FieldDesc {
   format_code : Int32
 }
 
-pub struct PgDecoder {
-  // private fields
-}
+type PgDecoder
 pub fn PgDecoder::PgDecoder() -> Self
 pub fn PgDecoder::feed(Self, BytesView) -> Unit
 pub fn PgDecoder::next_message(Self) -> BackendMessage? raise @codec.DataError
@@ -149,9 +147,7 @@ pub(all) struct PgErrorFields {
   table : String?
 }
 
-pub struct ScramClient {
-  // private fields
-}
+type ScramClient
 pub fn ScramClient::ScramClient(user~ : String, password~ : String, client_nonce~ : String) -> Self
 pub fn ScramClient::client_first_message(Self) -> Bytes
 pub fn ScramClient::process_server_first(Self, BytesView) -> Bytes raise @codec.DataError

@@ -75,13 +75,13 @@ fn json_to_resp_value(j : Json) -> @resp.RespValue {
 
 ///|
 /// Upstash REST `/pipeline` implementation of `RedisTransport`.
-pub struct UpstashHttpTransport {
-  priv pipeline_url : String
-  priv auth_header : String
-  priv post : HttpPostFn
-  priv replies : Array[@resp.RespValue]
-  priv mut read_idx : Int32
-  priv mut closed : Bool
+struct UpstashHttpTransport {
+  pipeline_url : String
+  auth_header : String
+  post : HttpPostFn
+  replies : Array[@resp.RespValue]
+  mut read_idx : Int32
+  mut closed : Bool
 }
 
 ///|

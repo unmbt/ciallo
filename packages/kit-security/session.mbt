@@ -156,11 +156,11 @@ fn generate_session_id(nonce_gen : (() -> Bytes)?) -> String {
 /// Maintains a stable internal `_sid` identifier across normal `set()` updates so CSRF tokens
 /// bound to the session do not break when AEAD cookie ciphertexts rotate; call `regenerate()`
 /// on login / privilege changes to rotate `_sid` and defeat session fixation.
-pub struct Session {
-  priv data : Map[String, Json]
-  priv mut dirty : Bool
-  priv mut destroyed : Bool
-  priv id_gen : (() -> Bytes)?
+struct Session {
+  data : Map[String, Json]
+  mut dirty : Bool
+  mut destroyed : Bool
+  id_gen : (() -> Bytes)?
 }
 
 ///|

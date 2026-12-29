@@ -10,8 +10,8 @@ pub(all) suberror HeaderError {
 ///|
 /// 大小写不敏感的多值 HTTP 头集合（保留同键多值顺序）
 #derive(Debug, Eq)
-pub struct Headers {
-  priv entries : Array[(String, String)]
+struct Headers {
+  entries : Array[(String, String)]
 }
 
 ///|

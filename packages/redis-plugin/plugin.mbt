@@ -315,9 +315,9 @@ pub fn redis_eval_lua(
 
 ///|
 /// Built-in readiness `HealthCheck` executing `PING` against a `@redis_client.RedisClient`.
-pub struct RedisHealthCheck {
-  priv name : String
-  priv client : @redis_client.RedisClient
+struct RedisHealthCheck {
+  name : String
+  client : @redis_client.RedisClient
 }
 
 ///|

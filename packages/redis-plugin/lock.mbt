@@ -8,8 +8,8 @@ pub let distributed_lock_key : @runtime.ContextKey[&@runtime.DistributedLock] = 
 ///|
 /// Adapter bridging `@redis_client.RedisLock` to the unified `@runtime.DistributedLock`
 /// contract (ADR-027) while keeping `unmbt/ciallo-redis` free of `unmbt/ciallo` dependencies.
-pub struct RedisDistributedLock {
-  priv inner : @redis_client.RedisLock
+struct RedisDistributedLock {
+  inner : @redis_client.RedisLock
 }
 
 ///|
@@ -29,8 +29,8 @@ pub fn RedisDistributedLock::from_lock(
 
 ///|
 /// Adapter bridging `@redis_client.RedisLockLease` to `@runtime.DistributedLockLease`.
-pub struct RedisDistributedLockLease {
-  priv inner : @redis_client.RedisLockLease
+struct RedisDistributedLockLease {
+  inner : @redis_client.RedisLockLease
 }
 
 ///|

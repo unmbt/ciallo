@@ -43,9 +43,7 @@ pub async fn EdenClient::get_openapi(Self, headers? : Array[(String, String)]) -
 pub async fn EdenClient::patch_todo(Self, id~ : String, body~ : PatchTodoReq, headers? : Array[(String, String)]) -> TodoOut raise EdenApiError
 pub async fn EdenClient::stream_tokens(Self, headers? : Array[(String, String)]) -> EdenStream[StreamToken] raise EdenApiError
 
-pub struct EdenStream[T] {
-  // private fields
-}
+type EdenStream[T]
 pub fn[T] EdenStream::close(Self[T]) -> Unit
 pub async fn[T] EdenStream::next(Self[T]) -> T? raise EdenApiError
 

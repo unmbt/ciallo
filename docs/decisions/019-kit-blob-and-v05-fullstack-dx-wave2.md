@@ -2,7 +2,7 @@
 
 - **状态**：Accepted
 - **日期**：2026-12-10
-- **关联规划**：原 `docs/v05-fullstack-dx-plan.md`（`TASK-07`..`TASK-10`，已完成并清理；现行计划见 [`docs/next-plan.md`](../next-plan.md)）
+- **关联规划**：原 `docs/v05-fullstack-dx-plan.md`（`TASK-07`..`TASK-10`，已完成并归档至 [`docs/spec/roadmap-and-acceptance.md`](../spec/roadmap-and-acceptance.md)）
 
 ## 1. 背景
 

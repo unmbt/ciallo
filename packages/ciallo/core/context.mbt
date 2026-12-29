@@ -67,19 +67,19 @@ fn ColdContext::new() -> ColdContext {
 
 ///|
 /// 请求级上下文（热路径极简 12 字段 + 惰性冷字段容器 ColdContext?，95% 普通请求零冷分配）
-pub struct Context {
-  priv app : App
-  priv mut req : @http.Request
-  priv env : @runtime.Env
-  priv exec_ctx : @runtime.ExecutionContext
-  priv providers : @runtime.ContextStore
-  priv mut params : @router.RouteParams?
-  priv mut locals : @runtime.ContextStore?
-  priv mut body_state : BodyState
-  priv mut matched_plan : CompiledRoutePlan?
-  priv mut matched_route_pattern : String?
-  priv mut flags : UInt32
-  priv mut cold : ColdContext?
+struct Context {
+  app : App
+  mut req : @http.Request
+  env : @runtime.Env
+  exec_ctx : @runtime.ExecutionContext
+  providers : @runtime.ContextStore
+  mut params : @router.RouteParams?
+  mut locals : @runtime.ContextStore?
+  mut body_state : BodyState
+  mut matched_plan : CompiledRoutePlan?
+  mut matched_route_pattern : String?
+  mut flags : UInt32
+  mut cold : ColdContext?
 }
 
 ///|

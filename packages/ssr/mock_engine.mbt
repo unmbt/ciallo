@@ -1,9 +1,9 @@
 ///|
 /// Lightweight test double implementing `SsrEngine` for fullstack integration tests
 /// without spinning up QuickJS-NG or Node/Bun JS runtimes.
-pub struct MockSsrEngine {
-  priv name : String
-  priv handler : async (@http.Request, SsrRenderContext) -> @http.Response raise SsrError
+struct MockSsrEngine {
+  name : String
+  handler : async (@http.Request, SsrRenderContext) -> @http.Response raise SsrError
 }
 
 ///|

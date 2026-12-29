@@ -20,12 +20,14 @@ priv struct SqliteTarget {
 ///|
 priv enum LiveDbTarget {
   Postgres(String)
+  Mysql(String)
   Sqlite(SqliteTarget)
 }
 
 ///|
 priv enum LiveDriverHandle {
   Pg(@driver_pg.PgDriver)
+  Mysql(@driver_mysql.MysqlDriver)
   Sqlite(@driver_sqlite.SqliteDriver)
 }
 
@@ -33,6 +35,7 @@ priv enum LiveDriverHandle {
 fn LiveDriverHandle::as_driver(self : LiveDriverHandle) -> &@driver.SqlDriver {
   match self {
     Pg(d) => (d : &@driver.SqlDriver)
+    Mysql(d) => (d : &@driver.SqlDriver)
     Sqlite(d) => (d : &@driver.SqlDriver)
   }
 }
@@ -41,6 +44,7 @@ fn LiveDriverHandle::as_driver(self : LiveDriverHandle) -> &@driver.SqlDriver {
 async fn LiveDriverHandle::close(self : LiveDriverHandle) -> Unit {
   match self {
     Pg(d) => d.close()
+    Mysql(d) => d.close()
     Sqlite(d) => d.close()
   }
 }
@@ -169,11 +173,13 @@ fn parse_database_url(raw_url : String) -> Result[LiveDbTarget, String] {
   let trimmed = raw_url.trim().to_owned()
   if trimmed.is_empty() {
     return Err(
-      "ciallo-migrate requires --url <postgres://...|sqlite://...> (or DATABASE_URL environment variable)",
+      "ciallo-migrate requires --url <postgres://...|mysql://...|sqlite://...> (or DATABASE_URL environment variable)",
     )
   }
   if trimmed.has_prefix("postgres://") || trimmed.has_prefix("postgresql://") {
     Ok(LiveDbTarget::Postgres(trimmed))
+  } else if trimmed.has_prefix("mysql://") {
+    Ok(LiveDbTarget::Mysql(trimmed))
   } else if trimmed == "sqlite::memory:" || trimmed == "file::memory:" {
     Ok(
       LiveDbTarget::Sqlite({
@@ -192,7 +198,7 @@ fn parse_database_url(raw_url : String) -> Result[LiveDbTarget, String] {
     parse_sqlite_target(trimmed[5:].to_owned(), "file:", true)
   } else {
     Err(
-      "unsupported database URL scheme: '\{trimmed}'. Expected postgres://, postgresql://, sqlite://, sqlite3://, sqlite::memory:, or file:",
+      "unsupported database URL scheme: '\{trimmed}'. Expected postgres://, postgresql://, mysql://, sqlite://, sqlite3://, sqlite::memory:, or file:",
     )
   }
 }
@@ -216,6 +222,8 @@ async fn open_live_driver(
   }
   match target {
     Postgres(url) => LiveDriverHandle::Pg(@driver_pg.PgDriver::from_url(url))
+    Mysql(url) =>
+      LiveDriverHandle::Mysql(@driver_mysql.MysqlDriver::from_url(url))
     Sqlite(cfg) =>
       if cfg.path == ":memory:" {
         LiveDriverHandle::Sqlite(@driver_sqlite.SqliteDriver::open_memory())
@@ -240,26 +248,45 @@ fn is_missing_table_error(err : Error) -> Bool {
   let msg = "\{Repr(err)}".to_lower()
   msg.contains("no such table") ||
   msg.contains("does not exist") ||
-  msg.contains("42p01")
+  msg.contains("doesn't exist") ||
+  msg.contains("42p01") ||
+  msg.contains("42s02") ||
+  msg.contains("mysql_1146")
+}
+
+///|
+fn select_applied_migrations_readonly_sql(is_mysql : Bool) -> String {
+  if is_mysql {
+    "SELECT `version`, `name`, `checksum_sha256`, `applied_at_ms` FROM `_ciallo_migrations` ORDER BY `version` ASC"
+  } else {
+    "SELECT \"version\", \"name\", \"checksum_sha256\", \"applied_at_ms\" FROM \"_ciallo_migrations\" ORDER BY \"version\" ASC"
+  }
+}
+
+///|
+fn select_applied_seeds_readonly_sql(is_mysql : Bool) -> String {
+  if is_mysql {
+    "SELECT `name` FROM `_ciallo_seeds`"
+  } else {
+    "SELECT \"name\" FROM \"_ciallo_seeds\""
+  }
 }
 
 ///|
 async fn fetch_applied_migrations_readonly(
   url : String,
 ) -> Array[@migrate.MigrationRecord] {
-  match parse_database_url(url) {
+  let is_mysql = match parse_database_url(url) {
     Ok(LiveDbTarget::Sqlite(cfg)) if cfg.path != ":memory:" &&
       !@fs.exists(cfg.path) => return []
-    _ => ()
+    Ok(LiveDbTarget::Mysql(_)) => true
+    _ => false
   }
   let handle = open_live_driver(url, read_only_hint=true)
   defer @async.protect_from_cancel(() => handle.close())
   let rows = handle
     .as_driver()
-    .query_rows(
-      "SELECT \"version\", \"name\", \"checksum_sha256\", \"applied_at_ms\" FROM \"_ciallo_migrations\" ORDER BY \"version\" ASC",
-      [],
-    ) catch {
+    .query_rows(select_applied_migrations_readonly_sql(is_mysql), []) catch {
       err => if is_missing_table_error(err) { return [] } else { raise err }
     }
   let out : Array[@migrate.MigrationRecord] = []
@@ -276,16 +303,17 @@ async fn fetch_applied_migrations_readonly(
 
 ///|
 async fn fetch_applied_seeds_readonly(url : String) -> Map[String, Bool] {
-  match parse_database_url(url) {
+  let is_mysql = match parse_database_url(url) {
     Ok(LiveDbTarget::Sqlite(cfg)) if cfg.path != ":memory:" &&
       !@fs.exists(cfg.path) => return Map([])
-    _ => ()
+    Ok(LiveDbTarget::Mysql(_)) => true
+    _ => false
   }
   let handle = open_live_driver(url, read_only_hint=true)
   defer @async.protect_from_cancel(() => handle.close())
   let rows = handle
     .as_driver()
-    .query_rows("SELECT \"name\" FROM \"_ciallo_seeds\"", []) catch {
+    .query_rows(select_applied_seeds_readonly_sql(is_mysql), []) catch {
       err =>
         if is_missing_table_error(err) {
           return Map([])
@@ -384,7 +412,7 @@ fn build_migrate_cli() -> @cac.CAC {
   )
   .option(
     "--url <dbUrl>",
-    "Database URL (postgres://... or sqlite://...; defaults to DATABASE_URL)",
+    "Database URL (postgres://..., mysql://..., or sqlite://...; defaults to DATABASE_URL)",
     option_type=@cac.OptionType::String,
   )
   .option(
@@ -403,7 +431,7 @@ fn build_migrate_cli() -> @cac.CAC {
   )
   .option(
     "--url <dbUrl>",
-    "Database URL (postgres://... or sqlite://...; defaults to DATABASE_URL)",
+    "Database URL (postgres://..., mysql://..., or sqlite://...; defaults to DATABASE_URL)",
     option_type=@cac.OptionType::String,
   )
   .option(
@@ -425,7 +453,7 @@ fn build_migrate_cli() -> @cac.CAC {
   )
   .option(
     "--url <dbUrl>",
-    "Database URL (postgres://... or sqlite://...; defaults to DATABASE_URL)",
+    "Database URL (postgres://..., mysql://..., or sqlite://...; defaults to DATABASE_URL)",
     option_type=@cac.OptionType::String,
   )
   .option(
@@ -453,7 +481,7 @@ fn build_migrate_cli() -> @cac.CAC {
   )
   .option(
     "--url <dbUrl>",
-    "Database URL (postgres://... or sqlite://...; defaults to DATABASE_URL)",
+    "Database URL (postgres://..., mysql://..., or sqlite://...; defaults to DATABASE_URL)",
     option_type=@cac.OptionType::String,
   )
   .option(
@@ -472,7 +500,7 @@ fn build_migrate_cli() -> @cac.CAC {
   )
   .option(
     "--url <dbUrl>",
-    "Database URL (postgres://... or sqlite://...; defaults to DATABASE_URL)",
+    "Database URL (postgres://..., mysql://..., or sqlite://...; defaults to DATABASE_URL)",
     option_type=@cac.OptionType::String,
   )
   .option(

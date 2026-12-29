@@ -136,9 +136,7 @@ pub(all) suberror SecurityError {
 }
 
 // Types and methods
-pub struct AeadKeyRing {
-  // private fields
-}
+type AeadKeyRing
 pub fn AeadKeyRing::AeadKeyRing(primary_key_id~ : String, primary_key~ : @ciallo-config.Secret[Bytes], legacy_keys? : Map[String, @ciallo-config.Secret[Bytes]], nonce_generator? : () -> Bytes) -> Self raise SecurityError
 pub fn AeadKeyRing::decrypt(Self, StringView, aad? : BytesView) -> Bytes raise SecurityError
 pub fn AeadKeyRing::decrypt_text(Self, StringView, aad? : StringView) -> String raise SecurityError
@@ -204,9 +202,7 @@ pub struct CsrfBundle {
 pub fn CsrfBundle::CsrfBundle(options? : CsrfOptions) -> Self
 pub impl @core.CapabilityBundle for CsrfBundle
 
-pub struct CsrfIssuer {
-  // private fields
-}
+type CsrfIssuer
 
 #derive(Eq, @debug.Debug)
 pub(all) struct CsrfOptions {
@@ -330,9 +326,7 @@ pub fn Pbkdf2Hasher::testing() -> Self
 pub fn Pbkdf2Hasher::verify_password(Self, StringView, StringView) -> Bool raise SecurityError
 pub impl PasswordHasher for Pbkdf2Hasher
 
-pub struct Session {
-  // private fields
-}
+type Session
 pub fn Session::Session(data? : Map[String, @json.Json], id_generator? : () -> Bytes) -> Self
 pub fn Session::clear(Self) -> Unit
 pub fn Session::destroy(Self) -> Unit
@@ -374,9 +368,7 @@ pub struct TokenSessionBundle {
 pub fn TokenSessionBundle::TokenSessionBundle(manager~ : TokenSessionManager, fallback_headers? : Array[String], allow_authorization_header? : Bool, permission_loader? : async (String, Int64) -> Array[String]?) -> Self
 pub impl @core.CapabilityBundle for TokenSessionBundle
 
-pub struct TokenSessionManager {
-  // private fields
-}
+type TokenSessionManager
 pub fn TokenSessionManager::TokenSessionManager(kv~ : &@runtime.KvStore, clock? : &@runtime.Clock, key_prefix? : String, ttl_secs? : Int32, sliding_ttl? : Bool, refresh_throttle_ms? : Int64, concurrent_policy? : ConcurrentLoginPolicy, token_bytes? : Int32, token_generator? : () -> Bytes) -> Self
 pub async fn TokenSessionManager::consume_safe_token(Self, StringView, scope~ : String) -> Bool raise SecurityError
 pub async fn TokenSessionManager::grant_safe_token(Self, StringView, scope~ : String, ttl_secs~ : Int32) -> Unit raise SecurityError

@@ -24,7 +24,11 @@ pub fn TracingHttpClient::TracingHttpClient(
 }
 
 ///|
-pub impl @runtime.HttpClient for TracingHttpClient with fn send(self, req) -> @http.Response raise @runtime.RuntimeError {
+async fn TracingHttpClient::trace_send(
+  self : TracingHttpClient,
+  req : @http.Request,
+  dispatch : async (@http.Request) -> @http.Response raise @runtime.RuntimeError,
+) -> @http.Response raise @runtime.RuntimeError {
   let child = self.parent_trace.child_span(self.clock)
   let start_us = self.clock.now_micros()
   let headers = req.headers.clone()
@@ -40,7 +44,7 @@ pub impl @runtime.HttpClient for TracingHttpClient with fn send(self, req) -> @h
     body: req.body,
   }
   let result : Result[@http.Response, @runtime.RuntimeError] = Ok(
-    self.inner.send(outgoing),
+    dispatch(outgoing),
   ) catch {
     err => Err(err)
   }
@@ -80,6 +84,30 @@ pub impl @runtime.HttpClient for TracingHttpClient with fn send(self, req) -> @h
     Ok(resp) => resp
     Err(err) => raise err
   }
+}
+
+///|
+pub impl @runtime.HttpClient for TracingHttpClient with fn send(self, req) -> @http.Response raise @runtime.RuntimeError {
+  self.trace_send(req, outgoing => self.inner.send(outgoing))
+}
+
+///|
+pub impl @runtime.HttpClient for TracingHttpClient with fn send_no_redirect(
+  self,
+  req,
+) -> @http.Response raise @runtime.RuntimeError {
+  self.trace_send(req, outgoing => self.inner.send_no_redirect(outgoing))
+}
+
+///|
+pub impl @runtime.HttpClient for TracingHttpClient with fn send_with_options(
+  self,
+  req,
+  options,
+) -> @http.Response raise @runtime.RuntimeError {
+  self.trace_send(req, outgoing => {
+    self.inner.send_with_options(outgoing, options)
+  })
 }
 
 ///|

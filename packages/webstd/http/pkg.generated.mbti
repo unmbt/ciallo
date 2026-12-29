@@ -138,9 +138,7 @@ pub(all) enum FormEntry {
 }
 
 #derive(Eq, @debug.Debug)
-pub struct Headers {
-  // private fields
-}
+type Headers
 pub fn Headers::Headers(entries? : Array[(String, String)]) -> Self
 pub fn Headers::append(Self, StringView, StringView) -> Unit
 pub fn Headers::append_vary(Self, StringView) -> Unit
@@ -194,17 +192,13 @@ pub async fn MultipartPart::next_chunk(Self) -> Bytes?
 pub async fn MultipartPart::read_all_bytes(Self, max_bytes? : Int64) -> Bytes
 pub async fn MultipartPart::read_all_text(Self, max_bytes? : Int64) -> String
 
-pub struct MultipartReader {
-  // private fields
-}
+type MultipartReader
 pub fn MultipartReader::close(Self, reason? : String) -> Unit
 pub fn MultipartReader::from_body(StringView, Body, limits? : MultipartLimits) -> Self raise StreamError
 pub fn MultipartReader::from_stream(StringView, ByteStream, limits? : MultipartLimits) -> Self raise StreamError
 pub async fn MultipartReader::next_part(Self) -> MultipartPart?
 
-pub struct NdjsonDecoder {
-  // private fields
-}
+type NdjsonDecoder
 pub fn NdjsonDecoder::NdjsonDecoder(max_line_bytes? : Int32) -> Self
 pub fn NdjsonDecoder::feed(Self, BytesView) -> Array[@json.Json] raise StreamError
 pub fn NdjsonDecoder::finish(Self) -> Array[@json.Json] raise StreamError
@@ -252,9 +246,7 @@ pub(all) enum SameSite {
   None
 }
 
-pub struct SseDecoder {
-  // private fields
-}
+type SseDecoder
 pub fn SseDecoder::SseDecoder(max_buffer_bytes? : Int32) -> Self
 pub fn SseDecoder::feed(Self, BytesView) -> Array[SseEvent] raise StreamError
 pub fn SseDecoder::finish(Self) -> Array[SseEvent]

@@ -198,9 +198,7 @@ pub(all) struct HandshakeV10 {
   auth_plugin_name : String
 }
 
-pub struct MysqlPacketDecoder {
-  // private fields
-}
+type MysqlPacketDecoder
 pub fn MysqlPacketDecoder::MysqlPacketDecoder(max_assembled_bytes? : Int32) -> Self
 pub fn MysqlPacketDecoder::feed(Self, BytesView) -> Unit
 pub fn MysqlPacketDecoder::next_packet(Self) -> (Bytes, Byte)? raise @codec.DataError

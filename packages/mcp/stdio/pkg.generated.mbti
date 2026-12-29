@@ -32,9 +32,7 @@ pub(all) enum LegacyStdioMode {
   Reject
 }
 
-pub struct McpLogSink {
-  // private fields
-}
+type McpLogSink
 pub fn McpLogSink::McpLogSink(server? : @ciallo-mcp.McpServer, logger? : String) -> Self
 pub fn McpLogSink::bind(Self, @ciallo-mcp.McpServer) -> Unit
 pub impl @ciallo-log.LogSink for McpLogSink

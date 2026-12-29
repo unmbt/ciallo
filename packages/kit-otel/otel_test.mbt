@@ -459,3 +459,124 @@ async test "OtlpBatchExporter::record never blocks business coroutines and enfor
     @runtime.Lifecycle::on_stop(bg_exporter)
   })
 }
+
+///|
+priv struct TraceOptionsCaptureClient {
+  mut last_traceparent : String?
+  mut no_redirect_calls : Int32
+  mut with_options_calls : Int32
+  mut last_options : @runtime.HttpSendOptions?
+}
+
+///|
+impl @runtime.HttpClient for TraceOptionsCaptureClient with fn send(self, req) -> @http.Response raise @runtime.RuntimeError {
+  self.last_traceparent = req.header("traceparent")
+  @http.Response::text("plain", status=200)
+}
+
+///|
+impl @runtime.HttpClient for TraceOptionsCaptureClient with fn send_no_redirect(
+  self,
+  req,
+) -> @http.Response raise @runtime.RuntimeError {
+  self.last_traceparent = req.header("traceparent")
+  self.no_redirect_calls += 1
+  @http.Response::text("redir", status=302)
+}
+
+///|
+impl @runtime.HttpClient for TraceOptionsCaptureClient with fn send_with_options(
+  self,
+  req,
+  options,
+) -> @http.Response raise @runtime.RuntimeError {
+  self.last_traceparent = req.header("traceparent")
+  self.with_options_calls += 1
+  self.last_options = Some(options)
+  @http.Response::text("opts-ok", status=200)
+}
+
+///|
+async test "TracingHttpClient forwards send_with_options and send_no_redirect while propagating traceparent and recording spans" {
+  let clock = @runtime.FixedClock::FixedClock(
+    start_micros=2_000_000L,
+    step_micros=500L,
+  )
+  let otlp_http = @runtime.MockHttpClient::MockHttpClient(_req => {
+    @http.Response::empty(status=200)
+  })
+  let exporter = @ciallo_otel.OtlpBatchExporter::OtlpBatchExporter(
+    endpoint="http://otel.local:4318/v1/traces",
+    resource=@ciallo_otel.ResourceInfo::ResourceInfo(service_name="trace-opts"),
+    http_client=otlp_http,
+    max_batch_size=10,
+  )
+  let parent = match
+    @runtime.parse_traceparent(
+      "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+    ) {
+    Some(tc) => tc
+    None => fail("invalid traceparent")
+  }
+  let inner : TraceOptionsCaptureClient = {
+    last_traceparent: None,
+    no_redirect_calls: 0,
+    with_options_calls: 0,
+    last_options: None,
+  }
+  let traced = @ciallo_otel.TracingHttpClient::TracingHttpClient(
+    inner,
+    parent_trace=parent,
+    clock~,
+    exporter~,
+  )
+  let req = @http.Request::Request(
+    meth=@http.Method::Get,
+    url="https://api.example.com/proxy",
+  )
+  let opts = @runtime.HttpSendOptions::HttpSendOptions(
+    follow_redirects=false,
+    stream_response=true,
+    total_timeout_ms=3000,
+    idle_read_timeout_ms=900,
+    max_response_bytes=4096L,
+    decompress=false,
+    on_redirect=(_h, _c, _t) => @runtime.RedirectDecision::Reject("blocked"),
+  )
+  let r1 = @runtime.HttpClient::send_with_options(traced, req, opts)
+  assert_eq(r1.status, 200)
+  assert_eq(inner.with_options_calls, 1)
+  match inner.last_traceparent {
+    Some(tp) => assert_true(tp.contains("4bf92f3577b34da6a3ce929d0e0e4736"))
+    None => fail("expected traceparent header on send_with_options")
+  }
+  match inner.last_options {
+    Some(got) => {
+      assert_false(got.follow_redirects)
+      assert_true(got.stream_response)
+      assert_eq(got.total_timeout_ms, Some(3000))
+      assert_eq(got.idle_read_timeout_ms, Some(900))
+      assert_eq(got.max_response_bytes, Some(4096L))
+      assert_false(got.decompress)
+      match got.on_redirect {
+        Some(f) =>
+          assert_eq(
+            f(1, "a", "b"),
+            @runtime.RedirectDecision::Reject("blocked"),
+          )
+        None => fail("expected on_redirect hook")
+      }
+    }
+    None => fail("expected forwarded HttpSendOptions")
+  }
+
+  let r2 = @runtime.HttpClient::send_no_redirect(traced, req)
+  assert_eq(r2.status, 302)
+  assert_eq(inner.no_redirect_calls, 1)
+  match inner.last_traceparent {
+    Some(tp) => assert_true(tp.contains("4bf92f3577b34da6a3ce929d0e0e4736"))
+    None => fail("expected traceparent header on send_no_redirect")
+  }
+  exporter.flush()
+  assert_eq(exporter.exported_count(), 2L)
+}

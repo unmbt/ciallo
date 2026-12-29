@@ -7,6 +7,7 @@ import {
   "moonbitlang/core/string",
   "unmbt/cac",
   "unmbt/ciallo-driver-pg" @driver_pg,
+  "unmbt/ciallo-driver-mysql" @driver_mysql,
   "unmbt/ciallo-driver-sqlite" @driver_sqlite,
   "unmbt/ciallo-orm/driver",
   "unmbt/ciallo-migrate" @migrate,

@@ -92,11 +92,11 @@ impl QueryHook with fn on_before_soft_delete(_self, ast, _ctx) -> @ast.UpdateAst
 
 ///|
 /// 数据库句柄（封装 SqlDriver、QueryHook 链与 TelemetryConfig）
-pub struct Db {
-  priv driver : &@driver.SqlDriver
-  priv hooks : Array[&QueryHook]
-  priv telemetry : @telemetry.TelemetryConfig
-  priv default_ctx : QueryContext
+struct Db {
+  driver : &@driver.SqlDriver
+  hooks : Array[&QueryHook]
+  telemetry : @telemetry.TelemetryConfig
+  default_ctx : QueryContext
 }
 
 ///|

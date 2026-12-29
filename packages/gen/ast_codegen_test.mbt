@@ -128,7 +128,7 @@ test "eden_mbt emits strongly-typed DTOs, EdenApiError, EdenStream, and percent-
   let mbt = @ciallo_gen.generate_eden_mbt(oa)
   assert_true(mbt.contains("pub(all) suberror EdenApiError"))
   assert_true(mbt.contains("Problem(@core.ProblemDetails)"))
-  assert_true(mbt.contains("pub struct EdenStream[T]"))
+  assert_true(mbt.contains("struct EdenStream[T]"))
   assert_true(mbt.contains("pub(all) enum OrderStatus"))
   assert_true(mbt.contains("pub(all) struct OrderDto"))
   assert_true(mbt.contains("payload : @schema.Base64Bytes?"))

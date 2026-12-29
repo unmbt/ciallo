@@ -50,16 +50,12 @@ pub(all) suberror CryptoError {
 }
 
 // Types and methods
-pub struct Poly1305State {
-  // private fields
-}
+type Poly1305State
 pub fn Poly1305State::Poly1305State(key~ : BytesView) -> Self raise CryptoError
 pub fn Poly1305State::finalize(Self) -> Bytes
 pub fn Poly1305State::update(Self, BytesView) -> Unit
 
-pub struct Sha256State {
-  // private fields
-}
+type Sha256State
 pub fn Sha256State::Sha256State() -> Self
 pub fn Sha256State::clone(Self) -> Self
 pub fn Sha256State::finalize(Self) -> Bytes
@@ -67,9 +63,7 @@ pub fn Sha256State::finalize_hex(Self) -> String
 pub fn Sha256State::reset(Self) -> Unit
 pub fn Sha256State::update(Self, BytesView) -> Unit
 
-pub struct Sha512State {
-  // private fields
-}
+type Sha512State
 pub fn Sha512State::Sha512State() -> Self
 pub fn Sha512State::clone(Self) -> Self
 pub fn Sha512State::finalize(Self) -> Bytes

@@ -82,16 +82,16 @@ pub let token_session_manager_key : @runtime.ContextKey[TokenSessionManager] = @
 ///|
 /// Stateful opaque-token session manager built purely on `&@runtime.KvStore`
 /// (compatible with `MemoryKv` and `RedisKvStore` without depending on `ciallo-redis`).
-pub struct TokenSessionManager {
-  priv kv : &@runtime.KvStore
-  priv clock : &@runtime.Clock
-  priv key_prefix : String
-  priv ttl_secs : Int32
-  priv sliding_ttl : Bool
-  priv refresh_throttle_ms : Int64
-  priv concurrent_policy : ConcurrentLoginPolicy
-  priv token_bytes : Int32
-  priv token_generator : (() -> Bytes)?
+struct TokenSessionManager {
+  kv : &@runtime.KvStore
+  clock : &@runtime.Clock
+  key_prefix : String
+  ttl_secs : Int32
+  sliding_ttl : Bool
+  refresh_throttle_ms : Int64
+  concurrent_policy : ConcurrentLoginPolicy
+  token_bytes : Int32
+  token_generator : (() -> Bytes)?
 }
 
 ///|

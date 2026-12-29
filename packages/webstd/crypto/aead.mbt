@@ -25,28 +25,28 @@ fn store_le32(out : FixedArray[Byte], off : Int32, v : UInt64) -> Unit {
 ///|
 /// Constant-time, zero-allocation streaming RFC 8439 §2.5 Poly1305 MAC state
 /// using 5x26-bit `UInt64` limbs (`p = 2^130 - 5`).
-pub struct Poly1305State {
-  priv r0 : UInt64
-  priv r1 : UInt64
-  priv r2 : UInt64
-  priv r3 : UInt64
-  priv r4 : UInt64
-  priv s1 : UInt64
-  priv s2 : UInt64
-  priv s3 : UInt64
-  priv s4 : UInt64
-  priv pad0 : UInt64
-  priv pad1 : UInt64
-  priv pad2 : UInt64
-  priv pad3 : UInt64
-  priv mut h0 : UInt64
-  priv mut h1 : UInt64
-  priv mut h2 : UInt64
-  priv mut h3 : UInt64
-  priv mut h4 : UInt64
-  priv buf : FixedArray[Byte]
-  priv mut buf_len : Int32
-  priv mut finalized : Bool
+struct Poly1305State {
+  r0 : UInt64
+  r1 : UInt64
+  r2 : UInt64
+  r3 : UInt64
+  r4 : UInt64
+  s1 : UInt64
+  s2 : UInt64
+  s3 : UInt64
+  s4 : UInt64
+  pad0 : UInt64
+  pad1 : UInt64
+  pad2 : UInt64
+  pad3 : UInt64
+  mut h0 : UInt64
+  mut h1 : UInt64
+  mut h2 : UInt64
+  mut h3 : UInt64
+  mut h4 : UInt64
+  buf : FixedArray[Byte]
+  mut buf_len : Int32
+  mut finalized : Bool
 }
 
 ///|

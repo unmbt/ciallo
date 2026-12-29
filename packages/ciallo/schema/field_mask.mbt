@@ -2,8 +2,8 @@
 /// 稀疏字段掩码（支持逗号分隔与点分嵌套路径，如 "id,name,profile.avatar"）
 /// 内部使用按键排序的紧凑数组，支持 `StringView` 零分配二分查表。
 #derive(Debug, Eq)
-pub struct FieldMask {
-  priv entries : Array[(String, FieldMask)]
+struct FieldMask {
+  entries : Array[(String, FieldMask)]
 }
 
 ///|

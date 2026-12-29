@@ -250,13 +250,13 @@ fn sha256_state_to_bytes(state : FixedArray[UInt32]) -> Bytes {
 /// across arbitrary chunk boundaries (aligned with `Poly1305State`).
 /// Calling `finalize` is idempotent; subsequent `update` calls are ignored
 /// until `reset` is invoked.
-pub struct Sha256State {
-  priv state : FixedArray[UInt32]
-  priv w : FixedArray[UInt32]
-  priv buf : FixedArray[Byte]
-  priv mut buf_len : Int32
-  priv mut total_bytes : UInt64
-  priv mut finalized : Bool
+struct Sha256State {
+  state : FixedArray[UInt32]
+  w : FixedArray[UInt32]
+  buf : FixedArray[Byte]
+  mut buf_len : Int32
+  mut total_bytes : UInt64
+  mut finalized : Bool
 }
 
 ///|

@@ -152,14 +152,14 @@ pub fn ResilientHttpClient::ResilientHttpClient(
 }
 
 ///|
-async fn ResilientHttpClient::send_once(
+async fn ResilientHttpClient::send_once_call(
   self : ResilientHttpClient,
-  req : @http.Request,
+  call : async () -> @http.Response raise @runtime.RuntimeError,
 ) -> @http.Response {
   let run_inner = async fn() {
     let resp = match self.timeout_ms {
-      Some(ms) => with_timeout(timeout_ms=ms, () => self.inner.send(req))
-      None => self.inner.send(req)
+      Some(ms) => with_timeout(timeout_ms=ms, () => call())
+      None => call()
     }
     if resp.status >= 500 {
       raise @runtime.RuntimeError::IoFailure("upstream HTTP \{resp.status}")
@@ -179,16 +179,19 @@ async fn ResilientHttpClient::send_once(
 }
 
 ///|
-pub impl @runtime.HttpClient for ResilientHttpClient with fn send(self, req) -> @http.Response raise @runtime.RuntimeError {
+async fn ResilientHttpClient::execute_call(
+  self : ResilientHttpClient,
+  call : async () -> @http.Response raise @runtime.RuntimeError,
+) -> @http.Response raise @runtime.RuntimeError {
   try {
     match self.retry {
       Some(rcfg) =>
         retry_with_jitter(
           config=rcfg,
           should_retry=err => !(err is ResilienceError::CircuitOpen(..)),
-          () => self.send_once(req),
+          () => self.send_once_call(call),
         )
-      None => self.send_once(req)
+      None => self.send_once_call(call)
     }
   } catch {
     @runtime.RuntimeError::Timeout(m) => raise @runtime.RuntimeError::Timeout(m)
@@ -210,4 +213,26 @@ pub impl @runtime.HttpClient for ResilientHttpClient with fn send(self, req) -> 
       )
     err => raise @runtime.RuntimeError::IoFailure(err.to_string())
   }
+}
+
+///|
+pub impl @runtime.HttpClient for ResilientHttpClient with fn send(self, req) -> @http.Response raise @runtime.RuntimeError {
+  self.execute_call(() => self.inner.send(req))
+}
+
+///|
+pub impl @runtime.HttpClient for ResilientHttpClient with fn send_no_redirect(
+  self,
+  req,
+) -> @http.Response raise @runtime.RuntimeError {
+  self.execute_call(() => self.inner.send_no_redirect(req))
+}
+
+///|
+pub impl @runtime.HttpClient for ResilientHttpClient with fn send_with_options(
+  self,
+  req,
+  options,
+) -> @http.Response raise @runtime.RuntimeError {
+  self.execute_call(() => self.inner.send_with_options(req, options))
 }

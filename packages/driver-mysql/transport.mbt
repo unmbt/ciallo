@@ -26,13 +26,13 @@ pub fn MysqlConnector::MysqlConnector(
 ///|
 /// Deterministic in-memory mock transport for unit testing MySQL 5.7/8.0 handshakes,
 /// prepared statement caching, transactions, advisory locks, and error mapping.
-pub struct MockMysqlTransport {
-  priv written : Array[Bytes]
-  priv responses : Array[Bytes]
-  priv mut responder : ((Bytes) -> Array[Bytes])?
-  priv mut read_idx : Int32
-  priv mut tls_active : Bool
-  priv mut closed : Bool
+struct MockMysqlTransport {
+  written : Array[Bytes]
+  responses : Array[Bytes]
+  mut responder : ((Bytes) -> Array[Bytes])?
+  mut read_idx : Int32
+  mut tls_active : Bool
+  mut closed : Bool
 }
 
 ///|

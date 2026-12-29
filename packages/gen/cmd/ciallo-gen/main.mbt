@@ -545,7 +545,7 @@ fn parse_migrate_cli(argv : Array[String]) -> Result[GenCliAction, String] {
     match argv[0] {
       "status" | "apply" | "down" | "verify" | "seed" =>
         return Err(
-          "ciallo-gen is an offline Wasm code generator and does not connect to live databases. Run the native `ciallo-migrate \{argv[0]} --url <postgres://...|sqlite://...>` CLI instead (or `ciallo-gen migrate verify-offline --dir <dir> --state <ledger.json>` for offline checksum verification).",
+          "ciallo-gen is an offline Wasm code generator and does not connect to live databases. Run the native `ciallo-migrate \{argv[0]} --url <postgres://...|mysql://...|sqlite://...>` CLI instead (or `ciallo-gen migrate verify-offline --dir <dir> --state <ledger.json>` for offline checksum verification).",
         )
       _ => ()
     }

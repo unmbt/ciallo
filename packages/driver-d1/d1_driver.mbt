@@ -377,9 +377,9 @@ fn parse_json_i64(j : Json) -> Int64? {
 
 ///|
 /// Cloudflare D1 无状态异步 SQL 驱动（--target js 专用，零连接池开销；事务走原子 d1.batch() 缓冲提交，杜绝 D1 BEGIN 报错）
-pub struct D1Driver {
-  priv db : D1Database
-  priv use_bigint_for_large_i64 : Bool
+struct D1Driver {
+  db : D1Database
+  use_bigint_for_large_i64 : Bool
 }
 
 ///|

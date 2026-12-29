@@ -820,3 +820,104 @@ async test "PERF-05: IdempotencyBundle skips ctx.bytes() buffering on multipart/
   )
   assert_eq(s2.status, 409)
 }
+
+///|
+priv struct OptionsCapturingHttpClient {
+  mut no_redirect_calls : Int32
+  mut with_options_calls : Int32
+  mut last_options : @runtime.HttpSendOptions?
+  mut fail_once : Bool
+}
+
+///|
+impl @runtime.HttpClient for OptionsCapturingHttpClient with fn send(
+  _self,
+  _req,
+) -> @http.Response raise @runtime.RuntimeError {
+  @http.Response::text("plain-send", status=200)
+}
+
+///|
+impl @runtime.HttpClient for OptionsCapturingHttpClient with fn send_no_redirect(
+  self,
+  _req,
+) -> @http.Response raise @runtime.RuntimeError {
+  self.no_redirect_calls += 1
+  @http.Response::text("no-redirect", status=302)
+}
+
+///|
+impl @runtime.HttpClient for OptionsCapturingHttpClient with fn send_with_options(
+  self,
+  _req,
+  options,
+) -> @http.Response raise @runtime.RuntimeError {
+  self.with_options_calls += 1
+  self.last_options = Some(options)
+  if self.fail_once {
+    self.fail_once = false
+    return @http.Response::text("transient", status=503)
+  }
+  @http.Response::text("with-options", status=200)
+}
+
+///|
+async test "ResilientHttpClient forwards send_with_options and send_no_redirect without dropping HttpSendOptions" {
+  let inner : OptionsCapturingHttpClient = {
+    no_redirect_calls: 0,
+    with_options_calls: 0,
+    last_options: None,
+    fail_once: true,
+  }
+  let client = @ciallo_resilience.ResilientHttpClient::ResilientHttpClient(
+    inner,
+    retry=@ciallo_resilience.RetryConfig::RetryConfig(
+      max_attempts=2,
+      base_delay_ms=1,
+    ),
+  )
+  let req = @http.Request::Request(
+    meth=@http.Method::Get,
+    url="https://upstream.test/stream",
+  )
+  let redirect_hook = (hop : Int32, _cur : String, _next : String) => {
+    if hop > 1 {
+      @runtime.RedirectDecision::Stop
+    } else {
+      @runtime.RedirectDecision::Follow
+    }
+  }
+  let opts = @runtime.HttpSendOptions::HttpSendOptions(
+    follow_redirects=false,
+    stream_response=true,
+    total_timeout_ms=4500,
+    idle_read_timeout_ms=1200,
+    max_response_bytes=8192L,
+    decompress=false,
+    on_redirect=redirect_hook,
+  )
+  let resp = @runtime.HttpClient::send_with_options(client, req, opts)
+  assert_eq(resp.status, 200)
+  assert_eq(resp.body.read_all_text(), "with-options")
+  // Retried once after 503 while preserving send_with_options
+  assert_eq(inner.with_options_calls, 2)
+  match inner.last_options {
+    Some(got) => {
+      assert_false(got.follow_redirects)
+      assert_true(got.stream_response)
+      assert_eq(got.total_timeout_ms, Some(4500))
+      assert_eq(got.idle_read_timeout_ms, Some(1200))
+      assert_eq(got.max_response_bytes, Some(8192L))
+      assert_false(got.decompress)
+      match got.on_redirect {
+        Some(f) => assert_eq(f(2, "a", "b"), @runtime.RedirectDecision::Stop)
+        None => fail("expected on_redirect hook to be forwarded")
+      }
+    }
+    None => fail("expected HttpSendOptions to be forwarded")
+  }
+
+  let no_redir = @runtime.HttpClient::send_no_redirect(client, req)
+  assert_eq(no_redir.status, 302)
+  assert_eq(inner.no_redirect_calls, 1)
+}

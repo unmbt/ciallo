@@ -146,12 +146,12 @@ pub fn compile_esm_bundle(
 }
 
 ///|
-pub struct QjsSsrEngine {
-  priv pool : @pool.Pool[QjsWorker]
-  priv release_queue : @aqueue.Queue[@pool.Lease[QjsWorker]]
-  priv bg_running : Ref[Bool]
-  priv options : QjsPoolOptions
-  priv external_http_client : &@runtime.HttpClient?
+struct QjsSsrEngine {
+  pool : @pool.Pool[QjsWorker]
+  release_queue : @aqueue.Queue[@pool.Lease[QjsWorker]]
+  bg_running : Ref[Bool]
+  options : QjsPoolOptions
+  external_http_client : &@runtime.HttpClient?
 }
 
 ///|

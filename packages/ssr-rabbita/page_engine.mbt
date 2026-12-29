@@ -299,10 +299,10 @@ priv struct PageRouteEntry {
 /// async loaders (with `loopback_fetch` or direct ORM/Redis access), synchronously renders
 /// shared `@html.Html` views, embeds HTML-safe JSON hydration state, and injects Warren
 /// dev hot-reload scripts.
-pub struct RabbitaPageEngine {
-  priv document : RabbitaDocumentOptions
-  priv routes : Array[PageRouteEntry]
-  priv not_found_handler : (async (@http.Request, @ssr.SsrRenderContext) -> @http.Response raise Error)?
+struct RabbitaPageEngine {
+  document : RabbitaDocumentOptions
+  routes : Array[PageRouteEntry]
+  not_found_handler : (async (@http.Request, @ssr.SsrRenderContext) -> @http.Response raise Error)?
 }
 
 ///|

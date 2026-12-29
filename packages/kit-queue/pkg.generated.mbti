@@ -123,17 +123,13 @@ pub(all) enum CronJobStatus {
   SkippedStopping
 }
 
-pub struct CronLockGuard {
-  // private fields
-}
+type CronLockGuard
 pub fn CronLockGuard::CronLockGuard(async () -> Unit, extend_fn? : async () -> Bool) -> Self
 pub async fn CronLockGuard::extend_ttl(Self) -> Bool
 pub fn CronLockGuard::from_lease(&@runtime.DistributedLockLease, ttl_ms~ : Int64) -> Self
 pub async fn CronLockGuard::release(Self) -> Unit
 
-pub struct CronRunner {
-  // private fields
-}
+type CronRunner
 pub fn CronRunner::CronRunner(name? : String, clock? : &@runtime.Clock, max_concurrent_jobs? : Int32, shutdown_drain_ms? : Int32, lock_renew_interval_ms? : Int32, on_acquire_lock? : async (CronJobContext) -> CronLockGuard?, on_job_start? : async (CronJobContext) -> Unit, on_job_finish? : async (CronJobFinishEvent) -> Unit) -> Self
 pub fn CronRunner::get_job(Self, StringView) -> CronJobInfo?
 pub fn CronRunner::in_flight_count(Self) -> Int32

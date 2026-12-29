@@ -602,8 +602,8 @@ async fn extract_csrf_form_field(
 
 ///|
 /// Request-accessible CSRF token issuer registered automatically by `CsrfBundle::install`.
-pub struct CsrfIssuer {
-  priv options : CsrfOptions
+struct CsrfIssuer {
+  options : CsrfOptions
 }
 
 ///|

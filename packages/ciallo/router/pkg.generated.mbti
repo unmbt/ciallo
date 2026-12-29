@@ -34,9 +34,7 @@ pub fn RouteParams::RouteParams(values? : Array[(String, String)]) -> Self
 pub fn RouteParams::entries(Self) -> Array[(String, String)]
 pub fn RouteParams::get(Self, StringView) -> String?
 
-pub struct Router[T] {
-  // private fields
-}
+type Router[T]
 pub fn[T] Router::Router() -> Self[T]
 pub fn[T] Router::add(Self[T], @http.Method, StringView, T) -> Unit raise RouteConflict
 pub fn[T] Router::allowed_methods(Self[T], StringView) -> Array[@http.Method]

@@ -520,9 +520,9 @@ pub fn decode_resp(
 
 ///|
 /// 流式增量 RESP 解码器（游标缓冲 + 均摊 O(N) 原地压缩，消除大 Pipeline 的 O(N^2) 字节拷贝）
-pub struct RespDecoder {
-  priv buf : Array[Byte]
-  priv mut head : Int32
+struct RespDecoder {
+  buf : Array[Byte]
+  mut head : Int32
 }
 
 ///|

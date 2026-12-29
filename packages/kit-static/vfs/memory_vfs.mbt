@@ -79,8 +79,8 @@ pub fn EmbeddedAsset::from_text(
 ///|
 /// Four-target pure-core in-memory asset store backed by a normalized path map.
 #derive(Debug, Eq)
-pub struct MemoryAssetSource {
-  priv assets : Map[String, EmbeddedAsset]
+struct MemoryAssetSource {
+  assets : Map[String, EmbeddedAsset]
 }
 
 ///|

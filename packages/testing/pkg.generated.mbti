@@ -15,9 +15,7 @@ pub async fn sync_openapi(@core.App, @openapi.OpenApiInfo, StringView, check_onl
 // Errors
 
 // Types and methods
-pub struct TestClient {
-  // private fields
-}
+type TestClient
 pub fn TestClient::TestClient(@core.App, env? : @runtime.Env) -> Self
 pub fn TestClient::clear_cookies(Self) -> Unit
 pub async fn TestClient::delete(Self, StringView, headers? : @http.Headers) -> @http.Response
@@ -29,9 +27,7 @@ pub async fn TestClient::request(Self, @http.Request) -> @http.Response
 pub fn TestClient::with_bearer(Self, StringView) -> Self
 pub async fn TestClient::ws(Self, StringView, headers? : @http.Headers, async (TestWsSession) -> Unit) -> @http.Response
 
-pub struct TestWsSession {
-  // private fields
-}
+type TestWsSession
 pub async fn TestWsSession::close(Self, code? : @http.WsCloseCode, reason? : String) -> Unit
 pub async fn TestWsSession::recv(Self) -> @http.WsMessage? raise @http.WsError
 pub async fn TestWsSession::send_binary(Self, Bytes) -> Unit raise @http.WsError

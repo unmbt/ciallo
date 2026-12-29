@@ -749,15 +749,15 @@ extern "js" fn js_start_http_server(
 
 ///|
 /// Running Node.js or Bun HTTP server handle returned by `@ciallo_js.serve(...)`.
-pub struct JsHttpServer {
-  priv handle : JsServerHandle
-  priv app : @core.App
-  priv bound_port : Int32
-  priv shutdown_timeout_ms : Int32
-  priv mut closed : Bool
-  priv mut unregister_signals : () -> Unit
-  priv stop_bg : () -> Unit
-  priv bg_done : @js_async.Promise[Unit]
+struct JsHttpServer {
+  handle : JsServerHandle
+  app : @core.App
+  bound_port : Int32
+  shutdown_timeout_ms : Int32
+  mut closed : Bool
+  mut unregister_signals : () -> Unit
+  stop_bg : () -> Unit
+  bg_done : @js_async.Promise[Unit]
 }
 
 ///|

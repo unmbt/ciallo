@@ -50,9 +50,9 @@ pub(all) struct CronJobFinishEvent {
 /// Opaque release handle returned by `on_acquire_lock` (e.g. wrapping `RedisLockLease::release`,
 /// `@runtime.DistributedLockLease`, or a DB lease callback). Released inside
 /// `defer @async.protect_from_cancel(...)` via a bounded non-shielded child task.
-pub struct CronLockGuard {
-  priv release_fn : async () -> Unit
-  priv extend_fn : (async () -> Bool)?
+struct CronLockGuard {
+  release_fn : async () -> Unit
+  extend_fn : (async () -> Bool)?
 }
 
 ///|
@@ -160,26 +160,26 @@ priv struct CronJobEntry {
 /// - Enforces global `max_concurrent_jobs` and per-job `disallow_concurrent` re-entrancy guards.
 /// - Exposes `on_acquire_lock`, `on_job_start`, and `on_job_finish` hooks with independent W3C `trace_id`.
 /// - Drains in-flight executions cleanly on `on_stop()` within `shutdown_drain_ms` using a non-shielded child task.
-pub struct CronRunner {
-  priv name : String
-  priv clock : &@runtime.Clock
-  priv max_concurrent_jobs : Int32
-  priv shutdown_drain_ms : Int32
-  priv lock_renew_interval_ms : Int32?
-  priv on_acquire_lock : (async (CronJobContext) -> CronLockGuard?)?
-  priv on_job_start : (async (CronJobContext) -> Unit)?
-  priv on_job_finish : (async (CronJobFinishEvent) -> Unit)?
-  priv jobs : Array[CronJobEntry]
-  priv job_index : Map[String, Int32]
-  priv running_counts : Map[String, Int32]
-  priv active_tasks : Map[Int64, (@async.Task[Unit], () -> Unit)]
-  priv sem : @async.Semaphore
-  priv wake_cond : @async.Cond
-  priv drain_cond : @async.Cond
-  priv mut next_run_id : Int64
-  priv mut schedule_version : Int64
-  priv mut in_flight : Int32
-  priv mut stopped : Bool
+struct CronRunner {
+  name : String
+  clock : &@runtime.Clock
+  max_concurrent_jobs : Int32
+  shutdown_drain_ms : Int32
+  lock_renew_interval_ms : Int32?
+  on_acquire_lock : (async (CronJobContext) -> CronLockGuard?)?
+  on_job_start : (async (CronJobContext) -> Unit)?
+  on_job_finish : (async (CronJobFinishEvent) -> Unit)?
+  jobs : Array[CronJobEntry]
+  job_index : Map[String, Int32]
+  running_counts : Map[String, Int32]
+  active_tasks : Map[Int64, (@async.Task[Unit], () -> Unit)]
+  sem : @async.Semaphore
+  wake_cond : @async.Cond
+  drain_cond : @async.Cond
+  mut next_run_id : Int64
+  mut schedule_version : Int64
+  mut in_flight : Int32
+  mut stopped : Bool
 }
 
 ///|

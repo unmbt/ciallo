@@ -3,10 +3,10 @@
 /// with 96-bit CSPRNG nonces, AAD binding, and self-describing versioned envelopes
 /// (`v1:<key_id>:<b64url_nonce>:<b64url_ct_tag>`).
 /// All key material is wrapped in `@config.Secret[Bytes]` to prevent plaintext leakage.
-pub struct AeadKeyRing {
-  priv primary_key_id : String
-  priv keys : Map[String, @config.Secret[Bytes]]
-  priv nonce_generator : (() -> Bytes)?
+struct AeadKeyRing {
+  primary_key_id : String
+  keys : Map[String, @config.Secret[Bytes]]
+  nonce_generator : (() -> Bytes)?
 }
 
 ///|

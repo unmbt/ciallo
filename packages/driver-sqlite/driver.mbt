@@ -1,14 +1,14 @@
 ///|
 /// Production SQLite `SqlDriver` implementing `1 Writer + N Readers` WAL read/write split
 /// (and unified single connection for `:memory:` databases).
-pub struct SqliteDriver {
-  priv writer_pool : @pool.Pool[SqliteConn]
-  priv reader_pool : @pool.Pool[SqliteConn]?
-  priv acquire_timeout_ms : Int32
-  priv mut closed : Bool
-  priv mut tx_lock_held : Bool
-  priv tx_cond : @async.Cond
-  priv mut shared_mem_conn : SqliteConn?
+struct SqliteDriver {
+  writer_pool : @pool.Pool[SqliteConn]
+  reader_pool : @pool.Pool[SqliteConn]?
+  acquire_timeout_ms : Int32
+  mut closed : Bool
+  mut tx_lock_held : Bool
+  tx_cond : @async.Cond
+  mut shared_mem_conn : SqliteConn?
 }
 
 ///|

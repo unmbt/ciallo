@@ -130,11 +130,13 @@ members = [
   "./packages/kit-queue-redis",
   "./packages/kit-queue-outbox",
   "./packages/kit-static",
+  "./packages/kit-static-cf",
   "./packages/kit-blob",
   "./packages/kit-compress",
   "./packages/mcp",
   "./packages/adapter-wasi",
   "./packages/ssr",
+  "./packages/ssr-wintertc",
   "./packages/ssr-rabbita",
   "./packages/ssr-qjs",
   "./examples/shared-api",
@@ -146,6 +148,8 @@ members = [
 ]
 ```
 
+> 注：独立工作区重型原生 V8 SSR 引擎 `packages/ssr-v8`（`unmbt/ciallo-ssr-v8`，见 [ADR-029](../decisions/029-v8-ssr-engine-and-wintertc-shared-layer.md)）拥有独立 `packages/ssr-v8/moon.work` 与专用三平台 CI，不放入根 `moon.work` 成员列表，从而避免根工作区无 V8 环境下的链接负担；与根工作区 35 个公开模块合计 **36 个公开模块**。
+
 ### 2.2 `unmbt/moonset` 发版治理配置（`.changeset/config.json`）
 
 ```json
@@ -155,44 +159,7 @@ members = [
   "access": "public",
   "updateInternalDependencies": "patch",
   "updateInternalDependents": "out-of-range",
-  "linked": [
-    [
-      "unmbt/ciallo",
-      "unmbt/ciallo-actuator",
-      "unmbt/ciallo-blob",
-      "unmbt/ciallo-compress",
-      "unmbt/ciallo-config",
-      "unmbt/ciallo-data",
-      "unmbt/ciallo-driver-d1",
-      "unmbt/ciallo-driver-mysql",
-      "unmbt/ciallo-driver-pg",
-      "unmbt/ciallo-driver-sqlite",
-      "unmbt/ciallo-gen",
-      "unmbt/ciallo-id",
-      "unmbt/ciallo-js",
-      "unmbt/ciallo-log",
-      "unmbt/ciallo-mcp",
-      "unmbt/ciallo-migrate",
-      "unmbt/ciallo-native",
-      "unmbt/ciallo-orm",
-      "unmbt/ciallo-otel",
-      "unmbt/ciallo-problem",
-      "unmbt/ciallo-queue",
-      "unmbt/ciallo-queue-outbox",
-      "unmbt/ciallo-queue-redis",
-      "unmbt/ciallo-redis",
-      "unmbt/ciallo-redis-plugin",
-      "unmbt/ciallo-resilience",
-      "unmbt/ciallo-security",
-      "unmbt/ciallo-ssr",
-      "unmbt/ciallo-ssr-qjs",
-      "unmbt/ciallo-ssr-rabbita",
-      "unmbt/ciallo-static",
-      "unmbt/ciallo-testing",
-      "unmbt/ciallo-wasi",
-      "unmbt/webstd"
-    ]
-  ],
+  "linked": [],
   "privatePackages": {
     "version": false,
     "tag": false,
@@ -219,7 +186,7 @@ members = [
 }
 ```
 
-> **版本策略说明**：默认分支确认为 `master`。`.changeset/config.json` 将全部 34 个公开包（`unmbt/webstd`、`unmbt/ciallo`、`unmbt/ciallo-id`、适配器/测试/生成器、数据闭环组含 `driver-mysql`、企业微包组含 `ciallo-blob`、SSR 组等）归入单个 `linked` 版本组，由 `moonset version` 统一规划版本并同步内部依赖（当前统一 `0.5.0`），消除跨组版本漂移；`examples/*` 因声明 `private = true` 被 `privatePackages` 自动排除于发版之外（禁止对 `examples/*` 手工裸跑 `moon publish`）。
+> **版本策略说明**：默认分支确认为 `master`。在 `v0.5.0` 完成基线收口后，`.changeset/config.json` 将 `"linked"` 清空为 `[]`，35 个根工作区公开包按真实 semver 独立演进（内部依赖变更由 `moonset version` 自动按拓扑同步），消除稳定底层包因边缘包修复产生的版本号跳跃；独立工作区公开包 `unmbt/ciallo-ssr-v8` 禁止写入根 `.changeset/*.md`（由 `scripts/lint-workflows.mbtx` 强制校验，并由 `scripts/sync-standalone-versions.mbtx` 同步依赖后独立发版）；`examples/*` 因声明 `private = true` 被 `privatePackages` 自动排除于发版之外（禁止对 `examples/*` 手工裸跑 `moon publish`）。
 
 ### 2.3 各模块 `moon.mod` 基线（三级依赖治理：Tier 0/1 零外部运行时依赖）
 
@@ -1859,7 +1826,7 @@ declare pub async fn serve(
     ```
     生成产物 `*.gen.mbt` 提交入库并由 CI 执行 `--check` 校验无漂移（下游 `moon add` 依赖包时绝不触发 `dev_build`）。
 - **核心子命令与 AST 边界策略**：
-  - **`ciallo-gen schema`（`v0.1`）**：`v0.1` 锁定支持 `struct`（含泛型）、Newtype 与纯无载荷 `enum`（对齐默认 `#derive(ToJson)` 纯字符串编码；遇到带载荷 ADT `enum` 时输出带源码行号的清晰诊断引导手写 `Schema`，自动推导延后至 `v0.1.x`）。**严格单一规范拼写（ADR-013）**：仅接受 `moon fmt` / `moon fix` 后的规范拼写 `Int32`、`UInt32` 与后缀 `T?`（遇旧写法 `Int`、`UInt` 或 `Option[T]` 直接输出带源码行号的诊断错误提示先格式化）；对结构体直接字段剥离外层 `T?` 生成 `ObjectField(required=false)` + 内部 `@schema.schema_ref_of((None : T?))`（严格对齐 `T | undefined`；配合 `Nullable[T]?` 原生表达 `PATCH` 三态）。
+  - **`ciallo-gen schema`**：支持 `struct`（含泛型与 `#ciallo.serde(rename_all=...)`/`#ciallo.rename(...)`）、Newtype、纯无载荷 `enum` 以及带载荷的 Tagged ADT `enum`（支持 `#ciallo.tag("type")` 自定义判别键，生成 `OneOf` Schema 与对应的 `ToJson`/`FromJson`）。**严格单一规范拼写（ADR-013）**：仅接受 `moon fmt` / `moon fix` 后的规范拼写 `Int32`、`UInt32` 与后缀 `T?`（遇旧写法 `Int`、`UInt` 或 `Option[T]` 直接输出带源码行号的诊断错误提示先格式化）；对结构体直接字段剥离外层 `T?` 生成 `ObjectField(required=false)` + 内部 `@schema.schema_ref_of((None : T?))`（严格对齐 `T | undefined`；配合 `Nullable[T]?` 原生表达 `PATCH` 三态）。
   - **`ciallo-gen eden --from openapi.json`（`v0.1`）**：配合 `@ciallo_testing.sync_openapi` 测试快照闭环，统一消费应用导出的 `openapi.json`（含 `#/components/schemas/`、`operationId`、`ResponseKind` 流式契约与 `x-ciallo-eden` 扩展），同时导出：① **强类型 MoonBit RPC SDK**；② **零依赖 TypeScript SDK（`.ts` + `.d.ts`）**（`NoContent` 映射为 `Promise<void>`，`Int64String` 严格映射为 `string`，`Nullable[T]` 映射为 `T | null`，可选字段 `T?` 映射为 `field?: T`，SSE/NDJSON 生成强类型 `AsyncGenerator<Frame>`，含全分支错误联合类型与 `--check` 漂移门禁）。
   - **`ciallo-gen wire` / `ciallo-gen orm` / `ciallo-gen migrate`（`v0.2`）**：编译期 DI `wire`（按包目录字典序扫描 `#ciallo.provider`，静态校验依赖 DAG）随多层数据组件在 `v0.2` 一并交付；同时解析 `#orm.*`/`#orm.sql` 生成 `*.orm.gen.mbt`（含包内 `UserQueries[E]`），并提供数据库迁移 `diff` / `status` / `apply` / `verify` / `seed`。
 
@@ -2786,3 +2753,37 @@ pub impl @static.AssetSource for CfAssetsSource
 - **`TestClient` 受控错误**：`get` / `delete` / `post_json` / `put_json` / `patch_json` / `ws` 移除 `abort()`，非法路径以 `raise Error` 传播受控错误（非法 URL 时为 `@url.UrlError`）。
 - **CLI 非零退出**：`ciallo-migrate` 与 `ciallo-qjs-pack` 错误路径改为 `stderr` 输出 + `@env.exit(1)`。
 - **Eden TS 运行时资源化**：`packages/gen/eden_ts_runtime.mbt` 以 `#|` 原始多行字符串集中维护静态 TS 运行时（`eden_ts_stream_helpers` / `eden_ts_runtime_prologue`），生成输出保持字节级一致。
+
+### 3.21 `v0.6` 契约增补（[ADR-029](../decisions/029-v8-ssr-engine-and-wintertc-shared-layer.md) + `CfKvStore` + `HttpClient` 装饰器 + MySQL CLI）
+
+```moonbit
+// --- unmbt/ciallo-js（packages/adapter-js, supported_targets = "-all+js"）---
+#external
+pub type JsKvNamespace
+
+pub struct CfKvStore { ... }
+pub fn CfKvStore::CfKvStore(ns : JsKvNamespace) -> CfKvStore { ... }
+declare pub fn CfKvStore::from_env(env : JsEnv, key~ : String = "KV") -> CfKvStore?
+declare pub fn JsEnv::get_kv(self : JsEnv, key : String) -> CfKvStore?
+declare pub impl @runtime.KvStore for CfKvStore
+// 注：正值 ttl_sec < 60 按 Cloudflare KV API 限制钳位为 60s；ttl_sec <= 0 删除键；
+// supports_atomic_cas 保持 false（CF KV 为最终一致性存储，不用于原子分布式锁）
+
+// --- HttpClient 装饰器与 WASI 客户端全选项转发 ---
+// ResilientHttpClient（unmbt/ciallo-resilience）与 TracingHttpClient（unmbt/ciallo-otel）
+// 均显式实现 @runtime.HttpClient::{send, send_no_redirect, send_with_options}，完整保留
+// follow_redirects / stream_response / total_timeout_ms / idle_read_timeout_ms /
+// max_response_bytes / decompress / on_redirect。
+// WasiHttpClient（unmbt/ciallo-wasi）显式实现 send_no_redirect 与 send_with_options
+// （映射 total_timeout_ms / idle_read_timeout_ms 至 WASI request-options，并强制执行
+// max_response_bytes / stream_response / decompress）。
+
+// --- unmbt/ciallo-blob（packages/kit-blob, --target js）---
+// R2BlobStore::get_stream 直连 R2ObjectBody.body (ReadableStream) + Range 下推与
+// ByteStream::with_cleanup 取消回收（无 .body 时回退 arrayBuffer() 分块流）。
+
+// --- unmbt/ciallo-ssr-wintertc & unmbt/ciallo-ssr-v8（ADR-029）---
+// packages/ssr-wintertc 提供引擎无关两阶段 WinterTC JS Bootstrap、OS CSPRNG 桩、
+// URL 解析与并发 SubFetch 桥接；packages/ssr-v8 独立工作区提供 V8 15.9 JIT SSR 引擎
+// （Heap Snapshot / ESM Code Cache / 原生 .ts / ICU Intl / WebAssembly / AsyncLocalStorage）。
+```

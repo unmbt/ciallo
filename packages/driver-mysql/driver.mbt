@@ -82,15 +82,15 @@ fn MysqlStmtLru::clear(self : MysqlStmtLru) -> Unit {
 
 ///|
 /// Active MySQL 5.7/8.0 wire connection with per-connection LRU prepared statement cache.
-pub struct MysqlConnection {
-  priv transport : &MysqlTransport
-  priv decoder : @proto.MysqlPacketDecoder
-  priv stmt_cache : MysqlStmtLru
-  priv mut connection_id : UInt32
-  priv mut server_version : String
-  priv mut capabilities : UInt32
-  priv mut wire_synced : Bool
-  priv mut closed : Bool
+struct MysqlConnection {
+  transport : &MysqlTransport
+  decoder : @proto.MysqlPacketDecoder
+  stmt_cache : MysqlStmtLru
+  mut connection_id : UInt32
+  mut server_version : String
+  mut capabilities : UInt32
+  mut wire_synced : Bool
+  mut closed : Bool
 }
 
 ///|
@@ -656,10 +656,10 @@ pub async fn MysqlConnection::close(self : MysqlConnection) -> Unit noraise {
 ///|
 /// Pooled MySQL 5.7 / 8.0 `SqlDriver` with connection health checks, cancellation tainting,
 /// per-connection LRU prepared statement cache, transactions/SAVEPOINT, and session-bound `GET_LOCK`.
-pub struct MysqlDriver {
-  priv config : MysqlConfig
-  priv connector : MysqlConnector
-  priv pool : @pool.Pool[MysqlConnection]
+struct MysqlDriver {
+  config : MysqlConfig
+  connector : MysqlConnector
+  pool : @pool.Pool[MysqlConnection]
 }
 
 ///|

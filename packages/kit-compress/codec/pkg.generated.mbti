@@ -37,16 +37,12 @@ pub(all) suberror CompressError {
 }
 
 // Types and methods
-pub struct GzipStreamEncoder {
-  // private fields
-}
+type GzipStreamEncoder
 pub fn GzipStreamEncoder::GzipStreamEncoder() -> Self
 pub fn GzipStreamEncoder::finish(Self) -> Bytes
 pub fn GzipStreamEncoder::push(Self, BytesView) -> Bytes
 
-pub struct InflateStreamDecoder {
-  // private fields
-}
+type InflateStreamDecoder
 pub fn InflateStreamDecoder::InflateStreamDecoder(max_output_bytes? : Int32, max_ratio? : Int32, chunk_size? : Int32) -> Self
 pub fn InflateStreamDecoder::finish(Self) -> Unit raise CompressError
 pub fn InflateStreamDecoder::is_finished(Self) -> Bool
@@ -55,9 +51,7 @@ pub fn InflateStreamDecoder::reset(Self) -> Unit
 pub fn InflateStreamDecoder::total_in(Self) -> Int64
 pub fn InflateStreamDecoder::total_out(Self) -> Int64
 
-pub struct ZlibStreamEncoder {
-  // private fields
-}
+type ZlibStreamEncoder
 pub fn ZlibStreamEncoder::ZlibStreamEncoder() -> Self
 pub fn ZlibStreamEncoder::finish(Self) -> Bytes
 pub fn ZlibStreamEncoder::push(Self, BytesView) -> Bytes

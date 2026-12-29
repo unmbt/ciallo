@@ -2,7 +2,7 @@
 
 - **状态**：Accepted
 - **日期**：2026-12-20
-- **关联规划**：[`docs/next-plan.md`](../next-plan.md)（`v0.5.0` Round 6：发版阻塞项 `B1`–`B4` 与 Breaking API 债务 `2.1`–`2.7`）
+- **关联规划**：[`docs/spec/roadmap-and-acceptance.md`](../spec/roadmap-and-acceptance.md)（`v0.5.0` Round 6：发版阻塞项 `B1`–`B4` 与 Breaking API 债务 `2.1`–`2.7`）
 - **关联决策**：[ADR-011](011-v1-rc1-alignment-and-contract-hardening.md)、[ADR-018](018-pipeline-composition-lockfree-context-and-module-decoupling.md)、[ADR-026](026-adapter-serve-options-and-trust-proxy.md)
 
 ## 1. 背景

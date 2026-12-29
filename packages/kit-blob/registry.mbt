@@ -9,10 +9,10 @@ pub let blob_registry_key : @runtime.ContextKey[BlobRegistry] = @runtime.Context
 ///|
 /// Named multi-instance `BlobStore` registry supporting runtime default-instance switching
 /// while preserving direct read/delete resolution by historical `instance_id`.
-pub struct BlobRegistry {
-  priv instances : Map[String, &BlobStore]
-  priv order : Array[String]
-  priv mut default_id : String?
+struct BlobRegistry {
+  instances : Map[String, &BlobStore]
+  order : Array[String]
+  mut default_id : String?
 }
 
 ///|

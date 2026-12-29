@@ -30,6 +30,11 @@ pub fn to_scheduled_handler(async (CfScheduledTrigger, @runtime.Env, @runtime.Ex
 // Errors
 
 // Types and methods
+type CfKvStore
+pub fn CfKvStore::CfKvStore(JsKvNamespace) -> Self
+pub fn CfKvStore::from_env(JsEnv, key? : String) -> Self?
+pub impl @runtime.KvStore for CfKvStore
+
 #derive(Eq, @debug.Debug)
 pub(all) struct CfQueueEntry {
   id : String
@@ -45,9 +50,7 @@ pub(all) struct CfScheduledTrigger {
   scheduled_time_ms : Int64
 }
 
-pub struct FetchHttpClient {
-  // private fields
-}
+type FetchHttpClient
 pub impl @runtime.HttpClient for FetchHttpClient
 
 #external
@@ -55,6 +58,7 @@ pub type JsEnv
 pub fn JsEnv::copy_vars(Self, @runtime.EnvBuilder, Array[String]) -> @runtime.EnvBuilder
 pub fn[T] JsEnv::get_binding_raw(Self, String) -> T?
 pub fn JsEnv::get_fetcher(Self, String) -> JsFetcher?
+pub fn JsEnv::get_kv(Self, String) -> CfKvStore?
 pub fn JsEnv::get_var(Self, String) -> String?
 pub fn JsEnv::has(Self, String) -> Bool
 
@@ -64,11 +68,12 @@ pub type JsExecutionContext
 #external
 pub type JsFetcher
 
-pub struct JsHttpServer {
-  // private fields
-}
+type JsHttpServer
 pub async fn JsHttpServer::close(Self, shutdown_timeout_ms? : Int32) -> Unit
 pub fn JsHttpServer::port(Self) -> Int32
+
+#external
+pub type JsKvNamespace
 
 #external
 pub type JsQueueBatch
@@ -108,9 +113,7 @@ pub(all) struct JsWsHandler {
 }
 pub fn JsWsHandler::JsWsHandler(on_open? : (JsWsSession) -> Unit, on_message~ : (JsWsSession, @http.WsMessage) -> Unit, on_close? : (JsWsSession, @http.WsCloseCode, String) -> Unit) -> Self
 
-pub struct JsWsPeer {
-  // private fields
-}
+type JsWsPeer
 pub async fn JsWsPeer::close(Self, code? : @http.WsCloseCode, reason? : String) -> Unit
 pub fn JsWsPeer::from_js_socket(JsWebSocket) -> Self
 pub async fn JsWsPeer::recv(Self) -> @http.WsMessage? raise @http.WsError

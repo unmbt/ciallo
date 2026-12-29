@@ -55,9 +55,7 @@ pub impl @json.FromJson for Base64Bytes
 pub impl @json.ToJson for Base64Bytes
 pub impl Schema for Base64Bytes
 
-pub struct CompiledSchema {
-  // private fields
-}
+type CompiledSchema
 pub fn CompiledSchema::coerce_query_params(Self, Map[String, Array[String]]) -> @json.Json raise ValidationError
 pub fn CompiledSchema::coerce_string_map(Self, Map[String, String]) -> @json.Json raise ValidationError
 pub fn CompiledSchema::compile(SchemaNode) -> Self
@@ -75,9 +73,7 @@ pub(all) struct CursorPage[T] {
 pub impl[T : Schema] Schema for CursorPage[T]
 
 #derive(Eq, @debug.Debug)
-pub struct FieldMask {
-  // private fields
-}
+type FieldMask
 pub fn FieldMask::contains(Self, StringView) -> Bool
 pub fn FieldMask::empty() -> Self
 pub fn FieldMask::is_empty(Self) -> Bool

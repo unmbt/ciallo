@@ -972,7 +972,7 @@ fn parse_schema_defs(
             raise GenError::UnsupportedConstruct(
               file~,
               line=decl_line,
-              message="#ciallo.schema only supports struct, newtype struct, and unit enum declarations",
+              message="#ciallo.schema only supports struct, newtype struct, unit enum, and tagged enum declarations",
             )
         }
       }

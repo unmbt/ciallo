@@ -115,9 +115,9 @@ fn dialect_label(kind : @dialect.DialectKind) -> String {
 ///|
 /// Built-in readiness `HealthCheck` executing `SELECT 1` against a `@query.Db`,
 /// recording the SQL dialect and elapsed duration in microseconds.
-pub struct SqlHealthCheck {
-  priv name : String
-  priv db : @query.Db
+struct SqlHealthCheck {
+  name : String
+  db : @query.Db
 }
 
 ///|
@@ -203,12 +203,12 @@ impl @runtime.Lifecycle for OrmLifecycle with fn on_stop(self) -> Unit {
 /// - Per-request `Env`-bound `Db` mode (Cloudflare Workers D1): omits singleton provider/health/lifecycle,
 ///   registers `data_error_mapper`, seeds the Env binding into request locals during Stage 2, and enriches
 ///   the effective per-request `Db` (including route-level local overrides) with `traceparent`/`route`/`actor_id`.
-pub struct OrmBundle {
-  priv name : String
-  priv seed : String?
-  priv db : @query.Db?
-  priv on_close : (async () -> Unit)?
-  priv actor_id_extractor : ((@core.Context) -> String?)?
+struct OrmBundle {
+  name : String
+  seed : String?
+  db : @query.Db?
+  on_close : (async () -> Unit)?
+  actor_id_extractor : ((@core.Context) -> String?)?
 }
 
 ///|

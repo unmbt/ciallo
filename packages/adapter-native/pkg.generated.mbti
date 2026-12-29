@@ -23,9 +23,7 @@ pub async fn serve_with_ws(@core.App, ws_routes~ : Map[String, async (NativeWsCo
 // Errors
 
 // Types and methods
-pub struct NativeHttpClient {
-  // private fields
-}
+type NativeHttpClient
 pub fn NativeHttpClient::close(Self) -> Unit
 pub impl @runtime.HttpClient for NativeHttpClient
 

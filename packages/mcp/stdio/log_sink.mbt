@@ -2,9 +2,9 @@
 /// Synchronous `@ciallo_log.LogSink` that bridges structured `ciallo-log` records
 /// into MCP `notifications/message` frames (respecting `logging/setLevel`),
 /// never writing raw text to `stdout`.
-pub struct McpLogSink {
-  priv mut server_opt : @ciallo_mcp.McpServer?
-  priv logger_name : String?
+struct McpLogSink {
+  mut server_opt : @ciallo_mcp.McpServer?
+  logger_name : String?
 }
 
 ///|

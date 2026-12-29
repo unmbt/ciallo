@@ -1,11 +1,11 @@
 ///|
 /// In-memory duplex WebSocket endpoint used by `TestClient::ws` for zero-socket
 /// integration testing of `App::ws` routes, auth guards, and deferred cleanups.
-pub struct TestWsSession {
-  priv tx : @aqueue.Queue[@http.WsMessage?]
-  priv rx : @aqueue.Queue[@http.WsMessage?]
-  priv self_closed : Ref[Bool]
-  priv peer_closed : Ref[Bool]
+struct TestWsSession {
+  tx : @aqueue.Queue[@http.WsMessage?]
+  rx : @aqueue.Queue[@http.WsMessage?]
+  self_closed : Ref[Bool]
+  peer_closed : Ref[Bool]
 }
 
 ///|

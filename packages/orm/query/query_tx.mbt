@@ -1,12 +1,12 @@
 ///|
 /// 闭包式数据库事务句柄（支持嵌套 SAVEPOINT 与异常/取消自动回滚）
-pub struct DbTx {
-  priv raw : &@driver.SqlTx
-  priv hooks : Array[&QueryHook]
-  priv telemetry : @telemetry.TelemetryConfig
-  priv default_ctx : QueryContext
-  priv sp_seq : Ref[Int32]
-  priv mut closed : Bool
+struct DbTx {
+  raw : &@driver.SqlTx
+  hooks : Array[&QueryHook]
+  telemetry : @telemetry.TelemetryConfig
+  default_ctx : QueryContext
+  sp_seq : Ref[Int32]
+  mut closed : Bool
 }
 
 ///|

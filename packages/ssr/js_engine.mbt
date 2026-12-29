@@ -347,9 +347,9 @@ async fn webstd_resp_to_js_native(resp : @http.Response) -> JsNativeResponse {
 ///|
 /// Native JS/Edge SSR engine directly invoking a host V8/Bun/CF Workers ESM WinterTC `fetch` handler
 /// with zero JSON serialization overhead and `FixedArray`/`Bytes` FFI boundaries.
-pub struct JsNativeModuleEngine {
-  priv handler : JsFetchHandler
-  priv patch_global_fetch : Bool
+struct JsNativeModuleEngine {
+  handler : JsFetchHandler
+  patch_global_fetch : Bool
 }
 
 ///|

@@ -60,6 +60,12 @@ pub(open) trait WasiOutgoingHost {
 ///|
 /// `@runtime.HttpClient` implementation backed by `wasi:http/outgoing-handler@0.2.0` + `wasi:io/poll@0.2.0`.
 /// Supports streaming request/response bodies and WASI `request-options` timeouts.
+///
+/// `send_with_options` honors `total_timeout_ms` (overrides connect/first-byte timeouts),
+/// `idle_read_timeout_ms` (overrides `between-bytes-timeout`), `max_response_bytes`,
+/// `stream_response`, and `decompress` (`false` adds `accept-encoding: identity` if absent).
+/// Because `wasi:http/outgoing-handler@0.2.0` is a single-hop transport that does not auto-follow
+/// redirects, `send_no_redirect` returns 3xx responses directly without following `Location`.
 pub struct WasiHttpClient {
   host : &WasiOutgoingHost
   connect_timeout_ms : Int32?
@@ -196,7 +202,15 @@ fn write_chunked_outgoing(
 }
 
 ///|
-pub impl @runtime.HttpClient for WasiHttpClient with fn send(self, req) -> @http.Response raise @runtime.RuntimeError {
+async fn WasiHttpClient::send_impl(
+  self : WasiHttpClient,
+  req : @http.Request,
+  stream_response~ : Bool,
+  total_timeout_ms~ : Int32?,
+  idle_read_timeout_ms~ : Int32?,
+  max_response_bytes~ : Int64?,
+  decompress~ : Bool,
+) -> @http.Response raise @runtime.RuntimeError {
   let host = self.host
   let authority = if !req.url.host.is_empty() {
     req.url.host
@@ -219,8 +233,12 @@ pub impl @runtime.HttpClient for WasiHttpClient with fn send(self, req) -> @http
   }
   // Build WASI fields (skip forbidden hop-by-hop headers rejected by WASI HTTP P2 host)
   let fields = WasiFields::WasiFields()
+  let mut has_accept_encoding = false
   for pair in req.headers.entries() {
     let low = pair.0.to_lower()
+    if low == "accept-encoding" {
+      has_accept_encoding = true
+    }
     if low == "host" ||
       low == "transfer-encoding" ||
       low == "connection" ||
@@ -231,6 +249,9 @@ pub impl @runtime.HttpClient for WasiHttpClient with fn send(self, req) -> @http
       continue
     }
     fields.append_str(pair.0[:], pair.1[:])
+  }
+  if !decompress && !has_accept_encoding {
+    fields.append_str("accept-encoding", "identity")
   }
   let out_req = host.new_outgoing_request(fields) catch {
     err => raise wasi_err_to_runtime_error(err)
@@ -269,9 +290,21 @@ pub impl @runtime.HttpClient for WasiHttpClient with fn send(self, req) -> @http
     _ => ()
   })
 
-  let c_ns = ms_to_ns_opt(self.connect_timeout_ms)
-  let fb_ns = ms_to_ns_opt(self.first_byte_timeout_ms)
-  let bb_ns = ms_to_ns_opt(self.between_bytes_timeout_ms)
+  let eff_connect_ms = match total_timeout_ms {
+    Some(ms) if ms > 0 => Some(ms)
+    _ => self.connect_timeout_ms
+  }
+  let eff_first_byte_ms = match total_timeout_ms {
+    Some(ms) if ms > 0 => Some(ms)
+    _ => self.first_byte_timeout_ms
+  }
+  let eff_between_ms = match idle_read_timeout_ms {
+    Some(ms) if ms > 0 => Some(ms)
+    _ => self.between_bytes_timeout_ms
+  }
+  let c_ns = ms_to_ns_opt(eff_connect_ms)
+  let fb_ns = ms_to_ns_opt(eff_first_byte_ms)
+  let bb_ns = ms_to_ns_opt(eff_between_ms)
   let opts_opt : WasiHandle? = if c_ns is Some(_) ||
     fb_ns is Some(_) ||
     bb_ns is Some(_) {
@@ -426,55 +459,150 @@ pub impl @runtime.HttpClient for WasiHttpClient with fn send(self, req) -> @http
         }
       }
     }
-    let byte_stream = @http.ByteStream::ByteStream(
-      next_chunk=() => {
-        if closed.val {
-          return None
-        }
-        let sh = match stream_opt.val {
-          Some(h) => h
-          None => {
-            let h = host.incoming_body_stream(in_body) catch {
+    if stream_response {
+      let total_read : Ref[Int64] = { val: 0L, }
+      let byte_stream = @http.ByteStream::ByteStream(
+        next_chunk=() => {
+          if closed.val {
+            return None
+          }
+          let sh = match stream_opt.val {
+            Some(h) => h
+            None => {
+              let h = host.incoming_body_stream(in_body) catch {
+                err => {
+                  cleanup(false)
+                  raise @http.StreamError::StreamReadError(
+                    "WASI incoming-body.stream failed: \{Repr(err)}",
+                  )
+                }
+              }
+              stream_opt.val = Some(h)
+              h
+            }
+          }
+          for ;; {
+            let read_res = host.input_stream_blocking_read(sh, chunk_size) catch {
               err => {
                 cleanup(false)
                 raise @http.StreamError::StreamReadError(
-                  "WASI incoming-body.stream failed: \{Repr(err)}",
+                  "WASI input-stream.blocking-read failed: \{Repr(err)}",
                 )
               }
             }
-            stream_opt.val = Some(h)
-            h
-          }
-        }
-        for ;; {
-          let read_res = host.input_stream_blocking_read(sh, chunk_size) catch {
-            err => {
-              cleanup(false)
-              raise @http.StreamError::StreamReadError(
-                "WASI input-stream.blocking-read failed: \{Repr(err)}",
-              )
-            }
-          }
-          match read_res {
-            WasiStreamRead::Chunk(chunk) =>
-              if !chunk.is_empty() {
-                return Some(chunk)
+            match read_res {
+              WasiStreamRead::Chunk(chunk) =>
+                if !chunk.is_empty() {
+                  total_read.val = total_read.val + chunk.length().to_int64()
+                  match max_response_bytes {
+                    Some(limit) if limit > 0L && total_read.val > limit => {
+                      cleanup(false)
+                      raise @http.StreamError::PayloadTooLarge(limit)
+                    }
+                    _ => ()
+                  }
+                  return Some(chunk)
+                }
+              WasiStreamRead::Closed => {
+                cleanup(true)
+                return None
               }
-            WasiStreamRead::Closed => {
-              cleanup(true)
-              return None
-            }
-            WasiStreamRead::.. => {
-              cleanup(false)
-              return None
+              WasiStreamRead::.. => {
+                cleanup(false)
+                return None
+              }
             }
           }
+        },
+        cancel=_reason => cleanup(false),
+      )
+      @http.Body::Stream(byte_stream)
+    } else {
+      defer cleanup(false)
+      let sh = host.incoming_body_stream(in_body) catch {
+        err => raise wasi_err_to_runtime_error(err)
+      }
+      stream_opt.val = Some(sh)
+      let buf = Buffer()
+      let mut total : Int64 = 0L
+      for ;; {
+        let read_res = host.input_stream_blocking_read(sh, chunk_size) catch {
+          err => raise wasi_err_to_runtime_error(err)
         }
-      },
-      cancel=_reason => cleanup(false),
-    )
-    @http.Body::Stream(byte_stream)
+        match read_res {
+          WasiStreamRead::Chunk(chunk) =>
+            if !chunk.is_empty() {
+              total += chunk.length().to_int64()
+              match max_response_bytes {
+                Some(limit) if limit > 0L && total > limit =>
+                  raise @runtime.RuntimeError::IoFailure(
+                    "WASI HTTP response exceeded max_response_bytes (\{limit})",
+                  )
+                _ => ()
+              }
+              buf.write_bytesview(chunk[:])
+            }
+          WasiStreamRead::Closed => {
+            cleanup(true)
+            break
+          }
+          WasiStreamRead::.. => {
+            cleanup(false)
+            break
+          }
+        }
+      }
+      let bytes = buf.to_bytes()
+      if bytes.is_empty() {
+        @http.Body::Empty
+      } else {
+        @http.Body::Bytes(bytes)
+      }
+    }
   }
 
   @http.Response::Response(status~, headers~, body~)
+}
+
+///|
+pub impl @runtime.HttpClient for WasiHttpClient with fn send(self, req) -> @http.Response raise @runtime.RuntimeError {
+  self.send_impl(
+    req,
+    stream_response=true,
+    total_timeout_ms=None,
+    idle_read_timeout_ms=None,
+    max_response_bytes=None,
+    decompress=true,
+  )
+}
+
+///|
+pub impl @runtime.HttpClient for WasiHttpClient with fn send_no_redirect(
+  self,
+  req,
+) -> @http.Response raise @runtime.RuntimeError {
+  self.send_impl(
+    req,
+    stream_response=true,
+    total_timeout_ms=None,
+    idle_read_timeout_ms=None,
+    max_response_bytes=None,
+    decompress=true,
+  )
+}
+
+///|
+pub impl @runtime.HttpClient for WasiHttpClient with fn send_with_options(
+  self,
+  req,
+  options,
+) -> @http.Response raise @runtime.RuntimeError {
+  self.send_impl(
+    req,
+    stream_response=options.stream_response,
+    total_timeout_ms=options.total_timeout_ms,
+    idle_read_timeout_ms=options.idle_read_timeout_ms,
+    max_response_bytes=options.max_response_bytes,
+    decompress=options.decompress,
+  )
 }

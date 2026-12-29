@@ -9,11 +9,11 @@ priv struct JarCookie {
 }
 
 ///|
-pub struct TestClient {
-  priv app : @core.App
-  priv env : @runtime.Env
-  priv cookies : Array[JarCookie]
-  priv mut bearer : String?
+struct TestClient {
+  app : @core.App
+  env : @runtime.Env
+  cookies : Array[JarCookie]
+  mut bearer : String?
 }
 
 ///|

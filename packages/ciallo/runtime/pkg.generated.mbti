@@ -28,18 +28,14 @@ pub(all) suberror RuntimeError {
 }
 
 // Types and methods
-pub struct ContextKey[T] {
-  // private fields
-}
+type ContextKey[T]
 pub fn[T] ContextKey::ContextKey(String, missing_status? : Int32, missing_detail? : String) -> Self[T]
 pub fn[T] ContextKey::missing_detail(Self[T]) -> String?
 pub fn[T] ContextKey::missing_status(Self[T]) -> Int32
 pub fn[T] ContextKey::name(Self[T]) -> String
 pub fn[T, U] ContextKey::same_key(Self[T], Self[U]) -> Bool
 
-pub struct ContextStore {
-  // private fields
-}
+type ContextStore
 pub fn ContextStore::ContextStore() -> Self
 pub fn ContextStore::clone(Self) -> Self
 pub fn[T] ContextStore::contains(Self, ContextKey[T]) -> Bool
@@ -47,34 +43,26 @@ pub fn[T] ContextStore::get(Self, ContextKey[T]) -> T?
 pub fn ContextStore::merge_from(Self, Self, allow_override? : Bool) -> String?
 pub fn[T] ContextStore::set(Self, ContextKey[T], T) -> Unit
 
-pub struct Env {
-  // private fields
-}
+type Env
 pub fn Env::Env(vars? : Map[String, String]) -> Self
 pub fn[T] Env::get_binding(Self, ContextKey[T]) -> T?
 pub fn Env::get_var(Self, StringView) -> String?
 pub fn Env::require_var(Self, StringView) -> String raise RuntimeError
 pub fn[T] Env::with_binding(Self, ContextKey[T], T) -> Self
 
-pub struct EnvBuilder {
-  // private fields
-}
+type EnvBuilder
 pub fn EnvBuilder::EnvBuilder(vars? : Map[String, String]) -> Self
 pub fn[T] EnvBuilder::bind(Self, ContextKey[T], T) -> Self
 pub fn EnvBuilder::build(Self) -> Env
 pub fn EnvBuilder::set_var(Self, StringView, StringView) -> Self
 
-pub struct ExecutionContext {
-  // private fields
-}
+type ExecutionContext
 pub fn ExecutionContext::ExecutionContext(schedule_fn? : (async () -> Unit) -> Unit) -> Self
 pub async fn ExecutionContext::drain_background(Self) -> Unit
 pub fn ExecutionContext::has_scheduler(Self) -> Bool
 pub fn ExecutionContext::wait_until(Self, async () -> Unit) -> Unit
 
-pub struct FixedClock {
-  // private fields
-}
+type FixedClock
 pub fn FixedClock::FixedClock(start_micros? : Int64, step_micros? : Int64) -> Self
 pub fn FixedClock::advance(Self, Int64) -> Unit
 pub impl Clock for FixedClock
@@ -99,16 +87,12 @@ pub(all) struct HttpSendOptions {
 }
 pub fn HttpSendOptions::HttpSendOptions(follow_redirects? : Bool, stream_response? : Bool, total_timeout_ms? : Int32, idle_read_timeout_ms? : Int32, max_response_bytes? : Int64, decompress? : Bool, on_redirect? : (Int32, String, String) -> RedirectDecision) -> Self
 
-pub struct KvDistributedLock {
-  // private fields
-}
+type KvDistributedLock
 pub fn KvDistributedLock::KvDistributedLock(&KvStore, key_prefix? : String, clock? : &Clock, seed? : UInt64) -> Self
 pub async fn KvDistributedLock::try_acquire(Self, key~ : StringView, ttl_ms~ : Int64) -> &DistributedLockLease? raise RuntimeError
 pub impl DistributedLock for KvDistributedLock
 
-pub struct KvDistributedLockLease {
-  // private fields
-}
+type KvDistributedLockLease
 pub async fn KvDistributedLockLease::extend_ttl(Self, ttl_ms~ : Int64) -> Bool raise RuntimeError
 pub fn KvDistributedLockLease::is_released(Self) -> Bool
 pub fn KvDistributedLockLease::key(Self) -> String
@@ -116,15 +100,11 @@ pub fn KvDistributedLockLease::owner_token(Self) -> String
 pub async fn KvDistributedLockLease::release(Self) -> Bool raise RuntimeError
 pub impl DistributedLockLease for KvDistributedLockLease
 
-pub struct MemoryKv {
-  // private fields
-}
+type MemoryKv
 pub fn MemoryKv::MemoryKv(clock? : &Clock, max_entries? : Int32) -> Self
 pub impl KvStore for MemoryKv
 
-pub struct MockHttpClient {
-  // private fields
-}
+type MockHttpClient
 pub fn MockHttpClient::MockHttpClient(async (@http.Request) -> @http.Response raise RuntimeError) -> Self
 pub impl HttpClient for MockHttpClient
 
@@ -153,9 +133,7 @@ pub fn TraceContext::child_span(Self, &Clock) -> Self
 pub fn TraceContext::new_root(&Clock) -> Self
 pub fn TraceContext::to_traceparent(Self) -> String
 
-pub struct WsUpgradeSlot {
-  // private fields
-}
+type WsUpgradeSlot
 pub fn WsUpgradeSlot::WsUpgradeSlot() -> Self
 pub fn WsUpgradeSlot::is_set(Self) -> Bool
 pub fn WsUpgradeSlot::set(Self, async (&WsPeer) -> Unit) -> Unit

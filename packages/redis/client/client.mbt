@@ -215,21 +215,21 @@ priv struct PendingItem {
 
 ///|
 /// 高吞吐无锁协作式 Redis 客户端：内置 Auto-Pipelining 写合并与按完整 Key 隔离的 SingleFlight 回源合并
-pub struct RedisClient {
-  priv config : RedisConfig
-  priv mut transport : &RedisTransport
-  priv reconnect_fn : (async () -> &RedisTransport raise @codec.DataError)?
-  priv telemetry : @telemetry.TelemetryConfig
-  priv on_push : ((Array[@resp.RespValue]) -> Unit)?
-  priv pending : Array[PendingItem]
-  priv mut flushing : Bool
-  priv mut bg_flusher_active : Bool
-  priv wakeup_cond : @async.Cond
-  priv mut poisoned : Bool
-  priv mut reconnecting : Bool
-  priv reconnect_cond : @async.Cond
-  priv mut closed : Bool
-  priv sf : @telemetry.SingleFlight[String]
+struct RedisClient {
+  config : RedisConfig
+  mut transport : &RedisTransport
+  reconnect_fn : (async () -> &RedisTransport raise @codec.DataError)?
+  telemetry : @telemetry.TelemetryConfig
+  on_push : ((Array[@resp.RespValue]) -> Unit)?
+  pending : Array[PendingItem]
+  mut flushing : Bool
+  mut bg_flusher_active : Bool
+  wakeup_cond : @async.Cond
+  mut poisoned : Bool
+  mut reconnecting : Bool
+  reconnect_cond : @async.Cond
+  mut closed : Bool
+  sf : @telemetry.SingleFlight[String]
 }
 
 ///|
@@ -1370,10 +1370,10 @@ pub async fn[R] LuaScript::eval(
 
 ///|
 /// 独占连接 Pub/Sub 会话（与命令 Auto-Pipelining 通道物理隔离，严禁与普通 GET/SET 争抢同一 TCP 流）
-pub struct RedisPubSub {
-  priv transport : &RedisTransport
-  priv mut subscribed_count : Int32
-  priv mut closed : Bool
+struct RedisPubSub {
+  transport : &RedisTransport
+  mut subscribed_count : Int32
+  mut closed : Bool
 }
 
 ///|

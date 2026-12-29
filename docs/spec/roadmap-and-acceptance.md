@@ -184,7 +184,33 @@ AI 智能体必须按 **v0.1（Phase 0 → Phase 6）→ v0.2（Phase 7 → Phas
 
 ---
 
+## v0.4 ~ v0.5：三轨 SSR、官方 MySQL、企业安全/调度/流式代理与发版收口（已完成）
+
+- **`v0.4`（Phase 11，ADR-017 / ADR-018）**：落地 `unmbt/ciallo-ssr`、`unmbt/ciallo-ssr-rabbita`、`unmbt/ciallo-ssr-qjs` + `ciallo-qjs-pack` 单二进制打包器、延迟 `Global` 钩子合并、`AroundHook`、`App::mount`、无锁 `ContextKey[T]`、`MultipartReader`、高阶 SQL AST / `*_returning` 与 `unmbt/ciallo-orm/testing` 回滚代理。
+- **`v0.5`（Round 1 ~ Round 6，ADR-019 ~ ADR-028）**：交付可写流式 `unmbt/ciallo-blob`（Local / R2 / S3 SigV4 / `BlobRegistry`）、`unmbt/ciallo-compress`、`unmbt/ciallo-static`、`js/` 伴生 pnpm 工作区（`@unmbt/ciallo-cli` / `@unmbt/vite-plugin-ciallo` / `@unmbt/ciallo-testing`）、官方 `unmbt/ciallo-driver-mysql` 与 MySQL 方言/迁移/Outbox 闭环、`TokenSessionBundle` / `SafeAuth` / `AeadKeyRing`、`RedisLock` / `CronRunner` / 统一 `DistributedLock` 与 `KvStore` CAS、双端全链路流式 `HttpClient` 及 Round 6 契约收口。
+
+---
+
+## v0.6：三轨 SSR 演进（V8）、包边界清理与后续规划
+
+### 已完成交付
+
+1. **三轨 SSR V8 引擎与引擎无关 WinterTC 共享层（[ADR-029](../decisions/029-v8-ssr-engine-and-wintertc-shared-layer.md)，`REQ-SSR-08`）**：抽离 `unmbt/ciallo-ssr-wintertc`（两阶段 Bootstrap + OS CSPRNG 桩 + 并发 SubFetch），并在独立工作区 `packages/ssr-v8` 交付基于 V8 15.9 的 `unmbt/ciallo-ssr-v8`（Heap Snapshot、ESM Code Cache、原生 `.ts`、ICU `Intl`、`WebAssembly`、`AsyncLocalStorage` 与三平台 CI）。
+2. **`require_key_guard` 语义化 Breaking 清理（`unmbt/ciallo`）**：移除 `require_key_guard` 上原先被静默忽略的 `include_providers` 占位参数，替换为显式 `local_only~ : Bool = false`（`true` 时仅查 `ctx.get_local(key)`，防止 `app.provide`/`Env` 绕过请求级局部状态校验）。
+3. **拆分独立 `unmbt/ciallo-static-cf`（解除 `ciallo-static` 对 `ciallo-js` 顶层依赖）**：将 `CfAssetsSource` 拆为独立 `--target js` 包 `packages/kit-static-cf`，使 `unmbt/ciallo-static` 恢复纯粹四目标核心（仅依赖 `webstd` + `ciallo`）。
+4. **移除 `.changeset/config.json` 全仓 `linked` 联动组**：将 `"linked"` 清空为 `[]`，各公开包按真实 semver 独立演进，避免无关底层包（如 `webstd`、`ciallo-id`）因边缘包修复产生版本号跳跃。
+5. **实库 MySQL `ciallo-migrate` CLI 与非破坏性能力补齐**：`ciallo-migrate` 原生 CLI 接入 `unmbt/ciallo-driver-mysql` 支持 `mysql://` DSN 与方言感知只读 dry-run；`ResilientHttpClient` / `TracingHttpClient` / `WasiHttpClient` 完整转发 `send_with_options` / `send_no_redirect`；`unmbt/ciallo-js` 新增 Cloudflare `CfKvStore`（`JsEnv::get_kv` / `CfKvStore::from_env`）；`R2BlobStore::get_stream` 直连 `R2ObjectBody.body` `ReadableStream` 流式读取。
+
+### 开放规划项（后续 v0.6+ / 下一 Breaking 窗口评估）
+
+1. **`JsServeOptions` 与 `NativeServerOptions` 深度对齐**：评估在 Node.js / Bun `serve()` 补齐 `header_timeout_ms`、`max_body_bytes`、`max_connections` 等服务端防护配置项，与 `NativeServerOptions` 形成完整对称契约。
+2. **`RouteOptions` 与 `HttpError` 进一步收敛统一**：在下一 Breaking 窗口评估收敛历史兼容构造器与可选字段冗余，进一步降低路由声明与错误映射心智负担。
+3. **零依赖 `@unmbt/ciallo-client` 与 `ciallo-gen eden --split-by-tag`**：待前端大型多模块 OpenAPI 消费场景提出明确需求时，评估拆分零依赖 npm 运行时伴生包 `@unmbt/ciallo-client`，并将 `ciallo-gen eden -o` 从单文件扩展至支持按 OpenAPI Tag 拆分的目录输出契约（详见 [architecture-and-contracts.md](./architecture-and-contracts.md#317-v05-round-4-wave-3-契约增补adr-021-5)）。
+
+---
+
 ## 独立孵化轨道（Incubation，不阻塞主线发布）
 
 - **`unmbt/ciallo-mongo`**：纯 MoonBit BSON 1.1 + `OP_MSG` + `SCRAM-SHA-256` + 副本集 SDAM 拓扑发现 + 嵌套点路径 `DocField` + ADT 原子更新 + `|>` 聚合管道（完整契约已冻结于 [data-suite-contracts.md](data-suite-contracts.md#5-unmbtciallo-mongo-契约独立孵化轨道--incubation)，`REQ-MONGO-01` ~ `REQ-MONGO-03`）。
-- **`ciallo-orm` MySQL 方言扩展**：在 `v0.2` PostgreSQL + SQLite/D1 稳定后作为独立方言插件增补。
+
+> 注：原孵化清单中的 MySQL 方言扩展已于 `v0.5` Round 3 正式毕业并进入主线（`unmbt/ciallo-driver-mysql` + `ciallo-orm` + `ciallo-migrate` CLI + `ciallo-queue-outbox`，见 [ADR-022](../decisions/022-mysql-driver-and-dialect-completeness.md)）。

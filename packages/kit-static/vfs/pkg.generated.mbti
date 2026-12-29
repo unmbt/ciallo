@@ -55,9 +55,7 @@ pub fn EmbeddedAsset::EmbeddedAsset(path~ : String, bytes~ : Bytes, content_type
 pub fn EmbeddedAsset::from_text(path~ : String, text~ : String, content_type? : String, etag? : String, last_modified_secs? : Int64, br_bytes? : Bytes, gzip_bytes? : Bytes, cache_control? : String) -> Self
 
 #derive(Eq, @debug.Debug)
-pub struct MemoryAssetSource {
-  // private fields
-}
+type MemoryAssetSource
 pub fn MemoryAssetSource::MemoryAssetSource(assets? : Array[EmbeddedAsset]) -> Self
 pub fn MemoryAssetSource::from_map(Map[String, EmbeddedAsset]) -> Self
 pub fn MemoryAssetSource::get(Self, String) -> EmbeddedAsset?

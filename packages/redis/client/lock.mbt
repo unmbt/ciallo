@@ -34,11 +34,11 @@ let redis_lock_extend_sha1 : String = sha1_str_hex(redis_lock_extend_lua)
 ///|
 /// Distributed mutual-exclusion lock manager backed by Redis `SET NX PX` and
 /// atomic Lua CAS `PEXPIRE`/`DEL` scripts (ADR-024).
-pub struct RedisLock {
-  priv client : RedisClient
-  priv key_prefix : String
-  priv instance_id : String
-  priv mut token_seq : Int64
+struct RedisLock {
+  client : RedisClient
+  key_prefix : String
+  instance_id : String
+  mut token_seq : Int64
 }
 
 ///|
@@ -73,11 +73,11 @@ fn RedisLock::next_owner_token(self : RedisLock) -> String {
 ///|
 /// Held distributed lock lease bound to a unique high-entropy `owner_token`.
 /// `extend` and `release` atomically verify ownership in Redis via Lua before mutating the key.
-pub struct RedisLockLease {
-  priv client : RedisClient
-  priv key : String
-  priv owner_token : String
-  priv mut released : Bool
+struct RedisLockLease {
+  client : RedisClient
+  key : String
+  owner_token : String
+  mut released : Bool
 }
 
 ///|

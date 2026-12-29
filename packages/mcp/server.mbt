@@ -107,11 +107,11 @@ fn RegisteredPrompt::to_json(self : RegisteredPrompt) -> Json {
 ///|
 /// Per-connection / per-session mutable state for `McpServer` (isolating concurrent
 /// Stdio and Streamable HTTP sessions from mutating shared server state).
-pub struct McpSessionState {
-  priv mut negotiated_version : String
-  priv mut min_log_level : McpLogLevel
-  priv subscribed_uris : Map[String, Bool]
-  priv mut notification_sink : ((Json) -> Unit)?
+struct McpSessionState {
+  mut negotiated_version : String
+  mut min_log_level : McpLogLevel
+  subscribed_uris : Map[String, Bool]
+  mut notification_sink : ((Json) -> Unit)?
 }
 
 ///|

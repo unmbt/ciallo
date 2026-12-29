@@ -18,10 +18,10 @@ pub(all) suberror RequestStateError {
 ///
 /// where `bindTag = b64url(HMAC-SHA256(key, "mcp.requestState.bind:" + bind_value)[:16])`.
 /// Signed, not encrypted; verification is fail-closed and constant-time.
-pub struct RequestStateCodec {
-  priv key : Bytes
-  priv ttl_seconds : Int64
-  priv has_bind : Bool
+struct RequestStateCodec {
+  key : Bytes
+  ttl_seconds : Int64
+  has_bind : Bool
 }
 
 ///|

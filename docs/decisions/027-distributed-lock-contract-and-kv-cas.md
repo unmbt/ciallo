@@ -2,7 +2,7 @@
 
 - **状态**：Accepted
 - **日期**：2026-12-19
-- **关联规划**：[`docs/next-plan.md`](../next-plan.md)（`v0.5` Round 4 Wave 4：`TASK-13`、`TASK-14`）
+- **关联规划**：[`docs/spec/roadmap-and-acceptance.md`](../spec/roadmap-and-acceptance.md)（`v0.5` Round 4 Wave 4：`TASK-13`、`TASK-14`）
 - **关联决策**：[ADR-012](012-int32-nullable-cancel-safety-and-v01-slimming.md)、[ADR-024](024-cron-runner-and-distributed-lock.md)
 
 ## 1. 背景

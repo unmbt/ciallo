@@ -4,14 +4,14 @@
 ///|
 /// Typed WebSocket peer that automatically validates inbound JSON text frames against `InMsg`'s
 /// `CompiledSchema` and normalizes/redacts outbound `OutMsg` payloads via `CompiledSchema::normalize`.
-pub struct TypedWsPeer[InMsg, OutMsg] {
-  priv raw : &@runtime.WsPeer
-  priv in_schema : @schema.CompiledSchema
-  priv out_schema : @schema.CompiledSchema
-  priv decode_in : (Json) -> InMsg raise
-  priv encode_out : (OutMsg) -> Json
-  priv max_message_bytes : Int32
-  priv close_on_invalid : Bool
+struct TypedWsPeer[InMsg, OutMsg] {
+  raw : &@runtime.WsPeer
+  in_schema : @schema.CompiledSchema
+  out_schema : @schema.CompiledSchema
+  decode_in : (Json) -> InMsg raise
+  encode_out : (OutMsg) -> Json
+  max_message_bytes : Int32
+  close_on_invalid : Bool
 }
 
 ///|

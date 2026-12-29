@@ -1,20 +1,20 @@
 ///|
 /// 轨道 B：Drizzle 风格管道式查询构建与 1/2/3 元组投影
-pub struct SelectBuilder1[A] {
-  priv ast : @ast.SelectAst
-  priv _phantom : A?
+struct SelectBuilder1[A] {
+  ast : @ast.SelectAst
+  _phantom : A?
 }
 
 ///|
-pub struct SelectBuilder2[A, B] {
-  priv ast : @ast.SelectAst
-  priv _phantom : (A?, B?)
+struct SelectBuilder2[A, B] {
+  ast : @ast.SelectAst
+  _phantom : (A?, B?)
 }
 
 ///|
-pub struct SelectBuilder3[A, B, C] {
-  priv ast : @ast.SelectAst
-  priv _phantom : (A?, B?, C?)
+struct SelectBuilder3[A, B, C] {
+  ast : @ast.SelectAst
+  _phantom : (A?, B?, C?)
 }
 
 ///|

@@ -461,13 +461,13 @@ pub fn zlib_compress(data : BytesView) -> Bytes {
 ///|
 /// Streaming RFC 1952 Gzip encoder supporting incremental `Z_SYNC_FLUSH` per chunk
 /// with a reused LZ77 sliding window and hash table across chunks.
-pub struct GzipStreamEncoder {
-  priv bw : BitWriter
-  priv lz : DeflateStreamState
-  priv mut header_written : Bool
-  priv mut finished : Bool
-  priv mut running_crc : UInt32
-  priv mut total_in : UInt32
+struct GzipStreamEncoder {
+  bw : BitWriter
+  lz : DeflateStreamState
+  mut header_written : Bool
+  mut finished : Bool
+  mut running_crc : UInt32
+  mut total_in : UInt32
 }
 
 ///|
@@ -525,12 +525,12 @@ pub fn GzipStreamEncoder::finish(self : GzipStreamEncoder) -> Bytes {
 ///|
 /// Streaming RFC 1950 Zlib (`deflate`) encoder supporting incremental `Z_SYNC_FLUSH` per chunk
 /// with a reused LZ77 sliding window and hash table across chunks.
-pub struct ZlibStreamEncoder {
-  priv bw : BitWriter
-  priv lz : DeflateStreamState
-  priv mut header_written : Bool
-  priv mut finished : Bool
-  priv mut running_adler : UInt32
+struct ZlibStreamEncoder {
+  bw : BitWriter
+  lz : DeflateStreamState
+  mut header_written : Bool
+  mut finished : Bool
+  mut running_adler : UInt32
 }
 
 ///|

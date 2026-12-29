@@ -12,16 +12,12 @@ import {
 // Errors
 
 // Types and methods
-pub struct Lease[Conn] {
-  // private fields
-}
+type Lease[Conn]
 pub fn[Conn] Lease::conn(Self[Conn]) -> Conn
 pub fn[Conn] Lease::is_tainted(Self[Conn]) -> Bool
 pub fn[Conn] Lease::mark_tainted(Self[Conn]) -> Unit
 
-pub struct Pool[Conn] {
-  // private fields
-}
+type Pool[Conn]
 pub fn[Conn] Pool::Pool(config? : PoolConfig, connect~ : async () -> Conn raise @codec.DataError, health_check? : async (Conn) -> Bool, close~ : async (Conn) -> Unit) -> Self[Conn]
 pub async fn[Conn] Pool::acquire(Self[Conn]) -> Lease[Conn] raise @codec.DataError
 pub async fn[Conn] Pool::close(Self[Conn]) -> Unit

@@ -203,8 +203,8 @@ fn is_d1_guard_read_only_sql(sql : StringView) -> Bool {
 /// inside transactions, no interactive reads after uncommitted writes, watermark-based
 /// savepoint rollback, and atomic replay on commit) on top of any `SqlDriver`
 /// (e.g. `SqliteDriver::open_memory()` or `MemoryMockDriver`).
-pub struct D1GuardDriver {
-  priv inner : &@orm_driver.SqlDriver
+struct D1GuardDriver {
+  inner : &@orm_driver.SqlDriver
 }
 
 ///|

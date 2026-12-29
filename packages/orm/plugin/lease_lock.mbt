@@ -44,14 +44,14 @@ fn quote_ident(dialect : @dialect.DialectKind, name : String) -> String {
 ///
 /// Uses `raw_exec` / `raw_query` intentionally so application-level `QueryHook`s
 /// (`SoftDeleteHook`, `TenantHook`, `AuditHook`) never rewrite internal lease table rows.
-pub struct SqlLeaseLock {
-  priv db : @query.Db
-  priv table : String
-  priv key_prefix : String
-  priv clock : &@runtime.Clock
-  priv id_gen : @id.UuidV7Generator
-  priv instance_id : String
-  priv mut seq : Int64
+struct SqlLeaseLock {
+  db : @query.Db
+  table : String
+  key_prefix : String
+  clock : &@runtime.Clock
+  id_gen : @id.UuidV7Generator
+  instance_id : String
+  mut seq : Int64
 }
 
 ///|
@@ -121,13 +121,13 @@ pub async fn SqlLeaseLock::ensure_table(
 }
 
 ///|
-pub struct SqlLeaseLockLease {
-  priv db : @query.Db
-  priv table : String
-  priv clock : &@runtime.Clock
-  priv key : String
-  priv owner_token : String
-  priv mut released : Bool
+struct SqlLeaseLockLease {
+  db : @query.Db
+  table : String
+  clock : &@runtime.Clock
+  key : String
+  owner_token : String
+  mut released : Bool
 }
 
 ///|

@@ -51,4 +51,4 @@
 
 ## 3. 验收与演进追踪
 
-本 ADR 通过 [`docs/spec/requirements.md`](../spec/requirements.md) 中 `REQ-LIFE-06` 与 `REQ-SSR-01` ~ `REQ-SSR-07` 追踪落地，按 `PHASE-1` ~ `PHASE-6` 串行验收交付（原 SSR 分阶段计划文档已随历史计划清理完成，现行计划见 [`docs/next-plan.md`](../next-plan.md)）。
+本 ADR 通过 [`docs/spec/requirements.md`](../spec/requirements.md) 中 `REQ-LIFE-06` 与 `REQ-SSR-01` ~ `REQ-SSR-07` 追踪落地，按 `PHASE-1` ~ `PHASE-6` 串行验收交付（原 SSR 分阶段计划文档已随历史计划归档清理，现行路线见 [`docs/spec/roadmap-and-acceptance.md`](../spec/roadmap-and-acceptance.md)）。

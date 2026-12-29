@@ -95,18 +95,18 @@ pub fn[T] TypedSseEvent::TypedSseEvent(
 
 ///|
 /// 纯同步增量 SSE 解码状态机（支持有界缓冲防 OOM、WHATWG lastEventId 持久状态、首帧 UTF-8 BOM 剥离与跨 chunk 拆包，四目标全通测试）
-pub struct SseDecoder {
-  priv pending : Array[Byte]
-  priv max_buffer_bytes : Int32
-  priv mut pending_cr : Bool
-  priv mut bom_checked : Bool
-  priv bom_buf : Array[Byte]
-  priv mut last_event_id : String?
-  priv mut cur_event : String?
-  priv mut cur_retry : Int32?
-  priv cur_data : Array[String]
-  priv mut cur_event_bytes : Int32
-  priv mut has_data : Bool
+struct SseDecoder {
+  pending : Array[Byte]
+  max_buffer_bytes : Int32
+  mut pending_cr : Bool
+  mut bom_checked : Bool
+  bom_buf : Array[Byte]
+  mut last_event_id : String?
+  mut cur_event : String?
+  mut cur_retry : Int32?
+  cur_data : Array[String]
+  mut cur_event_bytes : Int32
+  mut has_data : Bool
 }
 
 ///|
@@ -321,11 +321,11 @@ pub fn SseDecoder::finish(self : SseDecoder) -> Array[SseEvent] {
 
 ///|
 /// 纯同步增量 NDJSON 解码状态机（支持有界行缓冲与首帧 UTF-8 BOM 剥离，四目标全通测试）
-pub struct NdjsonDecoder {
-  priv pending : Array[Byte]
-  priv max_line_bytes : Int32
-  priv mut bom_checked : Bool
-  priv bom_buf : Array[Byte]
+struct NdjsonDecoder {
+  pending : Array[Byte]
+  max_line_bytes : Int32
+  mut bom_checked : Bool
+  bom_buf : Array[Byte]
 }
 
 ///|

@@ -55,30 +55,30 @@ fn try_decode_huff_streaming(
 /// Designed for large compressed entries (e.g. XLSX worksheets / ZIP entries) where buffering
 /// the entire decompressed payload in memory would risk OOM. Supports arbitrary chunk boundaries
 /// down to 1 byte per `push`, and reusable instances via `reset()`.
-pub struct InflateStreamDecoder {
-  priv max_output_bytes : Int32
-  priv max_ratio : Int32
-  priv chunk_size : Int32
-  priv window : FixedArray[Byte]
-  priv out_buf : FixedArray[Byte]
-  priv cl_lens : FixedArray[Int32]
-  priv code_lens : FixedArray[Int32]
-  priv mut state : InflateState
-  priv mut is_final_block : Bool
-  priv mut bit_buf : UInt64
-  priv mut bit_count : Int32
-  priv mut win_pos : Int32
-  priv mut win_filled : Int32
-  priv mut out_len : Int32
-  priv mut dyn_hlit : Int32
-  priv mut dyn_hdist : Int32
-  priv mut dyn_hclen : Int32
-  priv mut cl_table : HuffTable
-  priv mut lit_table : HuffTable
-  priv mut dist_table : HuffTable
-  priv mut total_in_bytes : Int64
-  priv mut total_out_bytes : Int64
-  priv mut failed : Bool
+struct InflateStreamDecoder {
+  max_output_bytes : Int32
+  max_ratio : Int32
+  chunk_size : Int32
+  window : FixedArray[Byte]
+  out_buf : FixedArray[Byte]
+  cl_lens : FixedArray[Int32]
+  code_lens : FixedArray[Int32]
+  mut state : InflateState
+  mut is_final_block : Bool
+  mut bit_buf : UInt64
+  mut bit_count : Int32
+  mut win_pos : Int32
+  mut win_filled : Int32
+  mut out_len : Int32
+  mut dyn_hlit : Int32
+  mut dyn_hdist : Int32
+  mut dyn_hclen : Int32
+  mut cl_table : HuffTable
+  mut lit_table : HuffTable
+  mut dist_table : HuffTable
+  mut total_in_bytes : Int64
+  mut total_out_bytes : Int64
+  mut failed : Bool
 }
 
 ///|

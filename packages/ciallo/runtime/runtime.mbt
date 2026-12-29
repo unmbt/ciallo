@@ -29,12 +29,12 @@ fn[T] unerase_value(x : ErasedVal) -> ValueBox[T] = "%identity"
 
 ///|
 /// 零反射、无锁并发安全强类型上下文键（支持在定义 Key 时绑定 ctx.require 缺失状态码，如鉴权 401、租户头 400）
-pub struct ContextKey[T] {
-  priv id : Int64
-  priv name : String
-  priv missing_status : Int32
-  priv missing_detail : String?
-  priv phantom : T?
+struct ContextKey[T] {
+  id : Int64
+  name : String
+  missing_status : Int32
+  missing_detail : String?
+  phantom : T?
 }
 
 ///|
@@ -80,8 +80,8 @@ priv struct ErasedEntry {
 
 ///|
 /// 内部类型擦除存储容器（供 Env、Context 与 App providers 复用，零闭包分配且无共享可变槽，并发安全）
-pub struct ContextStore {
-  priv entries : Map[Int64, ErasedEntry]
+struct ContextStore {
+  entries : Map[Int64, ErasedEntry]
 }
 
 ///|
@@ -143,9 +143,9 @@ pub fn ContextStore::merge_from(
 
 ///|
 /// 组装期环境变量与宿主绑定构建器（构建完成后生成运行期纯只读 Env，根除 Native 多协程跨请求状态污染）
-pub struct EnvBuilder {
-  priv vars : Map[String, String]
-  priv bindings : ContextStore
+struct EnvBuilder {
+  vars : Map[String, String]
+  bindings : ContextStore
 }
 
 ///|
@@ -193,9 +193,9 @@ priv enum BindingOverlay {
 
 ///|
 /// 运行期纯只读环境变量与宿主绑定容器（Native 启动构建一次零拷贝共享，JS Workers 按请求零开销包装宿主 env）
-pub struct Env {
-  priv vars : Map[String, String]
-  priv bindings : BindingOverlay
+struct Env {
+  vars : Map[String, String]
+  bindings : BindingOverlay
 }
 
 ///|
@@ -251,9 +251,9 @@ pub fn[T] Env::with_binding(self : Env, key : ContextKey[T], value : T) -> Env {
 
 ///|
 /// 请求级异步任务托管上下文（Native 走任务组收尾，JS Workers 透传 ctx.waitUntil）
-pub struct ExecutionContext {
-  priv schedule_fn : ((async () -> Unit) -> Unit)?
-  priv pending : Array[async () -> Unit]
+struct ExecutionContext {
+  schedule_fn : ((async () -> Unit) -> Unit)?
+  pending : Array[async () -> Unit]
 }
 
 ///|
@@ -700,13 +700,13 @@ pub impl Clock for SystemClock with fn now_ms(_self) -> Int64 {
 }
 
 ///|
-pub struct MemoryKv {
-  priv data : Map[String, (String, Int64?, Int64)]
-  priv clock : &Clock
-  priv max_entries : Int32
-  priv lru_order : Array[(String, Int64)]
-  priv mut lru_head : Int32
-  priv mut lru_seq : Int64
+struct MemoryKv {
+  data : Map[String, (String, Int64?, Int64)]
+  clock : &Clock
+  max_entries : Int32
+  lru_order : Array[(String, Int64)]
+  mut lru_head : Int32
+  mut lru_seq : Int64
 }
 
 ///|
@@ -1003,8 +1003,8 @@ pub impl KvStore for MemoryKv with fn expire_if_equals(
 }
 
 ///|
-pub struct MockHttpClient {
-  priv handler : async (@http.Request) -> @http.Response raise RuntimeError
+struct MockHttpClient {
+  handler : async (@http.Request) -> @http.Response raise RuntimeError
 }
 
 ///|
@@ -1020,9 +1020,9 @@ pub impl HttpClient for MockHttpClient with fn send(self, req) -> @http.Response
 }
 
 ///|
-pub struct FixedClock {
-  priv mut current_micros : Int64
-  priv step_micros : Int64
+struct FixedClock {
+  mut current_micros : Int64
+  step_micros : Int64
 }
 
 ///|

@@ -79,25 +79,25 @@ priv struct CacheFlight[V] {
 ///
 /// Uses an index-based intrusive doubly-linked list for strict $O(1)$ LRU operations and
 /// zero reference cycles on Native RC, JS, and Wasm targets.
-pub struct WeightedCache[K, V] {
-  priv config : WeightedCacheConfig
-  priv weight_of : (V) -> Int64
-  priv now_ms : () -> Int64
-  priv index : Map[K, Int32]
-  priv slots : Array[CacheSlot[K, V]?]
-  priv free_slots : Array[Int32]
-  priv mut head : Int32
-  priv mut tail : Int32
-  priv mut total_weight : Int64
-  priv inflight : Map[K, CacheFlight[V]]
-  priv mut hits : Int64
-  priv mut misses : Int64
-  priv mut evictions : Int64
-  priv mut expirations : Int64
-  priv mut rejected_oversized : Int64
-  priv mut loads : Int64
-  priv mut coalesced_loads : Int64
-  priv mut failed_loads : Int64
+struct WeightedCache[K, V] {
+  config : WeightedCacheConfig
+  weight_of : (V) -> Int64
+  now_ms : () -> Int64
+  index : Map[K, Int32]
+  slots : Array[CacheSlot[K, V]?]
+  free_slots : Array[Int32]
+  mut head : Int32
+  mut tail : Int32
+  mut total_weight : Int64
+  inflight : Map[K, CacheFlight[V]]
+  mut hits : Int64
+  mut misses : Int64
+  mut evictions : Int64
+  mut expirations : Int64
+  mut rejected_oversized : Int64
+  mut loads : Int64
+  mut coalesced_loads : Int64
+  mut failed_loads : Int64
 }
 
 ///|

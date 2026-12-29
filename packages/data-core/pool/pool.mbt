@@ -56,11 +56,11 @@ priv struct IdleEntry[Conn] {
 
 ///|
 /// 连接池租约（协程取消或事务 ROLLBACK 失败时调用 mark_tainted 立即驱逐销毁脏连接）
-pub struct Lease[Conn] {
-  priv conn_val : Conn
-  priv created_at_ms : Int64
-  priv mut tainted : Bool
-  priv mut released : Bool
+struct Lease[Conn] {
+  conn_val : Conn
+  created_at_ms : Int64
+  mut tainted : Bool
+  mut released : Bool
 }
 
 ///|
@@ -88,18 +88,18 @@ priv enum SlotResult[Conn] {
 ///|
 /// 协作式无锁连接池（同步 while + @async.Cond::wait 防边缘信号丢失；defer + protect_from_cancel 保底归还/销毁；
 /// 后台维护协程异步补齐 `min_idle` 并清扫过期空闲连接，绝不阻塞业务请求协程）
-pub struct Pool[Conn] {
-  priv config : PoolConfig
-  priv connect : async () -> Conn raise @codec.DataError
-  priv health_check : (async (Conn) -> Bool)?
-  priv close_conn : async (Conn) -> Unit
-  priv idle : Array[IdleEntry[Conn]]
-  priv mut total : Int32
-  priv mut closed : Bool
-  priv cond : @async.Cond
-  priv maint_cond : @async.Cond
-  priv stop_cond : @async.Cond
-  priv mut replenish_pending : Bool
+struct Pool[Conn] {
+  config : PoolConfig
+  connect : async () -> Conn raise @codec.DataError
+  health_check : (async (Conn) -> Bool)?
+  close_conn : async (Conn) -> Unit
+  idle : Array[IdleEntry[Conn]]
+  mut total : Int32
+  mut closed : Bool
+  cond : @async.Cond
+  maint_cond : @async.Cond
+  stop_cond : @async.Cond
+  mut replenish_pending : Bool
 }
 
 ///|

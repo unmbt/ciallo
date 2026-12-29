@@ -40,12 +40,12 @@ fn ttl_ms_to_sec_ceil(ttl_ms : Int64) -> Int32 {
 /// Note: because `KvStore` operates at 1-second TTL resolution, `ttl_ms` is rounded up
 /// via `ceil(ttl_ms / 1000)`. Use `RedisDistributedLock` or `SqlLeaseLock` when sub-second
 /// TTL precision is required.
-pub struct KvDistributedLock {
-  priv kv : &KvStore
-  priv key_prefix : String
-  priv id_gen : @id.UuidV7Generator
-  priv instance_id : String
-  priv mut seq : Int64
+struct KvDistributedLock {
+  kv : &KvStore
+  key_prefix : String
+  id_gen : @id.UuidV7Generator
+  instance_id : String
+  mut seq : Int64
 }
 
 ///|
@@ -83,11 +83,11 @@ fn KvDistributedLock::next_owner_token(self : KvDistributedLock) -> String {
 }
 
 ///|
-pub struct KvDistributedLockLease {
-  priv kv : &KvStore
-  priv key : String
-  priv owner_token : String
-  priv mut released : Bool
+struct KvDistributedLockLease {
+  kv : &KvStore
+  key : String
+  owner_token : String
+  mut released : Bool
 }
 
 ///|

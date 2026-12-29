@@ -382,8 +382,8 @@ async fn run_js_pg_query(
 
 ///|
 /// JavaScript PostgreSQL `SqlDriver` bridging `pg`, `@neondatabase/serverless`, and Hyperdrive.
-pub struct JsPgDriver {
-  priv client : JsPgClient
+struct JsPgDriver {
+  client : JsPgClient
 }
 
 ///|

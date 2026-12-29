@@ -116,15 +116,15 @@ fn concat_frames(frames : Array[Bytes]) -> Bytes {
 
 ///|
 /// Active PostgreSQL wire-protocol v3 connection with LRU statement cache.
-pub struct PgConnection {
-  priv transport : &PgTransport
-  priv decoder : @proto.PgDecoder
-  priv stmt_cache : StmtLruCache
-  priv mut process_id : Int32
-  priv mut secret_key : Int32
-  priv mut tx_status : Byte
-  priv mut wire_synced : Bool
-  priv mut closed : Bool
+struct PgConnection {
+  transport : &PgTransport
+  decoder : @proto.PgDecoder
+  stmt_cache : StmtLruCache
+  mut process_id : Int32
+  mut secret_key : Int32
+  mut tx_status : Byte
+  mut wire_synced : Bool
+  mut closed : Bool
 }
 
 ///|
@@ -592,10 +592,10 @@ fn validate_pg_ident(name : String) -> String raise @codec.DataError {
 
 ///|
 /// Pooled PostgreSQL v3 `SqlDriver` with LRU prepared statement caching and cancellation propagation.
-pub struct PgDriver {
-  priv config : PgConfig
-  priv connector : PgConnector
-  priv pool : @pool.Pool[PgConnection]
+struct PgDriver {
+  config : PgConfig
+  connector : PgConnector
+  pool : @pool.Pool[PgConnection]
 }
 
 ///|

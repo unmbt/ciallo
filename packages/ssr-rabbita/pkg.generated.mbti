@@ -35,9 +35,7 @@ pub fn[Props] PageOutcome::raw(@http.Response) -> Self[Props]
 pub fn[Props] PageOutcome::redirect(String, status? : Int32) -> Self[Props]
 pub fn[Props] PageOutcome::render(Props, status? : Int32, title? : String, head? : Array[@html.Html], headers? : @http.Headers, cookies? : Array[@http.Cookie], hydrate? : Bool) -> Self[Props]
 
-pub struct RabbitaAppEngine {
-  // private fields
-}
+type RabbitaAppEngine
 pub fn RabbitaAppEngine::RabbitaAppEngine(factory~ : async (@http.Request, @ciallo-ssr.SsrRenderContext) -> @rabbita.App, head? : Array[@html.Html], timeout_ms? : Int32, default_origin? : String, trust_host? : Bool, allowed_hosts? : Array[String], trust_proxy? : Bool, inject_warren_client? : Bool) -> Self
 pub fn RabbitaAppEngine::engine_name(Self) -> String
 pub fn RabbitaAppEngine::from_app(() -> @rabbita.App, head? : Array[@html.Html], timeout_ms? : Int32, default_origin? : String, trust_host? : Bool, allowed_hosts? : Array[String], trust_proxy? : Bool, inject_warren_client? : Bool) -> Self
@@ -59,9 +57,7 @@ pub(all) struct RabbitaDocumentOptions {
 }
 pub fn RabbitaDocumentOptions::RabbitaDocumentOptions(lang? : String, title? : String, charset? : String, viewport? : String, mount_id? : String, state_element_id? : String, head? : Array[@html.Html], scripts? : Array[@html.Html], stylesheets? : Array[String], include_doctype? : Bool, inject_warren_client? : Bool) -> Self
 
-pub struct RabbitaPageEngine {
-  // private fields
-}
+type RabbitaPageEngine
 pub fn RabbitaPageEngine::RabbitaPageEngine(document? : RabbitaDocumentOptions) -> Self
 pub fn RabbitaPageEngine::engine_name(Self) -> String
 pub fn RabbitaPageEngine::not_found(Self, async (@http.Request, @ciallo-ssr.SsrRenderContext) -> @http.Response) -> Self
