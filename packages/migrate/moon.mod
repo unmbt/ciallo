@@ -1,6 +1,6 @@
 name = "unmbt/ciallo-migrate"
 
-version = "0.5.0"
+version = "0.6.0"
 
 readme = "README.mbt.md"
 
@@ -22,6 +22,6 @@ import {
   "unmbt/ciallo-orm@0.5.0",
   "unmbt/ciallo-driver-pg@0.5.0",
   "unmbt/ciallo-driver-mysql@0.5.0",
-  "unmbt/ciallo-driver-sqlite@0.5.0",
+  "unmbt/ciallo-driver-sqlite@0.5.1",
   "unmbt/cac@0.1.2",
 }

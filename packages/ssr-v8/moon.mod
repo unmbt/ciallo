@@ -26,10 +26,10 @@ supported_targets = "-all+native"
 
 import {
   "unmbt/webstd@0.5.0",
-  "unmbt/ciallo@0.5.0",
+  "unmbt/ciallo@0.6.0",
   "unmbt/ciallo-data@0.5.0",
-  "unmbt/ciallo-static@0.5.0",
+  "unmbt/ciallo-static@0.6.0",
   "unmbt/ciallo-ssr@0.5.0",
-  "unmbt/ciallo-ssr-wintertc@0.5.0",
+  "unmbt/ciallo-ssr-wintertc@0.6.0",
   "unmbt/v8@0.1.0",
 }
