@@ -53,6 +53,8 @@ pub fn extract_params_meta(Map[String, @json.Json]?) -> Map[String, @json.Json]?
 
 pub let first_modern_protocol_version : String
 
+pub fn flatten_portable_schema(@json.Json) -> @json.Json
+
 pub fn has_envelope_claim(Map[String, @json.Json]?) -> Bool
 
 pub fn honored_subscription_filter(SubscriptionFilter, @json.Json) -> SubscriptionFilter

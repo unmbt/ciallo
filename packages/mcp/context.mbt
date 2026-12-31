@@ -58,6 +58,7 @@ pub using @mcp_protocol {
   err_parse_error,
   err_resource_not_found,
   err_server_overloaded,
+  flatten_portable_schema,
   err_unsupported_protocol_version,
   err_url_elicitation_required,
   export_anthropic_tools,

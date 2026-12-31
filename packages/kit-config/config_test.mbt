@@ -201,3 +201,20 @@ test "TASK-01: coerce_env_json trims scalars, handles blank optional/nullable en
     _ => fail("expected config object")
   }
 }
+
+///|
+test "parse_toml strips leading UTF-8 BOM from Windows editors" {
+  let toml = "\u{FEFF}[daemon]\nhost = \"127.0.0.1\"\nport = 8080\n"
+  let parsed = @ciallo_config.parse_toml(toml[:])
+  match parsed {
+    Object(root) =>
+      match root.get("daemon") {
+        Some(Object(d)) => {
+          assert_eq(d.get("host"), Some(Json::string("127.0.0.1")))
+          assert_eq(d.get("port"), Some(Json::number(8080.0)))
+        }
+        _ => fail("expected [daemon] table")
+      }
+    _ => fail("expected root object")
+  }
+}

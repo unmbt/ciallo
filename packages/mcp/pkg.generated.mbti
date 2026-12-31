@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "unmbt/ciallo-mcp"
 
 import {
@@ -54,6 +54,8 @@ pub fn extract_mime_base(String) -> String
 pub fn extract_params_meta(Map[String, @json.Json]?) -> Map[String, @json.Json]?
 
 pub let first_modern_protocol_version : String
+
+pub fn flatten_portable_schema(@json.Json) -> @json.Json
 
 pub fn has_envelope_claim(Map[String, @json.Json]?) -> Bool
 
@@ -212,7 +214,7 @@ pub fn McpServer::register_prompt(Self, name~ : String, description? : String, t
 pub fn McpServer::register_resource(Self, info~ : @protocol.McpResourceInfo, handler~ : async (String, McpRequestContext) -> @protocol.ReadResourceResult) -> Self
 pub fn McpServer::register_resource_template(Self, info~ : @protocol.McpResourceTemplateInfo, list_callback? : async (McpRequestContext) -> Array[@protocol.McpResourceInfo], completers? : Map[String, async (String, @protocol.CompleteContext) -> @protocol.CompleteResult], handler~ : async (String, Map[String, String], McpRequestContext) -> @protocol.ReadResourceResult) -> Self raise @protocol.McpProtocolError
 pub fn McpServer::register_session(Self, McpSessionState) -> Int32
-pub fn McpServer::register_tool(Self, name~ : String, description~ : String, input_schema? : @json.Json, title? : String, output_schema? : @json.Json, annotations? : @protocol.ToolAnnotations, icons? : Array[@protocol.McpIcon], meta? : Map[String, @json.Json], handler~ : async (Map[String, @json.Json], McpRequestContext) -> @protocol.CallToolResult) -> Self
+pub fn McpServer::register_tool(Self, name~ : String, description~ : String, input_schema? : @json.Json, portable_schema? : Bool, title? : String, output_schema? : @json.Json, annotations? : @protocol.ToolAnnotations, icons? : Array[@protocol.McpIcon], meta? : Map[String, @json.Json], handler~ : async (Map[String, @json.Json], McpRequestContext) -> @protocol.CallToolResult) -> Self
 pub fn McpServer::remove_prompt(Self, String) -> Bool
 pub fn McpServer::remove_resource(Self, String) -> Bool
 pub fn McpServer::remove_resource_template(Self, String) -> Bool

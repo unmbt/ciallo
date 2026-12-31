@@ -97,3 +97,162 @@ test "4-target (including wasm-gc) pure MCP protocol core: UriTemplate, RequestS
   assert_true(honored.tools_list_changed)
   assert_false(honored.prompts_list_changed)
 }
+
+///|
+test "flatten_portable_schema inlines $defs, flattens nullable anyOf, merges allOf, and strips vendor keys" {
+  let raw = Json::object(
+    Map([
+      ("type", Json::string("object")),
+      ("x-ciallo-schema-id", Json::string("MemContextInput")),
+      (
+        "$defs",
+        Json::object(
+          Map([
+            (
+              "LinkItem",
+              Json::object(
+                Map([
+                  ("type", Json::string("object")),
+                  (
+                    "properties",
+                    Json::object(
+                      Map([
+                        (
+                          "rel",
+                          Json::object(Map([("type", Json::string("string"))])),
+                        ),
+                        (
+                          "target",
+                          Json::object(Map([("type", Json::string("string"))])),
+                        ),
+                      ]),
+                    ),
+                  ),
+                  (
+                    "required",
+                    Json::array([Json::string("rel"), Json::string("target")]),
+                  ),
+                ]),
+              ),
+            ),
+          ]),
+        ),
+      ),
+      (
+        "properties",
+        Json::object(
+          Map([
+            (
+              "scope",
+              Json::object(
+                Map([
+                  ("description", Json::string("Optional path prefix")),
+                  (
+                    "anyOf",
+                    Json::array([
+                      Json::object(Map([("type", Json::string("string"))])),
+                      Json::object(Map([("type", Json::string("null"))])),
+                    ]),
+                  ),
+                ]),
+              ),
+            ),
+            (
+              "links",
+              Json::object(
+                Map([
+                  ("type", Json::string("array")),
+                  (
+                    "items",
+                    Json::object(
+                      Map([("$ref", Json::string("#/$defs/LinkItem"))]),
+                    ),
+                  ),
+                ]),
+              ),
+            ),
+            (
+              "merged",
+              Json::object(
+                Map([
+                  (
+                    "allOf",
+                    Json::array([
+                      Json::object(
+                        Map([
+                          ("type", Json::string("object")),
+                          (
+                            "properties",
+                            Json::object(
+                              Map([
+                                (
+                                  "a",
+                                  Json::object(
+                                    Map([("type", Json::string("string"))]),
+                                  ),
+                                ),
+                              ]),
+                            ),
+                          ),
+                          ("required", Json::array([Json::string("a")])),
+                        ]),
+                      ),
+                      Json::object(
+                        Map([
+                          ("type", Json::string("object")),
+                          (
+                            "properties",
+                            Json::object(
+                              Map([
+                                (
+                                  "b",
+                                  Json::object(
+                                    Map([("type", Json::string("integer"))]),
+                                  ),
+                                ),
+                              ]),
+                            ),
+                          ),
+                        ]),
+                      ),
+                    ]),
+                  ),
+                ]),
+              ),
+            ),
+          ]),
+        ),
+      ),
+      ("required", Json::array([Json::string("merged")])),
+    ]),
+  )
+  let flat = @mcp_protocol.flatten_portable_schema(raw)
+  let s = flat.stringify()
+  assert_false(s.contains("$defs"))
+  assert_false(s.contains("$ref"))
+  assert_false(s.contains("anyOf"))
+  assert_false(s.contains("allOf"))
+  assert_false(s.contains("x-ciallo-schema-id"))
+  assert_true(s.contains("\"description\":\"Optional path prefix\""))
+  assert_true(s.contains("\"rel\":{\"type\":\"string\"}"))
+  // Verify flattened schema validates concrete tool arguments cleanly
+  let valid_args : Map[String, Json] = Map([
+    ("scope", Json::string("mem://~/memories")),
+    (
+      "links",
+      Json::array([
+        Json::object(
+          Map([
+            ("rel", Json::string("fixes")),
+            ("target", Json::string("mem://~/memories/a.md")),
+          ]),
+        ),
+      ]),
+    ),
+    (
+      "merged",
+      Json::object(Map([("a", Json::string("ok")), ("b", Json::number(2.0))])),
+    ),
+  ])
+  assert_eq(@mcp_protocol.validate_tool_arguments(valid_args, flat), None)
+}

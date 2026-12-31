@@ -715,3 +715,227 @@ pub fn export_anthropic_tools(
     export_mcp_tools(doc, filter~).map(t => t.to_anthropic_tool_json()),
   )
 }
+
+///|
+fn is_null_type_schema(node : Json) -> Bool {
+  match node {
+    Object(m) =>
+      match m.get("type") {
+        Some(String("null")) => true
+        _ => false
+      }
+    _ => false
+  }
+}
+
+///|
+fn merge_outer_meta(target : Json, outer : Map[String, Json]) -> Json {
+  match target {
+    Object(inner) => {
+      let merged : Map[String, Json] = Map([])
+      inner.each((k, v) => merged[k] = v)
+      for key in ["description", "default", "title", "format", "deprecated"] {
+        if !merged.contains(key) {
+          match outer.get(key) {
+            Some(v) => merged[key] = v
+            None => ()
+          }
+        }
+      }
+      Json::object(merged)
+    }
+    other => other
+  }
+}
+
+///|
+fn resolve_local_ref_key(ref_str : String) -> String? {
+  if ref_str.has_prefix("#/$defs/") {
+    Some(ref_str[8:].to_owned())
+  } else if ref_str.has_prefix("#/definitions/") {
+    Some(ref_str[14:].to_owned())
+  } else {
+    None
+  }
+}
+
+///|
+fn flatten_portable_node(
+  node : Json,
+  defs : Map[String, Json],
+  visiting : Map[String, Bool],
+) -> Json {
+  match node {
+    Object(m) => {
+      // 1. Inline non-cyclic local $ref
+      match m.get("$ref") {
+        Some(String(ref_str)) =>
+          match resolve_local_ref_key(ref_str) {
+            Some(def_name) =>
+              if !visiting.contains(def_name) {
+                match defs.get(def_name) {
+                  Some(target) => {
+                    visiting[def_name] = true
+                    let resolved = flatten_portable_node(target, defs, visiting)
+                    visiting.remove(def_name)
+                    return merge_outer_meta(resolved, m)
+                  }
+                  None => ()
+                }
+              }
+            None => ()
+          }
+        _ => ()
+      }
+
+      // 2. Simplify nullable anyOf / oneOf: [T, {"type":"null"}] -> T
+      for comb in ["anyOf", "oneOf"] {
+        match m.get(comb) {
+          Some(Array(variants)) => {
+            let non_null : Array[Json] = []
+            let mut saw_null = false
+            for v in variants {
+              let fv = flatten_portable_node(v, defs, visiting)
+              if is_null_type_schema(fv) {
+                saw_null = true
+              } else {
+                non_null.push(fv)
+              }
+            }
+            if non_null.length() == 1 && (saw_null || variants.length() == 1) {
+              return merge_outer_meta(non_null[0], m)
+            }
+          }
+          _ => ()
+        }
+      }
+
+      // 3. Merge object allOf branches into a single flat object schema
+      match m.get("allOf") {
+        Some(Array(branches)) => {
+          let flat_branches = branches.map(b => {
+            flatten_portable_node(b, defs, visiting)
+          })
+          if flat_branches.length() == 1 {
+            return merge_outer_meta(flat_branches[0], m)
+          }
+          let mut all_objects = !flat_branches.is_empty()
+          for b in flat_branches {
+            match b {
+              Object(bm) =>
+                if !(bm.contains("properties") ||
+                  bm.get("type") == Some(Json::string("object"))) {
+                  all_objects = false
+                }
+              _ => all_objects = false
+            }
+          }
+          if all_objects {
+            let props : Map[String, Json] = Map([])
+            let req_seen : Map[String, Bool] = Map([])
+            let reqs : Array[Json] = []
+            for b in flat_branches {
+              match b {
+                Object(bm) => {
+                  match bm.get("properties") {
+                    Some(Object(bp)) => bp.each((k, v) => props[k] = v)
+                    _ => ()
+                  }
+                  match bm.get("required") {
+                    Some(Array(br)) =>
+                      for r in br {
+                        match r {
+                          String(name) =>
+                            if !req_seen.contains(name) {
+                              req_seen[name] = true
+                              reqs.push(Json::string(name))
+                            }
+                          _ => ()
+                        }
+                      }
+                    _ => ()
+                  }
+                }
+                _ => ()
+              }
+            }
+            let out : Map[String, Json] = Map([
+              ("type", Json::string("object")),
+              ("properties", Json::object(props)),
+            ])
+            if !reqs.is_empty() {
+              out["required"] = Json::array(reqs)
+            }
+            return merge_outer_meta(Json::object(out), m)
+          }
+        }
+        _ => ()
+      }
+
+      // 4. Rebuild object recursively, stripping non-portable keys
+      let out : Map[String, Json] = Map([])
+      m.each((k, v) => {
+        if k == "$defs" ||
+          k == "definitions" ||
+          k == "x-ciallo-schema-id" ||
+          k == "$schema" {
+          return
+        }
+        if k == "properties" {
+          match v {
+            Object(pm) => {
+              let flat_props : Map[String, Json] = Map([])
+              pm.each((pk, pv) => {
+                flat_props[pk] = flatten_portable_node(pv, defs, visiting)
+              })
+              out[k] = Json::object(flat_props)
+            }
+            other => out[k] = other
+          }
+        } else if k == "items" {
+          out[k] = flatten_portable_node(v, defs, visiting)
+        } else if k == "additionalProperties" {
+          match v {
+            Object(_) => out[k] = flatten_portable_node(v, defs, visiting)
+            other => out[k] = other
+          }
+        } else if k == "anyOf" || k == "oneOf" || k == "allOf" {
+          match v {
+            Array(items) =>
+              out[k] = Json::array(
+                items.map(it => flatten_portable_node(it, defs, visiting)),
+              )
+            other => out[k] = other
+          }
+        } else {
+          out[k] = v
+        }
+      })
+      Json::object(out)
+    }
+    other => other
+  }
+}
+
+///|
+/// Flattens a JSON Schema into a portable subset accepted cleanly by strict LLM
+/// tool-calling validators (Claude, OpenAI, Gemini):
+/// - Inlines non-recursive local `#/$defs/...` and `#/definitions/...` refs;
+/// - Simplifies nullable `anyOf`/`oneOf` (`[T, {"type":"null"}]`) to `T`;
+/// - Merges object `allOf` branches into one flat object schema;
+/// - Strips `$defs`, `definitions`, `$schema`, and `x-ciallo-schema-id`.
+pub fn flatten_portable_schema(schema : Json) -> Json {
+  let defs : Map[String, Json] = Map([])
+  match schema {
+    Object(m) =>
+      for def_key in ["$defs", "definitions"] {
+        match m.get(def_key) {
+          Some(Object(dm)) => dm.each((k, v) => defs[k] = v)
+          _ => ()
+        }
+      }
+    _ => ()
+  }
+  let visiting : Map[String, Bool] = Map([])
+  flatten_portable_node(schema, defs, visiting)
+}

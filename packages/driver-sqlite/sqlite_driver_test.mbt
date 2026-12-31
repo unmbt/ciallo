@@ -194,3 +194,88 @@ test "TASK-06: sqlite_parent_dir handles Unix, Windows, memory, bare, and URI pa
     Some("C:\\data\\sub"),
   )
 }
+
+///|
+async test "SqliteDriver supports FTS5 bm25, JSON1 json_extract, and BLOB round-trip" {
+  let driver = @sqlite.SqliteDriver::open_memory()
+  defer @async.protect_from_cancel(() => driver.close())
+  ignore(
+    @driver.SqlDriver::execute(
+      driver,
+      "CREATE VIRTUAL TABLE docs_fts USING fts5(title, body, tokenize='unicode61')",
+      [],
+    ),
+  )
+  ignore(
+    @driver.SqlDriver::execute(
+      driver,
+      "INSERT INTO docs_fts(title, body) VALUES (?, ?)",
+      [
+        @orm_schema.SqlValue::Text("Cyrene Memory"),
+        @orm_schema.SqlValue::Text(
+          "MoonBit native hybrid search with SQLite FTS5",
+        ),
+      ],
+    ),
+  )
+  ignore(
+    @driver.SqlDriver::execute(
+      driver,
+      "INSERT INTO docs_fts(title, body) VALUES (?, ?)",
+      [
+        @orm_schema.SqlValue::Text("Other Note"),
+        @orm_schema.SqlValue::Text("Unrelated gardening recipe"),
+      ],
+    ),
+  )
+  let fts_rows = @driver.SqlDriver::query_rows(
+    driver,
+    "SELECT title, bm25(docs_fts, 4.0, 1.0) AS score FROM docs_fts WHERE docs_fts MATCH ? ORDER BY score ASC",
+    [@orm_schema.SqlValue::Text("moonbit")],
+  )
+  assert_eq(fts_rows.length(), 1)
+  match fts_rows[0].values[0] {
+    @orm_schema.SqlValue::Text(t) => assert_eq(t, "Cyrene Memory")
+    other => fail("expected Text title, got \{Repr(other)}")
+  }
+  match fts_rows[0].values[1] {
+    @orm_schema.SqlValue::Double(s) => assert_true(s < 0.0)
+    other => fail("expected negative bm25 Double, got \{Repr(other)}")
+  }
+  let json_rows = @driver.SqlDriver::query_rows(
+    driver,
+    "SELECT json_extract('{\"model\":\"qwen3-embedding\",\"dim\":2560}', '$.dim')",
+    [],
+  )
+  assert_eq(json_rows.length(), 1)
+  match json_rows[0].values[0] {
+    @orm_schema.SqlValue::Int64(n) => assert_eq(n, 2560L)
+    @orm_schema.SqlValue::Int32(n) => assert_eq(n, 2560)
+    other => fail("expected 2560, got \{Repr(other)}")
+  }
+  ignore(
+    @driver.SqlDriver::execute(
+      driver,
+      "CREATE TABLE vec_blobs (id INTEGER PRIMARY KEY, payload BLOB NOT NULL)",
+      [],
+    ),
+  )
+  let sample : Bytes = b"\x00\x7f\x80\xff\x01\x02"
+  ignore(
+    @driver.SqlDriver::execute(
+      driver,
+      "INSERT INTO vec_blobs(id, payload) VALUES (?, ?)",
+      [@orm_schema.SqlValue::Int64(1L), @orm_schema.SqlValue::Bytes(sample)],
+    ),
+  )
+  let blob_rows = @driver.SqlDriver::query_rows(
+    driver,
+    "SELECT payload FROM vec_blobs WHERE id = ?",
+    [@orm_schema.SqlValue::Int64(1L)],
+  )
+  assert_eq(blob_rows.length(), 1)
+  match blob_rows[0].values[0] {
+    @orm_schema.SqlValue::Bytes(got) => assert_eq(got, sample)
+    other => fail("expected Bytes payload, got \{Repr(other)}")
+  }
+}

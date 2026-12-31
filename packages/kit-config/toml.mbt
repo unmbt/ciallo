@@ -169,9 +169,10 @@ fn insert_nested_path(
 ///|
 /// Pure MoonBit TOML subset parser (tables, dotted keys, strings, numbers, bools, arrays).
 pub fn parse_toml(input : StringView) -> Json raise ConfigError {
+  let clean_input = if input.has_prefix("\u{FEFF}") { input[1:] } else { input }
   let root : Map[String, Json] = Map([])
   let mut current_section : Array[String] = []
-  for raw_line in input.split("\n") {
+  for raw_line in clean_input.split("\n") {
     let line = strip_toml_comment(raw_line.to_owned())
     if line.is_empty() {
       continue

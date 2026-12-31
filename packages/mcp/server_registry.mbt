@@ -10,6 +10,7 @@ pub fn McpServer::register_tool(
       ("properties", Json::object(Map([]))),
     ]),
   ),
+  portable_schema~ : Bool = false,
   title? : String,
   output_schema? : Json,
   annotations? : ToolAnnotations,
@@ -17,12 +18,17 @@ pub fn McpServer::register_tool(
   meta? : Map[String, Json],
   handler~ : async (Map[String, Json], McpRequestContext) -> CallToolResult,
 ) -> McpServer {
+  let effective_schema = if portable_schema {
+    flatten_portable_schema(input_schema)
+  } else {
+    input_schema
+  }
   let entry : RegisteredTool = {
     name,
     title,
     description,
-    input_schema,
-    x_mcp_headers: compile_x_mcp_headers(input_schema),
+    input_schema: effective_schema,
+    x_mcp_headers: compile_x_mcp_headers(effective_schema),
     output_schema,
     annotations,
     icons,
